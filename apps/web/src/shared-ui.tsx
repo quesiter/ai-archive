@@ -1,5 +1,5 @@
 import type { BackgroundTask, TaskStats, PaginationData } from "./api-types.js";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
 import { ApiError } from "./api.js";
@@ -41,7 +41,7 @@ export function Loading({ label = "加载中…" }: { label?: string }) {
 }
 
 export function ErrorBanner({ message }: { message: string }) {
-  return message ? <div className="alert error">{message}</div> : null;
+  return message ? <div className="alert error" role="alert">{message}</div> : null;
 }
 
 export function Pagination({
@@ -92,55 +92,72 @@ export function Modal({
   onClose: () => void;
   children: ReactNode;
 }) {
-  const panelRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const descriptionId = useId();
   const onCloseRef = useRef(onClose);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  useEffect(() => {
-    const previousActiveElement = document.activeElement as HTMLElement | null;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const firstField = panelRef.current?.querySelector<HTMLElement>("input, select, textarea");
-    (firstField ?? panelRef.current)?.focus();
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    // React's autoFocus can run while the dialog is still closed.
+    dialog.querySelector<HTMLElement>("input:enabled, select:enabled, textarea:enabled")?.focus();
+
+    // Browsers without closedby need light-dismiss handling. Require both ends of
+    // the pointer gesture outside so selecting text cannot dismiss the dialog.
+    let pressedOutside = false;
+    const isOutside = (event: PointerEvent) => {
+      const bounds = dialog.getBoundingClientRect();
+      return event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom;
     };
-    window.addEventListener("keydown", closeOnEscape);
+    const onPointerDown = (event: PointerEvent) => { pressedOutside = isOutside(event); };
+    const onPointerUp = (event: PointerEvent) => {
+      if (pressedOutside && isOutside(event)) onCloseRef.current();
+      pressedOutside = false;
+    };
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      dialog.addEventListener("pointerdown", onPointerDown);
+      dialog.addEventListener("pointerup", onPointerUp);
+    }
     return () => {
-      window.removeEventListener("keydown", closeOnEscape);
-      document.body.style.overflow = previousOverflow;
-      previousActiveElement?.focus();
+      dialog.removeEventListener("pointerdown", onPointerDown);
+      dialog.removeEventListener("pointerup", onPointerUp);
+      dialog.close();
     };
   }, []);
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(event) => {
-        if (event.currentTarget === event.target) onClose();
+    <dialog
+      aria-labelledby={titleId}
+      aria-describedby={description ? descriptionId : undefined}
+      className="modal-panel"
+      ref={dialogRef}
+      {...{ closedby: "any" }}
+      onCancel={(event) => {
+        // The caller can keep an in-flight operation open by declining to unmount.
+        event.preventDefault();
+        onClose();
+      }}
+      onClose={(event) => {
+        // Ignore a queued cleanup event when StrictMode has reopened the dialog.
+        if (!event.currentTarget.open) onClose();
       }}
     >
-      <div
-        aria-label={title}
-        aria-modal="true"
-        className="modal-panel"
-        ref={panelRef}
-        role="dialog"
-        tabIndex={-1}
-      >
-        <div className="modal-header">
-          <div>
-            <h2>{title}</h2>
-            {description && <p>{description}</p>}
-          </div>
-          <button aria-label="关闭弹窗" className="modal-close" onClick={onClose} type="button">×</button>
+      <div className="modal-header">
+        <div>
+          <h2 id={titleId}>{title}</h2>
+          {description && <p id={descriptionId}>{description}</p>}
         </div>
-        {children}
+        <button aria-label="关闭弹窗" className="modal-close" onClick={onClose} type="button">×</button>
       </div>
-    </div>
+      {children}
+    </dialog>
   );
 }
 

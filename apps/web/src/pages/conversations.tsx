@@ -207,20 +207,31 @@ export function Conversations() {
       <PageHeader title="会话" subtitle="主列表展示主会话，子代理收纳在所属会话中" actions={<div className="button-group"><Link className="button-link secondary small" to="/recapture">批量补采</Link><button className="secondary small" disabled={state.loading} onClick={() => { state.reload(); providerCountsState.reload(); sourceDevicesState.reload(); }}>刷新</button></div>} />
       <section className="conversation-filter-panel" aria-label="会话筛选">
         <div className="conversation-filter-grid">
-          <label className="conversation-filter-field conversation-filter-search">
-            <span>关键词</span>
-            <input
-              key={q}
-              aria-label="搜索全部会话"
-              placeholder="搜索标题、内容或 Session…"
-              defaultValue={q}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  updateQuery({ q: event.currentTarget.value.trim(), offset: 0 });
-                }
-              }}
-            />
-          </label>
+          <form className="conversation-filter-search" role="search" aria-label="搜索全部会话" onSubmit={(event) => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            updateQuery({ q: String(form.get("q") ?? "").trim(), offset: 0 });
+          }}>
+            <label className="conversation-filter-field" htmlFor="conversation-search">
+              <span>关键词</span>
+              <input
+                key={q}
+                id="conversation-search"
+                name="q"
+                type="search"
+                enterKeyHint="search"
+                aria-label="搜索全部会话"
+                placeholder="搜索标题、内容或 Session…"
+                defaultValue={q}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
+                    event.preventDefault();
+                  }
+                }}
+              />
+            </label>
+            <button type="submit">搜索</button>
+          </form>
           <label className="conversation-filter-field">
             <span>平台</span>
             <select

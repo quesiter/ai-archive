@@ -97,8 +97,37 @@ export function AccountSecurity() {
 
   return <div className="stack">
     {message && <div className="alert success">{message}</div>}
-    <section className="panel"><h2>修改密码</h2><form className="form-grid" onSubmit={changePassword}><label>当前密码<input name="currentPassword" type="password" required /></label><label>当前六位验证码<input name="totpCode" inputMode="numeric" pattern="[0-9]{6}" required /></label><label>新密码<input name="newPassword" type="password" minLength={11} required /></label><label>确认新密码<input name="confirmPassword" type="password" minLength={11} required /></label><button>修改密码</button></form></section>
-    <section className="panel"><h2>重新绑定 TOTP</h2><p className="panel-subtitle">采用二阶段切换：只有新验证器验证码确认成功后，旧密钥才会失效。</p><form className="form-grid" onSubmit={resetTotp}><label>当前密码<input name="currentPassword" type="password" required /></label><label>当前六位验证码<input name="totpCode" inputMode="numeric" pattern="[0-9]{6}" required /></label><button className="secondary">生成待确认密钥</button></form>{totpResult && <div className="stack"><div className="pair-code"><strong>{totpResult.secret}</strong><span>有效至 {formatTaskTime(totpResult.expiresAt)}</span><details><summary>OTP URI</summary><code className="breakable">{totpResult.otpauthUrl}</code></details></div><form className="inline-form" onSubmit={confirmTotp}><input name="totpCode" inputMode="numeric" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="输入新验证器验证码" required /><button>确认并切换</button><button type="button" className="secondary" onClick={() => void cancelTotp()}>取消切换</button></form></div>}</section>
+    <section className="panel">
+      <h2 id="change-password-title">修改密码</h2>
+      <form className="form-grid" aria-labelledby="change-password-title" onSubmit={changePassword}>
+        <label htmlFor="change-current-password">当前密码<input id="change-current-password" name="currentPassword" type="password" autoComplete="current-password" required /></label>
+        <label htmlFor="change-password-totp">当前六位验证码<input id="change-password-totp" name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>
+        <label htmlFor="change-new-password">新密码<input id="change-new-password" name="newPassword" type="password" autoComplete="new-password" minLength={11} required /></label>
+        <label htmlFor="change-confirm-password">确认新密码<input id="change-confirm-password" name="confirmPassword" type="password" autoComplete="new-password" minLength={11} required /></label>
+        <button type="submit">修改密码</button>
+      </form>
+    </section>
+    <section className="panel">
+      <h2 id="reset-totp-title">重新绑定 TOTP</h2>
+      <p className="panel-subtitle">采用二阶段切换：只有新验证器验证码确认成功后，旧密钥才会失效。</p>
+      <form className="form-grid" aria-labelledby="reset-totp-title" onSubmit={resetTotp}>
+        <label htmlFor="reset-totp-password">当前密码<input id="reset-totp-password" name="currentPassword" type="password" autoComplete="current-password" required /></label>
+        <label htmlFor="reset-totp-code">当前六位验证码<input id="reset-totp-code" name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} required /></label>
+        <button className="secondary" type="submit">生成待确认密钥</button>
+      </form>
+      {totpResult && <div className="stack">
+        <div className="pair-code">
+          <strong>{totpResult.secret}</strong>
+          <span>有效至 {formatTaskTime(totpResult.expiresAt)}</span>
+          <details><summary>OTP URI</summary><code className="breakable">{totpResult.otpauthUrl}</code></details>
+        </div>
+        <form className="inline-form" aria-label="确认新验证器" onSubmit={confirmTotp}>
+          <label htmlFor="confirm-totp-code">新验证器六位验证码<input id="confirm-totp-code" name="totpCode" inputMode="numeric" autoComplete="one-time-code" enterKeyHint="done" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="输入新验证器验证码" required /></label>
+          <button type="submit">确认并切换</button>
+          <button type="button" className="secondary" onClick={() => void cancelTotp()}>取消切换</button>
+        </form>
+      </div>}
+    </section>
     <section className="panel"><div className="section-title-row"><div><h2>登录会话</h2><p className="panel-subtitle">可远程注销其他浏览器。</p></div><button className="danger small" onClick={() => void api("/api/v1/auth/sessions/revoke-others", {method:"POST"}).then(() => sessionsState.reload())}>注销其他会话</button></div>{sessionsState.loading ? <Loading /> : (sessionsState.data?.items ?? []).map((session) => <div className="device-row" key={session.id}><div><strong>{session.current ? "当前会话" : "其他浏览器会话"}</strong><span>登录于 {new Date(session.createdAt).toLocaleString()} · 到期 {new Date(session.expiresAt).toLocaleString()}</span></div>{!session.current && <button className="danger small" onClick={() => void revokeSession(session.id)}>注销</button>}</div>)}</section>
   </div>;
 }

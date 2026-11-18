@@ -1,5 +1,5 @@
 import { lazy, Suspense } from "react";
-import { FormEvent, type ReactNode, useEffect, useState } from "react";
+import { FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { api, ApiError, jsonBody } from "./api.js";
 import { WEB_VERSION, useLoad, Loading, ErrorBanner, setInstanceTimeZone } from "./shared-ui.js";
@@ -27,6 +27,8 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
     otpauthUrl: string;
   } | null>(null);
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
 
   if (status.loading) return <Loading />;
   if (status.error) return <ErrorBanner message={status.error} />;
@@ -35,7 +37,10 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
 
   async function bootstrap(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current) return;
     const form = new FormData(event.currentTarget);
+    submittingRef.current = true;
+    setSubmitting(true);
     setError("");
     try {
       setBootstrapResult(
@@ -50,12 +55,18 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
       status.reload();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   }
 
   async function login(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submittingRef.current) return;
     const form = new FormData(event.currentTarget);
+    submittingRef.current = true;
+    setSubmitting(true);
     setError("");
     try {
       await api("/api/v1/auth/login", {
@@ -69,6 +80,9 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
       onAuthenticated();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   }
 
@@ -110,18 +124,18 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                     <details><summary>OTP URI</summary><code className="breakable">{bootstrapResult.otpauthUrl}</code></details>
                   </div>
                 )}
-                <form onSubmit={login} className="auth-form stack">
-                  <label><span>用户名</span><input name="username" autoComplete="username" placeholder="请输入管理员用户名" autoFocus required /></label>
-                  <label><span>密码</span><input name="password" type="password" autoComplete="current-password" placeholder="请输入密码" required /></label>
-                  <label><span>六位验证码</span><input name="totpCode" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="000000" required /></label>
-                  <button type="submit">登录归档 <span aria-hidden="true">→</span></button>
+                <form onSubmit={login} className="auth-form stack" aria-busy={submitting}>
+                  <label htmlFor="login-username"><span>用户名</span><input id="login-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="请输入管理员用户名" autoFocus required /></label>
+                  <label htmlFor="login-password"><span>密码</span><input id="login-password" name="password" type="password" autoComplete="current-password" placeholder="请输入密码" required /></label>
+                  <label htmlFor="login-totp"><span>六位验证码</span><input id="login-totp" name="totpCode" inputMode="numeric" enterKeyHint="done" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="000000" required /></label>
+                  <button type="submit" disabled={submitting}>{submitting ? "正在登录…" : "登录归档"} <span aria-hidden="true">→</span></button>
                 </form>
               </>
             ) : (
-              <form onSubmit={bootstrap} className="auth-form stack">
-                <label><span>用户名</span><input name="username" autoComplete="username" minLength={3} placeholder="至少 3 个字符" autoFocus required /></label>
-                <label><span>密码</span><input name="password" type="password" autoComplete="new-password" minLength={11} placeholder="至少 11 个字符" required /></label>
-                <button type="submit">创建并初始化 <span aria-hidden="true">→</span></button>
+              <form onSubmit={bootstrap} className="auth-form stack" aria-busy={submitting}>
+                <label htmlFor="setup-username"><span>用户名</span><input id="setup-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} minLength={3} placeholder="至少 3 个字符" autoFocus required /></label>
+                <label htmlFor="setup-password"><span>密码</span><input id="setup-password" name="password" type="password" autoComplete="new-password" minLength={11} enterKeyHint="done" placeholder="至少 11 个字符" required /></label>
+                <button type="submit" disabled={submitting}>{submitting ? "正在初始化…" : "创建并初始化"} <span aria-hidden="true">→</span></button>
               </form>
             )}
             <div className="auth-security-note"><span aria-hidden="true">◎</span><p><strong>本地身份保护</strong><small>密码与 TOTP 双重验证，动态响应不缓存。</small></p></div>
@@ -150,6 +164,7 @@ const navigation = [
 function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
   return (
     <div className="app-shell">
+      <a className="skip-link" href="#main-content">跳到主要内容</a>
       <aside className="sidebar">
         <div className="sidebar-brand">
           <img className="sidebar-brand-mark" src="/brand/logo.png" alt="" />
@@ -158,10 +173,10 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
             <small>汇智能之言，成项目之知。</small>
           </div>
         </div>
-        <nav>
+        <nav aria-label="主菜单">
           {navigation.map(([to, label, icon]) => (
-            <NavLink key={to} to={to} end={to === "/"}>
-              <span>{icon}</span>{label}
+            <NavLink key={to} to={to} end={to === "/"} aria-label={label}>
+              <span aria-hidden="true">{icon}</span>{label}
             </NavLink>
           ))}
         </nav>
@@ -174,7 +189,7 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
         </div>
         <button className="ghost" onClick={onLogout}>退出登录</button>
       </aside>
-      <main className="content">{children}</main>
+      <main className="content" id="main-content" tabIndex={-1}>{children}</main>
     </div>
   );
 }

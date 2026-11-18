@@ -52,7 +52,58 @@ export function Devices() {
 
   const activeDevices = (state.data ?? []).filter(device => !device.revokedAt);
   const revokedDevices = (state.data ?? []).filter(device => Boolean(device.revokedAt));
-  const renderDevice = (device: Device) => <div className="device-row" key={device.id}><div>{editingId===device.id?<div className="device-name-edit"><input value={editingName} onChange={(event)=>setEditingName(event.target.value)} onKeyDown={(event)=>{if(event.key==="Enter")void saveDeviceName(device.id); if(event.key==="Escape")setEditingId("");}} autoFocus/><button className="small" onClick={()=>void saveDeviceName(device.id)}>保存</button><button className="secondary small" onClick={()=>setEditingId("")}>取消</button></div>:<strong>{device.name}</strong>}<span>{device.kind} · {device.os || "系统未知"} · {device.clientVersion || "版本未知"}</span><small>跟踪 {device.trackedFiles ?? 0} · 跳过 {device.skippedFiles ?? 0}</small></div><div><span>{device.lastSeenAt?`心跳 ${formatTaskTime(device.lastSeenAt)}`:"尚未上线"}</span>{device.lastSuccessfulSyncAt&&<span>最近同步 {formatTaskTime(device.lastSuccessfulSyncAt)}</span>}{device.lastErrorCode&&<span className="pill failed">{device.lastErrorCode}</span>}{device.revokedAt?<span className="pill failed">已撤销</span>:null}<div className="button-group"><button className="secondary small" onClick={()=>{setEditingId(device.id);setEditingName(String(device.name??""));}}>重命名</button><button className="danger small" disabled={Boolean(device.revokedAt)} onClick={()=>void removeDevice(device)}>{device.revokedAt?"已解除配对":"解除配对"}</button></div></div></div>;
+  const renderDevice = (device: Device) => (
+    <div className="device-row" key={device.id}>
+      <div>
+        {editingId === device.id ? (
+          <form className="device-name-edit" onSubmit={(event) => {
+            event.preventDefault();
+            void saveDeviceName(device.id);
+          }}>
+            <label htmlFor={`device-name-${device.id}`}>设备名称
+              <input
+                id={`device-name-${device.id}`}
+                name="name"
+                value={editingName}
+                onChange={(event) => setEditingName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+                    if (event.key === "Enter") event.preventDefault();
+                    return;
+                  }
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    setEditingId("");
+                  }
+                }}
+                autoFocus
+                required
+              />
+            </label>
+            <button className="small" type="submit">保存</button>
+            <button className="secondary small" type="button" onClick={() => setEditingId("")}>取消</button>
+          </form>
+        ) : <strong>{device.name}</strong>}
+        <span>{device.kind} · {device.os || "系统未知"} · {device.clientVersion || "版本未知"}</span>
+        <small>跟踪 {device.trackedFiles ?? 0} · 跳过 {device.skippedFiles ?? 0}</small>
+      </div>
+      <div>
+        <span>{device.lastSeenAt ? `心跳 ${formatTaskTime(device.lastSeenAt)}` : "尚未上线"}</span>
+        {device.lastSuccessfulSyncAt && <span>最近同步 {formatTaskTime(device.lastSuccessfulSyncAt)}</span>}
+        {device.lastErrorCode && <span className="pill failed">{device.lastErrorCode}</span>}
+        {device.revokedAt && <span className="pill failed">已撤销</span>}
+        <div className="button-group">
+          <button className="secondary small" onClick={() => {
+            setEditingId(device.id);
+            setEditingName(String(device.name ?? ""));
+          }}>重命名</button>
+          <button className="danger small" disabled={Boolean(device.revokedAt)} onClick={() => void removeDevice(device)}>
+            {device.revokedAt ? "已解除配对" : "解除配对"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 
   return <>
     <PageHeader title="设备" subtitle="下载采集组件、生成配对码并管理已配对设备"/>
