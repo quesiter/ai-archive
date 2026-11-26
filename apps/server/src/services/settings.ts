@@ -13,6 +13,7 @@ const SETTING_LIMITS = {
   "llm.baseUrl": 2_000,
   "llm.apiKey": 20_000,
   "llm.model": 300,
+  "search.embeddingModel": 300,
   "smtp.host": 253,
   "smtp.port": 5,
   "smtp.secure": 5,

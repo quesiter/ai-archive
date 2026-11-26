@@ -1,6 +1,8 @@
+import { ErrorBanner, Notice, useNotice, errorText } from "../shared-ui.js";
+import { useDialogs } from "../dialogs.js";
 import type { ImportJob } from "../api-types.js";
-import { FormEvent, useEffect, useState } from "react";
-import { setVisibleInterval } from "../visible-poll";
+import { FormEvent, useState } from "react";
+import { useTaskRefresh } from "../task-tray.js";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
 import { api, jsonBody } from "../api.js";
@@ -70,52 +72,44 @@ export function importJobMetaText(job: ImportJob): string {
 }
 
 export function Imports() {
+  const dialogs = useDialogs();
   const [offset, setOffset] = useState(0);
   const state = useLoad(
     () => api<PageEnvelope<ImportJob>>(`/api/v1/imports?limit=50&offset=${offset}`),
     [offset],
   );
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useNotice();
   const jobs = state.data?.items ?? [];
   const activeJobs = jobs.filter((job) => isActiveStatus(job.status));
-  const activeKey = jobs
-    .filter((job) => isActiveStatus(job.status))
-    .map((job) => `${job.id}:${job.status}:${JSON.stringify(job.stats ?? {})}`)
-    .join(",");
-
-  useEffect(() => {
-    if (!activeKey) return;
-    const timer = setVisibleInterval(() => state.reload(), 2500);
-    return () => window.clearInterval(timer);
-  }, [activeKey, state.reload]);
+  useTaskRefresh("import", state.reload);
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    setMessage("上传中…");
+    setMessage("上传中…", "warning");
     try {
       await api("/api/v1/imports", { method: "POST", body: form });
       setMessage("已进入导入队列");
       state.reload();
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
   async function retryImport(job: ImportJob) {
-    setMessage("正在重新入队…");
+    setMessage("正在重新入队…", "warning");
     try {
       await api(`/api/v1/imports/${job.id}/retry`, { method: "POST" });
       setMessage("失败任务已重新入队");
       state.reload();
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
   async function cleanupImports(includeUnexpired = false) {
-    if (includeUnexpired && !window.confirm("确认立即删除 Processed 和 Failed 中的全部 ZIP？导入的数据不会删除。")) return;
-    setMessage("正在清理导入文件…");
+    if (includeUnexpired && !await dialogs.confirm("确认立即删除 Processed 和 Failed 中的全部 ZIP？导入的数据不会删除。", "删除全部 ZIP", true)) return;
+    setMessage("正在清理导入文件…", "warning");
     try {
       const result = await api<{ processed?: { files: number }; failed?: { files: number } }>("/api/v1/imports/cleanup", {
         method: "POST",
@@ -123,7 +117,7 @@ export function Imports() {
       });
       setMessage(`已清理 ${Number(result.processed?.files ?? 0) + Number(result.failed?.files ?? 0)} 个 ZIP`);
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
@@ -132,9 +126,9 @@ export function Imports() {
       <PageHeader title="历史导入" subtitle="支持 ChatGPT、Gemini Takeout 与 Chat Memo 多平台 ZIP" />
       <section className="panel">
         <form className="upload-box" onSubmit={upload}>
-          <input type="file" name="file" accept=".zip,application/zip" required />
+          <input type="file" name="file" aria-label="导入 ZIP 归档" accept=".zip,application/zip" required />
           <button>上传归档</button>
-          <span>{message}</span>
+          <Notice value={message} />
         </form>
         <p className="muted">也可以把 ZIP 放入 Synology Drive 对应的 imports/inbox 目录，Worker 每五分钟自动发现。</p>
       </section>
@@ -145,7 +139,7 @@ export function Imports() {
             {activeJobs.length > 0 && (
               <span className="live-indicator">
                 <span className="live-dot" />
-                {activeJobs.length} 个导入正在运行，2.5 秒自动刷新
+                {activeJobs.length} 个导入正在运行，进度将自动更新
               </span>
             )}
             <button className="secondary small" onClick={() => state.reload()}>刷新</button>
@@ -153,6 +147,7 @@ export function Imports() {
             <button className="danger small" onClick={() => void cleanupImports(true)}>立即清理全部 ZIP</button>
           </div>
         </div>
+        <ErrorBanner message={state.error} />
         {state.loading ? (
           <Loading />
         ) : jobs.length ? (

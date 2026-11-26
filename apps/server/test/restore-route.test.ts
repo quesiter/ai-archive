@@ -17,8 +17,8 @@ vi.mock("../src/db.js", () => ({
 vi.mock("../src/services/backup.js", () => ({
   MAX_BACKUP_COMPRESSED_BYTES: 512 * 1024 * 1024,
   createBackupArchiveStream: vi.fn(),
-  verifyBackupArchive: vi.fn(),
 }));
+vi.mock("../src/services/backup-stream.js", () => ({ verifyBackupStream: vi.fn() }));
 
 vi.mock("../src/services/operation-log.js", () => ({
   safeStoredError: vi.fn((error: unknown) => String(error)),

@@ -31,6 +31,7 @@ describe("dashboard lineage route", () => {
       const chain: Record<string, unknown> = {
         from: () => chain,
         where: () => chain,
+        groupBy: () => chain,
         orderBy: () => chain,
         limit: () => chain,
         then: (resolve: (value: unknown[]) => unknown) => Promise.resolve(resolve(rows)),
@@ -60,7 +61,7 @@ describe("dashboard lineage route", () => {
     const now = new Date();
     const selectRows: unknown[][] = [
       [{ value: 1 }], [{ value: 0 }], [{ value: 1 }],
-      Array.from({ length: 6 }, () => ({ provider: "codex", status: "complete" })), [],
+      [{provider:"codex",status:"complete",count:6}], [],
       [{ value: 1 }], [{ value: 0 }],
     ];
     const selectedTables: Array<{ table?: unknown; where?: SQL }> = [];
@@ -74,6 +75,7 @@ describe("dashboard lineage route", () => {
         where: (condition: SQL) => { selected.where = condition; return chain; },
         leftJoin: () => chain,
         innerJoin: () => chain,
+        groupBy: () => chain,
         orderBy: () => chain,
         limit: () => chain,
         then: (resolve: (rows: unknown[]) => unknown) => Promise.resolve(resolve(rows)),

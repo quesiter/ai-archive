@@ -150,6 +150,7 @@ describe("Codex JSONL parser", () => {
       ].join("\n"),
     });
     expect(snapshot.sessionId).toBe("child-thread");
+    expect(snapshot.workingDirectory).toBe("/repo/homeassistant");
     expect(snapshot.parentSessionId).toBe("main-thread");
     expect(snapshot.messages).toHaveLength(1);
   });
@@ -237,6 +238,7 @@ describe("Codex JSONL parser", () => {
     });
     expect(snapshot.provider).toBe("codex");
     expect(snapshot.sessionId).toBe("thread-1");
+    expect(snapshot.workingDirectory).toBe("/repo/app");
     expect(snapshot.title).toBe("Local Codex task");
     expect(snapshot.adapterVersion).toBe("codex-jsonl-v6");
     expect(snapshot.messages.map((message) => message.role)).toEqual([
@@ -339,6 +341,39 @@ describe("Codex JSONL parser", () => {
 });
 
 describe("Claude Code JSONL parser", () => {
+  it("uses the last native rename for this session, ahead of automatic and header titles", () => {
+    const snapshot = parseClaudeCodeJsonl({ path: "/projects/demo/one.jsonl", content: [
+      { sessionId: "one", title: "Initial" },
+      { sessionId: "one", type: "user", message: { role: "user", content: "First question" } },
+      { sessionId: "one", type: "custom-title", customTitle: "Old name" },
+      { sessionId: "one", type: "custom-title", customTitle: "真正的名称" },
+      { sessionId: "one", type: "ai-title", aiTitle: "Automatic" },
+      { sessionId: "somewhere-else", type: "custom-title", customTitle: "Other name" },
+    ].map(record => JSON.stringify(record)).join("\n") });
+    expect(snapshot.title).toBe("真正的名称");
+    expect(snapshot.titleSource).toBeUndefined();
+  });
+
+  it("names an untitled child from its first human prompt, skipping parent names, protocol events and tools", () => {
+    const snapshot = parseClaudeCodeJsonl({ path: "/projects/demo/main/subagents/agent-123.jsonl", content: [
+      { sessionId: "main", type: "custom-title", customTitle: "Parent name" },
+      { sessionId: "main", type: "api-request-blob", message: { role: "user", content: "Cached body" } },
+      { sessionId: "main", type: "user", isMeta: true, message: { role: "user", content: "Metadata" } },
+      { sessionId: "main", type: "user", message: { role: "user", content: "<system-reminder>Internal</system-reminder>" } },
+      { sessionId: "main", type: "user", message: { role: "user", content: [{ type: "tool_result", content: "Tool only" }] } },
+      { sessionId: "main", type: "user", message: { role: "user", content: "  检查本地同步\n补充内容" } },
+    ].map(record => JSON.stringify(record)).join("\n") });
+    expect(snapshot).toMatchObject({title: "检查本地同步", titleSource: "first_user_message"});
+  });
+  it("takes the native source directory without inferring paths from message text", () => {
+    const input = { path: "/sessions/claude.jsonl", content: [
+      JSON.stringify({ sessionId: "claude-session", cwd: "F:\\AI_IDE\\chrome_ai" }),
+      JSON.stringify({ role: "user", content: "Inspect F:\\AI_IDE\\Remote_codex" }),
+    ].join("\n") };
+    expect(parseClaudeCodeJsonl(input).workingDirectory).toBe("F:\\AI_IDE\\chrome_ai");
+    expect(parseClaudeCodeJsonl({ ...input, content: input.content.replace('"cwd":"F:\\\\AI_IDE\\\\chrome_ai"', '"cwd":"relative/path"') }).workingDirectory).toBeUndefined();
+  });
+
   it("imports known messages, tool status, unknown roles, and skips damaged lines", () => {
     const snapshot = parseClaudeCodeJsonl({
       path: "/Users/me/.claude/projects/demo/session-1.jsonl",

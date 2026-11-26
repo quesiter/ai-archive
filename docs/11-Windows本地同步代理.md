@@ -1,6 +1,6 @@
 # 知言归藏 Windows 本地同步代理
 
-> Windows 启动器更新日期：2026-10-07，发布包和同步内核 `V2.4.2`。本次将没有用户文本的 Codex 压缩/辅助日志记为跳过，避免正常同步被标为失败；文件新增用户文本后会重新检查。保留重新配对、前台同步、计划任务权限提示和 PowerShell 5.1 编码修复。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
+> 更新日期：2026-11-26，发布包和同步内核 `V2.5.8`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 1. 首次使用
 
 1. 安装 Node.js 22 或 24 LTS，确认 `node` 在 `PATH` 中。
-2. 解压 `ai-conversation-archive-windows-sync-V2.4.2.zip` 到固定目录，例如 `C:\AIArchiveSync`。
+2. 解压 `ai-conversation-archive-windows-sync-V2.5.8.zip` 到固定目录，例如 `C:\AIArchiveSync`。
 3. 在 Web“设备”页创建“OpenClaw/Codex 同步代理”配对码。
 4. 双击 `sync-local-windows.bat`，输入配对码。
 5. 默认先执行近期安全重建，再安装并启动当前用户的隐藏计划任务。
@@ -79,6 +79,14 @@ Codex 子代理依据原始 `session_meta` 中的子代理来源及父会话 ID 
 
 成功日志包含 `Codex history lineage: checked ... files without age/size/count limits` 和 updated/unchanged/not archived 计数。全历史扫描与上传成功后才记录完成标记；遇到冲突、无有效初始头部或上传失败时保留未完成状态，检查日志后在后续扫描重试。只升级服务端不能读取客户端磁盘上的历史父 ID，所有保存 Codex 历史的设备均需升级代理。
 
+### 3.1 V2.5.3 来源工作目录补传
+
+先升级服务端，再更新代理并运行 `sync-local-windows.bat rebuild-only`，或等待后台下一次扫描。代理从 Codex `session_meta.cwd`、Claude Code `record.cwd` 读取完整来源目录，正常快照与 append 都可携带 `workingDirectory`；不根据标题、聊天提及路径或工具参数猜测目录。
+
+历史补传额外扫描 Codex `sessions`、`archived_sessions` 和已配置 Claude Code 目录下的全部受支持 JSONL，按每批最多500条通过 `/api/v1/captures/working-directories` 上传原生目录元数据。该扫描不受正文年龄、数量、大小窗口限制，不上传历史正文，不创建未归档会话、不恢复回收站记录；只补空目录，已有不同非空目录拒绝覆盖。无需删除配置/状态或执行 full-rebuild；新增采集目录会再次触发补传。
+
+每台保存历史日志的设备均需升级。原始文件没有 cwd 时保持未知，项目合并推荐继续使用原有材料；明确不同来源目录的项目不会因相似名称或 AI 建议而被推荐合并。目录相同只影响项目推荐，不会把独立 Session 的正文拼成一条。
+
 ## 4. 默认路径
 
 | 内容 | 路径 |
@@ -86,11 +94,17 @@ Codex 子代理依据原始 `session_meta` 中的子代理来源及父会话 ID 
 | 服务端 | `https://ai-archive.gyee.tech:18443` |
 | Codex | `%USERPROFILE%\.codex` |
 | OpenClaw | `%USERPROFILE%\.openclaw` |
-| Claude Code | `%USERPROFILE%\.claude`（存在时） |
+| Claude Code | `%USERPROFILE%\.claude\projects`。设置了 `CLAUDE_CONFIG_DIR` 时，首次配对使用该目录下的 `projects`。 |
 | 配置 | `%USERPROFILE%\.config\ai-archive\openclaw-sync.json` |
 | 状态 | 同目录 `openclaw-sync-state.json` |
+| 状态页 | 同目录 `sync-status.html`，运行或单次扫描后生成，可在本机浏览器查看最近检查、成功同步及跳过文件数 |
+| 待合并的进度 | 同目录 `openclaw-sync-state.json.changes`。备份同步进度时请一并复制该目录和状态文件。 |
 
 监听补扫周期写在配置中，默认 60 秒，允许 15–3600 秒；包装器没有独立 UI 修改它。
+
+首次配对会记住 Claude Code 的会话目录，之后安装 Claude Code 也能采集。升级时运行 `sync-local-windows.bat` 即可补齐旧配置里缺少的目录。安装程序会启动新目录中的代理，核对实际运行的进程，再显示成功。已有的自定义目录和各来源的同步进度会保留。
+
+会话列表按平台选择 Claude Code 可以查看主会话。原生 `subagents/agent-*.jsonl` 中的会话会显示在所属主会话下。
 
 ## 5. 环境变量覆盖
 
@@ -127,7 +141,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 & .\sync-local-windows.bat
 ```
 
-通常升级代理不需要删除配置。若需要重新扫描文件但保留设备 Token，可先备份后删除 `openclaw-sync-state.json`，或直接使用底层 CLI 的 `--reset-state`；这会增加重新上传量，但服务端 snapshotHash 仍做幂等。
+通常升级代理不需要删除配置。若需要重新扫描文件但保留设备 Token，可先备份后删除 `openclaw-sync-state.json` 以及同目录的 `openclaw-sync-state.json.changes`，或直接使用底层 CLI 的 `--reset-state`；这会增加重新上传量，但服务端 snapshotHash 仍做幂等。
 
 ## 7. 排错
 
@@ -141,7 +155,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 - 网络/5xx：代理从5秒指数退避，最高15分钟、最多6次；429遵循`Retry-After`；其他验证类4xx不无限重试。
 - Web设备状态长期不更新：检查heartbeat请求；正常时会回传V2.4.2、Windows、最近扫描/成功同步/错误和跟踪/跳过文件数。
 
-发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.4.2.zip`，并复用同一core脚本。
+发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.5.8.zip`，并复用同一core脚本。
 
 ## Grok Build CLI 与 Desktop 采集
 
@@ -154,3 +168,13 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 代理不读取 `auth.json`，不采集 `chat_history.jsonl` 中的系统上下文或加密思考内容，不把上下文大小当成实际 Token 用量。工具只保存简短状态及最多 600 字符可读输出；原始工具输入不入库。仅写入私有格式而没有 Grok ACP 日志的第三方桌面客户端不在此适配范围内。
 
 格式依据：[Grok 官方会话管理](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)；Desktop 采用相同 ACP runtime 的示例：[Grok Build Desktop](https://github.com/phuryn/grok-build-vscode/blob/main/docs/desktop.md)。
+
+## Google Antigravity 采集
+
+V2.5.8 增加 `antigravity` 来源。已配对的同步代理启动时自动探测 `~/.gemini/antigravity`（Windows 为 `%USERPROFILE%\.gemini\antigravity`），安装 Antigravity 后重启同步即可，无需重新配对。自定义目录可用 `AI_ARCHIVE_ANTIGRAVITY_ROOT`、配置中的 `antigravityRoots` 数组，或配对参数 `--antigravity-root 路径` / `--with-antigravity` 指定。显式设置 `antigravityRoots: []` 可关闭默认探测，环境变量仍作为显式附加来源。
+
+当前适配并实测 Antigravity 2.35.2 的 `conversations/<会话ID>.db`。代理把数据库及 WAL 复制到私有临时目录、核对复制前后的文件状态，再以只读连接解析；处理完立即清理副本。不会打开应用原库的可写 SQLite 连接。监听 `.db`、`-wal`、`-journal` 和会话标题索引，支持运行中回复改写及标题更改；使用步骤 ID 与正文哈希保持幂等。
+
+采集用户与助手文本、可见思考、工具状态/有限摘要和可见系统消息，保留会话标题、消息时间、父会话和单一可确认工作目录。图片、附件、上下文引用及未知记录不推测正文，并标记部分归档；旧版 `.pb` 文件暂不支持。不会采集凭据文件、模型配置、二进制媒体、签名、原始思考或隐藏上下文。文件大小与消息数仍受安全扫描参数约束，数据库连同 WAL 的读取上限为 200 MiB。
+
+Antigravity 采集需要 **Node.js 22.13+ 或 24 LTS**（内置 SQLite）以及 **V2.5.8 服务端**；应先更新归档服务，再重启本机采集器。其他来源沿用原有读取方式。

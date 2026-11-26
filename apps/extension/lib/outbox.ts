@@ -3,12 +3,31 @@ import type { CaptureDeltaV1, CapturePayloadV1 } from "@ai-archive/contracts";
 export interface OutboxRecord {
   id: string;
   payload: CapturePayloadV1;
+  wireBody?: Blob;
   attempts: number;
   nextAttemptAt: number;
   createdAt: number;
   lastError?: string;
-  lastStatusCode?: number;
+  lastStatusCode?: number | undefined;
   authRevoked?: boolean;
+}
+
+export const OUTBOX_CAPACITY = 500;
+export interface OutboxSummary {
+  id: string;
+  provider: CapturePayloadV1["provider"];
+  title: string;
+  createdAt: number;
+  attempts: number;
+  nextAttemptAt: number;
+  lastStatusCode?: number | undefined;
+  authRevoked?: boolean;
+}
+
+export async function encodeUpload(payload: CapturePayloadV1): Promise<Blob> {
+  const source = new Blob([JSON.stringify(payload)], { type: "application/json" });
+  if (typeof CompressionStream === "undefined") return source;
+  return new Response(source.stream().pipeThrough(new CompressionStream("gzip"))).blob();
 }
 
 const DB_NAME = "ai-conversation-archive";
@@ -26,33 +45,49 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 async function database(): Promise<IDBDatabase> {
-  const request = indexedDB.open(DB_NAME, 1);
+  const request = indexedDB.open(DB_NAME, 2);
   request.onupgradeneeded = () => {
-    if (!request.result.objectStoreNames.contains(STORE_NAME)) {
-      const store = request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
-      store.createIndex("nextAttemptAt", "nextAttemptAt");
-    }
+    const store = request.result.objectStoreNames.contains(STORE_NAME)
+      ? request.transaction!.objectStore(STORE_NAME)
+      : request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
+    if (!store.indexNames.contains("nextAttemptAt")) store.createIndex("nextAttemptAt", "nextAttemptAt");
+    if (!store.indexNames.contains("createdAt")) store.createIndex("createdAt", "createdAt");
   };
   return requestResult(request);
 }
 
 async function transaction<T>(
   mode: IDBTransactionMode,
-  operation: (store: IDBObjectStore) => IDBRequest<T>,
+  operation: (store: IDBObjectStore) => Promise<T>,
 ): Promise<T> {
   const db = await database();
   try {
     const tx = db.transaction(STORE_NAME, mode);
-    const result = await requestResult(operation(tx.objectStore(STORE_NAME)));
-    await new Promise<void>((resolve, reject) => {
+    const settled = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
       tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
     });
-    return result;
+    const [value] = await Promise.all([operation(tx.objectStore(STORE_NAME)), settled]);
+    return value;
   } finally {
     db.close();
   }
+}
+
+async function updateRecord(id: string, change: Partial<OutboxRecord>): Promise<void> {
+  await transaction("readwrite", async (store) => {
+    const record = await requestResult<OutboxRecord | undefined>(store.get(id));
+    if (record) await requestResult(store.put({ ...record, ...change }));
+  });
+}
+
+export async function uploadBody(record: OutboxRecord): Promise<Blob> {
+  if (record.wireBody) return record.wireBody;
+  // Records written by previous extension versions acquire a reusable body on first retry.
+  const wireBody = await encodeUpload(record.payload);
+  await updateRecord(record.id, { wireBody });
+  return wireBody;
 }
 
 export async function enqueue(payload: CapturePayloadV1, batch?: { itemId: string; operationId: string }): Promise<string> {
@@ -89,14 +124,22 @@ export async function enqueue(payload: CapturePayloadV1, batch?: { itemId: strin
   const id = `${batch ? `recapture:${batch.itemId}:${batch.operationId}` : "capture"}:${Array.from(new Uint8Array(digest), (byte) =>
     byte.toString(16).padStart(2, "0"),
   ).join("")}`;
+  const wireBody = await encodeUpload(payload);
   const record: OutboxRecord = {
     id,
     payload,
+    wireBody,
     attempts: 0,
     nextAttemptAt: Date.now(),
     createdAt: Date.now(),
   };
-  await transaction("readwrite", (store) => store.put(record));
+  await transaction("readwrite", async (store) => {
+    if (await requestResult(store.getKey(id)) !== undefined) return;
+    if (await requestResult(store.count()) >= OUTBOX_CAPACITY) {
+      throw new Error("待上传队列已满，请在扩展设置中重试上传或清理记录后重新采集。");
+    }
+    await requestResult(store.add(record));
+  });
   return id;
 }
 
@@ -104,15 +147,15 @@ export async function dueRecords(
   limit = 10,
   includeDeferred = false,
 ): Promise<OutboxRecord[]> {
-  const records = await transaction("readonly", (store) => store.getAll());
-  return (records as OutboxRecord[])
-    .filter((record) => includeDeferred || record.nextAttemptAt <= Date.now())
-    .sort((left, right) => left.createdAt - right.createdAt)
-    .slice(0, limit);
+  if (limit <= 0) return [];
+  return transaction("readonly", (store) => {
+    const index = store.index(includeDeferred ? "createdAt" : "nextAttemptAt");
+    return requestResult(index.getAll(includeDeferred ? undefined : IDBKeyRange.upperBound(Date.now()), limit));
+  });
 }
 
 export async function remove(id: string): Promise<void> {
-  await transaction("readwrite", (store) => store.delete(id));
+  await transaction("readwrite", (store) => requestResult(store.delete(id)));
 }
 
 export async function markFailed(
@@ -121,63 +164,58 @@ export async function markFailed(
   attempts: number,
   statusCode?: number,
 ): Promise<void> {
-  const record = (await transaction("readonly", (store) => store.get(id))) as
-    | OutboxRecord
-    | undefined;
-  if (!record) return;
   const delay = Math.min(60 * 60_000, 2 ** Math.min(attempts, 10) * 5_000);
-  await transaction("readwrite", (store) =>
-    store.put({
-      ...record,
-      attempts,
-      lastError: error.slice(0, 1_000),
-      lastStatusCode: statusCode,
-      authRevoked: false,
-      nextAttemptAt: Date.now() + delay,
-    }),
-  );
+  await updateRecord(id, {
+    attempts, lastError: error.slice(0, 1_000),
+    lastStatusCode: statusCode,
+    authRevoked: false, nextAttemptAt: Date.now() + delay,
+  });
 }
 
-export async function markAuthRevoked(
-  id: string,
-  error: string,
-  attempts: number,
-): Promise<void> {
-  const record = (await transaction("readonly", (store) => store.get(id))) as
-    | OutboxRecord
-    | undefined;
-  if (!record) return;
-  await transaction("readwrite", (store) => store.put({
-    ...record,
-    attempts,
-    lastError: error.slice(0, 1_000),
-    lastStatusCode: 401,
-    authRevoked: true,
-    nextAttemptAt: Number.MAX_SAFE_INTEGER,
+export async function markAuthRevoked(id: string, error: string, attempts: number): Promise<void> {
+  await updateRecord(id, {
+    attempts, lastError: error.slice(0, 1_000), lastStatusCode: 401,
+    authRevoked: true, nextAttemptAt: Number.MAX_SAFE_INTEGER,
+  });
+}
+
+export async function listOutboxSummaries(): Promise<OutboxSummary[]> {
+  return transaction("readonly", (store) => new Promise((resolve, reject) => {
+    const items: OutboxSummary[] = [];
+    const scan = store.index("createdAt").openCursor();
+    scan.onerror = () => reject(scan.error);
+    scan.onsuccess = () => {
+      const cursor = scan.result;
+      if (!cursor) return resolve(items);
+      const { id, payload, createdAt, attempts, nextAttemptAt, lastStatusCode, authRevoked } = cursor.value as OutboxRecord;
+      items.push({
+        id, provider: payload.provider, title: payload.title ?? payload.sessionId, createdAt, attempts, nextAttemptAt,
+        ...(lastStatusCode === undefined ? {} : { lastStatusCode }), ...(authRevoked ? { authRevoked } : {}),
+      });
+      cursor.continue();
+    };
   }));
 }
 
-export async function listRecords(): Promise<OutboxRecord[]> {
-  const records = await transaction("readonly", (store) => store.getAll());
-  return (records as OutboxRecord[]).sort((left, right) => left.createdAt - right.createdAt);
-}
-
-export async function retryRecord(id: string): Promise<void> {
-  const record = (await transaction("readonly", (store) => store.get(id))) as
-    | OutboxRecord
-    | undefined;
-  if (!record) return;
-  await transaction("readwrite", (store) => store.put({
-    ...record,
-    nextAttemptAt: Date.now(),
-    authRevoked: false,
-  }));
+export function retryRecord(id: string): Promise<void> {
+  return updateRecord(id, { nextAttemptAt: 0, authRevoked: false });
 }
 
 export async function retryAllRecords(): Promise<void> {
-  for (const record of await listRecords()) await retryRecord(record.id);
+  await transaction("readwrite", (store) => new Promise<void>((resolve, reject) => {
+    const scan = store.openCursor();
+    scan.onerror = () => reject(scan.error);
+    scan.onsuccess = () => {
+      const cursor = scan.result;
+      if (!cursor) return resolve();
+      if (cursor.value.nextAttemptAt > Date.now() || cursor.value.authRevoked) {
+        cursor.update({ ...cursor.value, nextAttemptAt: cursor.value.createdAt, authRevoked: false });
+      }
+      cursor.continue();
+    };
+  }));
 }
 
 export async function outboxCount(): Promise<number> {
-  return transaction("readonly", (store) => store.count());
+  return transaction("readonly", (store) => requestResult(store.count()));
 }

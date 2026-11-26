@@ -31,16 +31,32 @@ function Register-ScheduledTask {
   if ($Mode -eq 'register-denied') { throw (New-Object UnauthorizedAccessException('Access is denied.')) }
 }
 function Start-ScheduledTask {
-  param($TaskName)
+  param($TaskName,$TaskPath)
   Record-Task 'start' $TaskName
   if ($Mode -eq 'start-denied') { throw (New-Object UnauthorizedAccessException('Access is denied.')) }
+  $script:started = $true
+}
+function Get-CimInstance {
+  param($ClassName,$Filter)
+  if ($script:started -and $Mode -ne 'wrong-agent') {
+    return @{ CreationDate=(Get-Date); CommandLine='node "' + $Agent + '" run --recent-days 14' }
+  }
+  return @{ CreationDate=(Get-Date); CommandLine='node "D:\older\agent.cjs" run' }
+}
+function Get-Date {
+  param([string]$Format)
+  $value = [DateTime]::Now
+  if ($Format) { return $value.ToString($Format) }
+  if ($Mode -eq 'wrong-agent' -and $script:started) { return $value.AddMinutes(1) }
+  return $value
 }
 function Read-Host { param($Prompt) return 'ABCD1234' }
 function Get-ScheduledTask {
-  param($TaskName,$ErrorAction)
-  return @{ State='Running'; TaskName=$TaskName }
+  param($TaskName,$TaskPath,$ErrorAction)
+  $running = $script:started -or (($Command -in @('pair','re-pair') -or $Mode -eq 'already-running') -and -not $script:stopped)
+  return @{ State=$(if ($running) { 'Running' } else { 'Ready' }); TaskName=$TaskName }
 }
-function Stop-ScheduledTask { param($TaskName) Record-Task 'stop' $TaskName }
+function Stop-ScheduledTask { param($TaskName,$TaskPath) $script:stopped=$true; Record-Task 'stop' $TaskName }
 function Invoke-RestMethod {
   param($Uri,$Method,$ContentType,$Body,$TimeoutSec)
   Record-Task 'claim' @{ Uri=$Uri; Body=($Body | ConvertFrom-Json) }
@@ -64,6 +80,10 @@ class LauncherTests(unittest.TestCase):
             agent.write_text("require('node:fs').writeFileSync(process.env.ARCHIVE_TEST_ARGS,JSON.stringify(process.argv.slice(2)))", encoding="utf-8")
             config = work / "config.json"
             self.original_config = {"serverUrl":"https://ai-archive.gyee.tech:18443", "deviceId":"00000000-0000-0000-0000-000000000001", "deviceToken":"synthetic-old-token-0123456789", "scanSeconds":45, "codexRoots":["D:/custom-codex"], "custom":{"keep":True}}
+            if mode == "already-running":
+                self.original_config["claudeCodeRoots"] = []
+            if mode == "custom-roots":
+                self.original_config["claudeCodeRoots"] = ["D:/custom-a", "D:/custom-b"]
             config.write_text(json.dumps(self.original_config), encoding="utf-8")
             state = work / "openclaw-sync-state.json"
             state.write_bytes(b'{"cursor":"keep-progress"}')
@@ -73,7 +93,8 @@ class LauncherTests(unittest.TestCase):
             for key in list(env):
                 if key.upper() == "PSMODULEPATH":
                     env.pop(key)
-            env.update(AI_ARCHIVE_SYNC_CONFIG=str(config), ARCHIVE_TEST_ARGS=str(work / "args.json"), ARCHIVE_TEST_TASKS=str(work / "tasks.jsonl"))
+            self.claude_root = str(work / "Claude profile" / "projects")
+            env.update(AI_ARCHIVE_SYNC_CONFIG=str(config), AI_ARCHIVE_CLAUDE_CODE_ROOT=self.claude_root, ARCHIVE_TEST_ARGS=str(work / "args.json"), ARCHIVE_TEST_TASKS=str(work / "tasks.jsonl"))
             for key in ["AI_ARCHIVE_SAFE_RECENT_DAYS", "AI_ARCHIVE_SAFE_MAX_FILES", "AI_ARCHIVE_SAFE_MAX_FILE_MB", "AI_ARCHIVE_SAFE_MAX_MESSAGES", "AI_ARCHIVE_SYNC_DELAY_MS"]:
                 env.pop(key, None)
             result = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness), "-Root", str(ROOT), "-Agent", str(agent), "-Command", command, "-Mode", mode], env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
@@ -122,6 +143,24 @@ class LauncherTests(unittest.TestCase):
                 self.assertNotIn("Installed and started scheduled task", result.stdout)
                 self.assertIsNone(args)
                 self.assertEqual([t["event"] for t in tasks], ["register"] if mode == "register-denied" else ["register", "start"])
+
+    def test_reinstall_replaces_the_running_agent(self):
+        result, _, tasks = self.run_case("install", "already-running")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual([t["event"] for t in tasks], ["register", "stop", "start"])
+        self.assertEqual(self.updated_config, dict(self.original_config, claudeCodeRoots=[self.claude_root]))
+        self.assertEqual(self.updated_state, b'{"cursor":"keep-progress"}')
+        self.assertIn("-ConfigPath", tasks[0]["value"]["Action"]["Argument"])
+
+    def test_keeps_existing_custom_claude_roots(self):
+        result, _, _ = self.run_case("install", "custom-roots")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.updated_config, self.original_config)
+
+    def test_wrong_worker_cannot_report_a_successful_upgrade(self):
+        result, _, _ = self.run_case("install", "wrong-agent")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("Installed and started scheduled task", result.stdout)
 
     def test_unknown_command_never_installs_a_task(self):
         result, args, tasks = self.run_case("rn")

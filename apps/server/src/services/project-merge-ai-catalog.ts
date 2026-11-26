@@ -1,4 +1,5 @@
 import type { MergeCandidateProject } from "./project-merge-candidates.js";
+import { normalizedProjectDirectories } from "./project-merge-directories.js";
 
 export interface ProjectMergeAiAliasPair {
   projectIds: [string, string];
@@ -33,6 +34,7 @@ type CompactProject = {
   description?: string;
   titles?: string[];
   tags?: string[];
+  workingDirectoryIds?: string[];
 };
 
 function prefix(value: string, length: number): string {
@@ -54,6 +56,11 @@ export function buildProjectMergeAiCatalog(
   const ordered = [...catalog].sort((left, right) => left.id.toLowerCase().localeCompare(right.id.toLowerCase()));
   const aliases = new Map(ordered.map((project, index) => [`p${index}`, project.id]));
   const aliasesById = new Map([...aliases].map(([alias, id]) => [id.toLowerCase(), alias]));
+  // Equality tokens preserve directory identity without sending machine paths
+  // to the model or allowing redaction to collapse distinct source directories.
+  const directories = ordered.map(normalizedProjectDirectories);
+  const directoryAliases = new Map([...new Set(directories.flat())].sort()
+    .map((directory, index) => [directory, `w${index}`]));
   const keepSeparatePairs = [...ignoredPairs].sort().flatMap((key): Array<[string, string]> => {
     const ids = key.toLowerCase().split(":");
     if (ids.length !== 2 || ids[0] === ids[1]) return [];
@@ -65,6 +72,8 @@ export function buildProjectMergeAiCatalog(
   function serialize(depth: number): string {
     const projects = ordered.map((project, index): CompactProject => {
       const item: CompactProject = { id: `p${index}`, name: project.name };
+      const directoryIds = directories[index]!.map((directory) => directoryAliases.get(directory)!);
+      if (directoryIds.length) item.workingDirectoryIds = directoryIds;
       if (!depth) return item;
       if (project.description) item.description = prefix(project.description, depth);
       // When space is tight, each project gets one source of context before a

@@ -6,14 +6,9 @@ import { z } from "zod";
 import { db } from "../db.js";
 import { config } from "../config.js";
 import { requireWebUser } from "../http.js";
-import {
-  createBackupArchiveStream,
-  verifyBackupArchive,
-  assertBackupReadMemory,
-} from "../services/backup.js";
-import { writeOperationLog } from "../services/operation-log.js";
-import { safeStoredError } from "../services/operation-log.js";
-import { MAX_BACKUP_COMPRESSED_BYTES } from "../services/backup.js";
+import { createBackupArchiveStream, MAX_BACKUP_COMPRESSED_BYTES } from "../services/backup.js";
+import { verifyBackupStream } from "../services/backup-stream.js";
+import { safeStoredError, writeOperationLog } from "../services/operation-log.js";
 import { restoreJobs } from "../schema.js";
 import {
   cancelRestoreJob,
@@ -28,16 +23,8 @@ import {
 } from "../services/restore.js";
 import { enqueueRestoreBackup } from "../services/queue.js";
 
-async function readFilePart(part: { file: AsyncIterable<Buffer | Uint8Array | string> }): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let bytes = 0;
-  for await (const chunk of part.file) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    bytes += buffer.length;
-    assertBackupReadMemory(bytes);
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks);
+function isBackupFilename(name: string) {
+  return /\.(?:ndjson|json|gz)$/i.test(name);
 }
 
 export async function backupRoutes(app: FastifyInstance): Promise<void> {
@@ -69,17 +56,11 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
     if (!(await requireWebUser(request, reply))) return;
     const part = await request.file({ limits: { fileSize: MAX_BACKUP_COMPRESSED_BYTES } });
     if (!part) return reply.code(400).send({ error: "Backup file is required" });
-    const lowerName = part.filename.toLowerCase();
-    if (
-      !lowerName.endsWith(".json") &&
-      !lowerName.endsWith(".json.gz") &&
-      !lowerName.endsWith(".gz")
-    ) {
-      return reply.code(400).send({ error: "Only .json or .json.gz backup files are accepted" });
-    }
+    if (!isBackupFilename(part.filename)) return reply.code(400).send({ error: "Expected a JSON, NDJSON or gzip backup" });
     try {
-      const buffer = await readFilePart(part);
-      return await verifyBackupArchive(part.filename, buffer);
+      const verification = await verifyBackupStream(part.filename, part.file);
+      if (part.file.truncated) return reply.code(413).send({ error: "Backup exceeds the compressed size limit" });
+      return verification;
     } catch (error) {
       return reply.code(400).send({ error: safeStoredError(error) });
     }
@@ -89,13 +70,11 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
     if (!(await requireWebUser(request, reply))) return;
     const part = await request.file({ limits: { fileSize: MAX_BACKUP_COMPRESSED_BYTES } });
     if (!part) return reply.code(400).send({ error: "Backup file is required" });
-    const lowerName = part.filename.toLowerCase();
-    if (!lowerName.endsWith(".json") && !lowerName.endsWith(".json.gz") && !lowerName.endsWith(".gz")) {
-      return reply.code(400).send({ error: "Only .json or .json.gz backup files are accepted" });
-    }
+    if (!isBackupFilename(part.filename)) return reply.code(400).send({ error: "Expected a JSON, NDJSON or gzip backup" });
     const job = await createRestoreUpload(part.filename);
     try {
       await pipeline(part.file, createWriteStream(job.stagedPath, { flags: "wx", mode: 0o600 }));
+      if (part.file.truncated) throw Object.assign(new Error("Backup exceeds the compressed size limit"), { statusCode: 413 });
     } catch (error) {
       await failRestoreUpload(job.id, error);
       await discardRestoreUpload(job.id).catch(() => undefined);

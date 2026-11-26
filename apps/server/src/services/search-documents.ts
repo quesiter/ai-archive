@@ -27,20 +27,22 @@ export function cjkQueryTerms(query: string): string[] {
 type SearchDocumentTransaction = Pick<typeof db, "insert" | "update" | "execute">;
 
 async function synchronizeTerms(tx: SearchDocumentTransaction, conversationId: string, terms: readonly string[], appendOnly: boolean) {
-  if (appendOnly) {
-    if (terms.length) await tx.execute(sql`insert into conversation_search_terms(term, conversation_id)
-      select unnest(${sql.param(terms)}::text[]), ${conversationId}::uuid on conflict do nothing`);
-    return;
-  }
+  if (appendOnly && !terms.length) return;
+  const removeMissing = appendOnly ? sql`` : sql`, removed as (
+    delete from conversation_search_term_buckets old where old.conversation_id = ${conversationId}
+      and not exists (select 1 from incoming where incoming.bucket = old.bucket)
+  )`;
+  const merge = appendOnly ? sql`
+    set terms = array(select distinct t collate "C" from unnest(stored.terms || excluded.terms) t order by 1)
+    where not stored.terms @> excluded.terms` : sql`
+    set terms = excluded.terms where stored.terms is distinct from excluded.terms`;
   await tx.execute(sql`with incoming as materialized (
-    select unnest(${sql.param(terms)}::text[]) as term
-  ), removed as (
-    delete from conversation_search_terms old where old.conversation_id = ${conversationId}
-      and not exists (select 1 from incoming where incoming.term = old.term)
-  ) insert into conversation_search_terms(term, conversation_id)
-    select incoming.term, ${conversationId}::uuid from incoming where not exists (
-      select 1 from conversation_search_terms old where old.term = incoming.term and old.conversation_id = ${conversationId}
-    ) on conflict do nothing`);
+    select (ascii(term) % 32)::smallint as bucket, array_agg(term order by term collate "C") as terms
+    from unnest(${sql.param(terms)}::text[]) term group by 1
+  ) ${removeMissing}
+  insert into conversation_search_term_buckets as stored(conversation_id, bucket, terms)
+    select ${conversationId}::uuid, bucket, terms from incoming order by bucket
+    on conflict (conversation_id, bucket) do update ${merge}`);
 }
 
 /** Read real chunks in bounded, indexed batches; never concatenate a chat. */

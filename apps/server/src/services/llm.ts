@@ -584,6 +584,25 @@ function supportsResponseFormatFallback(error: unknown): boolean {
   return /response_format|json_object|unsupported/i.test(message);
 }
 
+export async function embedTexts(model: string, texts: string[], priority: AiRequestPriority) {
+  if (!texts.length) return [];
+  const llm = await loadLlmConfig({ model });
+  return withPinnedNetworkDispatcher(llm.baseURL, async dispatcher => {
+    const client = new OpenAI({ apiKey: llm.apiKey, baseURL: llm.baseURL, fetchOptions: { dispatcher } });
+    await waitForAiRequestPacing(priority);
+    const result = await client.embeddings.create({ model, input: texts, encoding_format: "float" },
+      { timeout: 60_000, maxRetries: 1 });
+    const vectors = [...result.data].sort((a, b) => a.index - b.index);
+    const dimensions = vectors[0]?.embedding.length ?? 0;
+    if (vectors.length !== texts.length || !dimensions || dimensions > 16000 ||
+        vectors.some((v, i) => v.index !== i || v.embedding.length !== dimensions ||
+          !v.embedding.every(n => Number.isFinite(Math.fround(n))) || !v.embedding.some(n => Math.fround(n) !== 0))) {
+      throw new Error("向量模型返回的嵌入无效");
+    }
+    return vectors.map(row => row.embedding);
+  });
+}
+
 export async function completeStructured<T>(input: {
   system: string;
   user: string;

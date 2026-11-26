@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile, unlink } from "node:fs/promises";
-import { readFileSync } from "node:fs";
+import { createWriteStream, readFileSync } from "node:fs";
+import { pipeline } from "node:stream/promises";
 import { resolve } from "node:path";
 import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { sqlClient as sql, closeDatabase } from "../apps/server/src/db.js";
 import { ingestCapture } from "../apps/server/src/services/capture.js";
-import { createBackupArchive, restoreBackupArchive, verifyBackupArchive } from "../apps/server/src/services/backup.js";
+import { createBackupArchive, createBackupArchiveStream, restoreBackupArchive, verifyBackupArchive } from "../apps/server/src/services/backup.js";
 import { createRestoreUpload, getRestoreJob, maintenanceRestoreJob, processRestoreJob, failStaleRestoreJobs } from "../apps/server/src/services/restore.js";
 import { checkArchiveIntegrity } from "../apps/server/src/services/archive-integrity.js";
 import { stopBoss } from "../apps/server/src/services/queue.js";
@@ -50,15 +51,23 @@ try {
     const integrity = await checkArchiveIntegrity();
     assert.equal(integrity.ok, true, JSON.stringify(integrity.errors));
   });
-  const job = await createRestoreUpload(archive.filename);
-  await writeFile(job.stagedPath, archive.buffer);
-  await check("backup restores facts, rebuilds search and exits maintenance", async () => {
+  const interruptedTask = randomUUID();
+  await sql`insert into background_tasks(id,kind,status) values(${interruptedTask}, 'search_rebuild', 'running')`;
+  const streamArchive = await createBackupArchiveStream();
+  const job = await createRestoreUpload(streamArchive.filename);
+  await pipeline(streamArchive.stream, createWriteStream(job.stagedPath));
+  await check("streamed NDJSON restores facts, rebuilds search and releases interrupted jobs", async () => {
+    assert.match(streamArchive.filename, /\.ndjson\.gz$/);
+    assert.equal(Object.hasOwn(streamArchive.counts, "archiveAccessTokens"), false);
     await processRestoreJob(job.id);
     const finished = await getRestoreJob(job.id);
     assert.equal(finished?.status, "completed", finished?.error ?? "restore did not complete");
     assert.ok(finished?.factsCommittedAt);
     assert.equal(finished?.stagedDeletedAt instanceof Date, true);
     assert.equal(await maintenanceRestoreJob(), null);
+    const [interrupted] = await sql`select status, error from background_tasks where id=${interruptedTask}`;
+    assert.equal(interrupted?.status, "failed");
+    assert.match(interrupted?.error ?? "", /重新运行/);
     assert.deepEqual(await sql`select id,content_integrity_hash from conversation_revisions order by id`, baseline);
     const [found] = await sql`select count(*)::int as count from conversation_search_chunks where content ilike '%PostgreSQL%'`;
     assert.ok(found!.count > 0);

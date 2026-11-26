@@ -12,8 +12,18 @@ import { writeOperationLog } from "../services/operation-log.js";
 import { enqueueConversationClassification } from "../services/queue.js";
 import { getBooleanSetting } from "../services/settings.js";
 import { backfillCodexHistoryLineage } from "../services/codex-history-lineage.js";
+import { backfillHistoryWorkingDirectories } from "../services/working-directory-history.js";
 
 export async function captureRoutes(app: FastifyInstance): Promise<void> {
+  app.post("/api/v1/captures/working-directories", async (request, reply) => {
+    const device = await requireDevice(request, reply);
+    if (!device) return;
+    const result = await backfillHistoryWorkingDirectories(request.body, device.id);
+    if (result.updated) await writeOperationLog({ scope: "capture", message: `历史会话工作目录已补齐：${result.updated} 条`,
+      status: "complete", entityType: "device", entityId: device.id, metadata: result });
+    return result;
+  });
+
   app.post("/api/v1/captures/codex-lineage", async (request, reply) => {
     const device = await requireDevice(request, reply);
     if (!device) return;

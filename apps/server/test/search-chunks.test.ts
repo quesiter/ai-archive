@@ -12,4 +12,9 @@ describe("conversation search chunks", () => {
   it("does not create empty chunks", () => {
     expect(chunkSearchContent(" \n ")).toEqual([]);
   });
+
+  it("keeps supplementary Han characters intact at a split", () => {
+    const prefix = "x".repeat(1999);
+    expect(chunkSearchContent(prefix + "𠀀项")).toEqual([prefix, "𠀀项"]);
+  });
 });

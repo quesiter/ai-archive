@@ -1,3 +1,4 @@
+import { Notice, useNotice, errorText } from "../shared-ui.js";
 import type { Report, AnalysisRun } from "../api-types.js";
 import { useEffect, useState } from "react";
 import { MarkdownContent } from "../markdown-content.js";
@@ -26,7 +27,7 @@ export function Reports() {
       ),
     [],
   );
-  const [reportMessage, setReportMessage] = useState("");
+  const [reportMessage, setReportMessage] = useNotice();
   const activeRuns = runsState.data?.filter((run) => isActiveStatus(run.status)) ?? [];
   const reportClock = useTaskClock(activeRuns.length > 0);
   const activeRunIds = activeRuns.map((run) => run.id).join(",");
@@ -47,7 +48,7 @@ export function Reports() {
       setReportMessage(`${kind === "weekly" ? "周报" : "月报"}${statusLabel(payload.run.status)}，下方会持续刷新运行状态`);
       runsState.reload();
     } catch (reason) {
-      setReportMessage(reason instanceof Error ? reason.message : String(reason));
+      setReportMessage(errorText(reason), "error");
     }
   }
 
@@ -58,7 +59,7 @@ export function Reports() {
       setReportMessage("邮件任务已进入队列，下方状态将随刷新更新。");
       state.reload();
     } catch (reason) {
-      setReportMessage(reason instanceof Error ? reason.message : String(reason));
+      setReportMessage(errorText(reason), "error");
     }
   }
 
@@ -93,7 +94,7 @@ export function Reports() {
           </div>
         }
       />
-      {reportMessage && <div className="alert success">{reportMessage}</div>}
+      <Notice value={reportMessage} />
       <section className="panel">
         <h2>生成状态</h2>
         <p className="panel-subtitle">仅显示最新一次周报和最新一次月报的生成状态。</p>

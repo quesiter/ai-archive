@@ -53,5 +53,8 @@ describe("native web platform semantics", () => {
     expect(html).toContain('name="q"');
     expect(html).toContain('for="conversation-search"');
     expect(html).toContain('<button type="submit">搜索</button>');
+    expect(html).toContain('aria-expanded="false" aria-controls="conversation-extra-filters"');
+    expect(html).toMatch(/<div id="conversation-extra-filters" hidden=""/);
+    expect(html).not.toContain('aria-label="会话批量操作"');
   });
 });

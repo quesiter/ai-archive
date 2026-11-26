@@ -11,7 +11,7 @@ import {
 } from "../services/settings.js";
 import { testLlmConnection } from "../services/llm.js";
 import { testReportEmail } from "../services/email.js";
-import {
+import { invalidateRedactionRules,
   SECURITY_RULE_PACK,
   redactForCloud,
   redactForStorage,
@@ -28,6 +28,7 @@ import { safeStoredError } from "../services/operation-log.js";
 
 const ALLOWED_SETTINGS = new Set([
   "llm.baseUrl",
+  "search.embeddingModel",
   "llm.apiKey",
   "llm.model",
   "ai.pacingEnabled",
@@ -51,6 +52,7 @@ const ALLOWED_SETTINGS = new Set([
 
 const BooleanSettingSchema = z.enum(["true", "false"]);
 const settingSchemas: Record<string, z.ZodType<string>> = {
+  "search.embeddingModel": z.string().trim().max(200),
   "ai.pacingEnabled": BooleanSettingSchema,
   "ai.requestIntervalSeconds": z.string().regex(/^\d+$/).refine(
     (value) => Number(value) >= 0 && Number(value) <= 3600,
@@ -193,6 +195,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       });
     }
     const [rule] = await db.insert(redactionRules).values(input).returning();
+    invalidateRedactionRules();
     return reply.code(201).send(rule);
   });
 
@@ -210,6 +213,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         .where(eq(redactionRules.id, params.id))
         .returning();
       if (!rule) return reply.code(404).send({ error: "Rule not found" });
+      invalidateRedactionRules();
       return rule;
     },
   );
@@ -220,6 +224,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
       if (!(await requireWebUser(request, reply))) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       await db.delete(redactionRules).where(eq(redactionRules.id, params.id));
+      invalidateRedactionRules();
       return reply.code(204).send();
     },
   );
@@ -283,6 +288,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
         added += 1;
       }
     }
+    invalidateRedactionRules();
     const cleanup = await queueStorageCleanup();
     return reply.code(202).send({
       ok: true,

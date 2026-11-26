@@ -1,5 +1,6 @@
 import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { legacyContentIntegrityHash, legacySnapshotHash, revisionIdentityFromSnapshotHash } from "../src/services/capture-hashes.js";
 import { captureRuns, conversationRevisions, conversations, conversationSearchChunks, messages, messageSegments } from "../src/schema.js";
 import { captureRequestHash, consolidateConversationRevisions, contentIntegrityHash, ingestCapture, messageFingerprint, normalizeCaptureMessagesForStorage, revisionIdentityHash, storedTokenUsage, writeAccumulatedRevision } from "../src/services/capture.js";
 import { captureStore } from "./capture-store-fixture.js";
@@ -264,6 +265,30 @@ describe("one accumulated conversation body", () => {
     expect(store.rows(captureRuns)).toHaveLength(2);
   });
 
+  it("accepts a legacy opaque baseline once, then appends to its versioned successor without prefix reads", async () => {
+    const store = captureStore(mocks);
+    const original = source(2);
+    const evidence = { variants: [], warnings: [] };
+    const identity = legacySnapshotHash(original);
+    const legacy = store.seedSnapshot(original, { isAccumulated: true, mergeEvidence: evidence, bodyHashState: null,
+      contentIntegrityHash: legacyContentIntegrityHash(original, evidence), snapshotHash: identity,
+      revisionIdentityHash: revisionIdentityFromSnapshotHash(original, identity) });
+    const base = { schemaVersion: 1, provider: "chatgpt", sessionId: original.sessionId, branchFingerprint: original.branchFingerprint,
+      adapterVersion: original.adapterVersion, capturedAt: "2026-09-14T01:00:00.000Z", captureMode: "append", baseRevisionId: legacy.id };
+    const first = await ingestCapture({ ...base, baseMessageCount: 2, baseLastMessageId: id(1),
+      baseContentHash: legacy.contentIntegrityHash, appendedMessages: source(3).messages.slice(2) }, id(900), "upgrade-v1");
+    expect(mocks.loadBatch).toHaveBeenCalled();
+    expect(first.revisionId).toBe(legacy.id);
+    expect(first.baselineContentHash).toBeTruthy();
+
+    mocks.loadBatch.mockClear();
+    const second = await ingestCapture({ ...base, baseMessageCount: 3, baseLastMessageId: id(2),
+      baseContentHash: first.baselineContentHash, appendedMessages: source(4).messages.slice(3) }, id(900), "after-upgrade");
+    expect(mocks.loadBatch).not.toHaveBeenCalled();
+    expect(second.archiveMessageCount).toBe(4);
+    expect(store.hydrate(legacy.id)).toEqual(source(4).messages);
+  });
+
   it("requires a full fallback from old clients without a baseline hash and preserves all rows on rejection", async () => {
     const store = captureStore(mocks);
     const first = await ingestCapture(source(2), id(900), "first");
@@ -273,6 +298,61 @@ describe("one accumulated conversation body", () => {
       .rejects.toThrow(/content baseline/);
     expect(store.hydrate(first.revisionId)).toEqual(source(2).messages);
     expect(store.rows(captureRuns)).toHaveLength(1);
+  });
+
+  it("accepts an identical full body without reading history or rewriting rows and refreshes its full receipt", async () => {
+    const store = captureStore(mocks);
+    const first = await ingestCapture(source(3), id(900), "full-first");
+    mocks.loadBatch.mockClear(); mocks.loadMessages.mockClear(); store.tx.insert.mockClear();
+    const fresh = { ...source(3), capturedAt: "2026-09-14T01:00:00.000Z", adapterVersion: "new-adapter",
+      triggerReason: "new_messages" as const, tokenUsage: { scope: "cumulative" as const, inputTokens: 30, outputTokens: 12,
+        totalTokens: 42, cachedInputTokens: 0, cacheWriteInputTokens: 0, reasoningOutputTokens: 0 } };
+    const receipt = await ingestCapture(fresh, id(900), "full-repeat");
+    expect(receipt).toMatchObject({ revisionId: first.revisionId, unchanged: true, captureMode: "full",
+      triggerReason: "new_messages", messageCount: 3, completeness: "complete", archiveMessageCount: 3 });
+    expect(mocks.loadBatch).not.toHaveBeenCalled();
+    expect(mocks.loadMessages).not.toHaveBeenCalled();
+    for (const table of [messages, messageSegments, conversationSearchChunks]) expect(store.tx.insert).not.toHaveBeenCalledWith(table);
+    const [revision] = store.rows(conversationRevisions);
+    expect(revision).toMatchObject({ adapterVersion: "new-adapter", reportedTotalTokens: 42, captureMode: "full", triggerReason: "new_messages" });
+    expect(revision.contentIntegrityHash).toBe(contentIntegrityHash(fresh, revision.mergeEvidence));
+    expect(store.rows(captureRuns).at(-1)).toMatchObject({ payloadIdentityHash: revisionIdentityHash(fresh), receipt });
+  });
+
+  it("adds only the suffix of a full snapshot whose stored prefix ends between hash checkpoints", async () => {
+    const store = captureStore(mocks);
+    const first = await ingestCapture(source(131), id(900), "full-first");
+    const tables = [messages, messageSegments, conversationSearchChunks];
+    const previous = tables.map(table => structuredClone(store.rows(table)));
+    mocks.loadBatch.mockClear(); mocks.loadMessages.mockClear(); store.tx.delete.mockClear();
+    const full = { ...source(134), title: "A revised title", capturedAt: "2026-09-14T01:00:00.000Z" };
+    const receipt = await ingestCapture(full, id(900), "full-with-tail");
+    expect(receipt).toMatchObject({ revisionId: first.revisionId, captureMode: "full", messageCount: 134,
+      archiveMessageCount: 134, completeness: "complete", unchanged: false });
+    expect(mocks.loadBatch).not.toHaveBeenCalled();
+    expect(mocks.loadMessages).not.toHaveBeenCalled();
+    expect(store.tx.delete).not.toHaveBeenCalled();
+    for (const [index, table] of tables.entries()) {
+      expect(store.rows(table).slice(0, 131)).toEqual(previous[index]);
+      expect(store.rows(table)).toHaveLength(134);
+    }
+    const [revision] = store.rows(conversationRevisions);
+    expect(revision.contentIntegrityHash).toBe(contentIntegrityHash(full, revision.mergeEvidence));
+    expect(store.rows(captureRuns).at(-1)).toMatchObject({ receipt, payloadIdentityHash: revisionIdentityHash(full), baseMessageCount: null });
+  });
+
+  it("loads the archive and retains conflict evidence when a full snapshot changes an earlier message", async () => {
+    const store = captureStore(mocks);
+    const first = await ingestCapture(source(3), id(900), "full-first");
+    mocks.loadBatch.mockClear();
+    const edited = source(4);
+    edited.messages[0]!.segments[0]!.content = "Edited original question";
+    await ingestCapture(edited, id(900), "full-edit");
+    expect(mocks.loadBatch).toHaveBeenCalledWith([first.revisionId], expect.anything());
+    const [revision] = store.rows(conversationRevisions);
+    const all = [...store.hydrate(first.revisionId), ...revision.mergeEvidence.variants];
+    expect(all.flatMap(message => message.segments.map((segment: { content: string }) => segment.content))).toEqual(
+      expect.arrayContaining(["Edited original question", "Message 0", "Message 3"]));
   });
 
   it("writes only an appended suffix and preserves every old message, segment and search chunk", async () => {
@@ -287,7 +367,13 @@ describe("one accumulated conversation body", () => {
       adapterVersion: "2.4.0", capturedAt: "2026-09-14T01:00:00.000Z", captureMode: "append", baseRevisionId: first.revisionId,
       baseContentHash: first.baselineContentHash, baseMessageCount: 2, baseLastMessageId: id(1), appendedMessages: [appendedMessage] }, id(900), "append");
 
-    expect(store.tx.select).toHaveBeenCalledTimes(3); // Receipt, conversation, revisions; no message metadata query.
+    expect(mocks.loadBatch).not.toHaveBeenCalledWith([first.revisionId], expect.anything());
+    expect(mocks.loadMessages).not.toHaveBeenCalled();
+    const revision = store.rows(conversationRevisions)[0];
+    expect(revision.contentIntegrityHash).toBe(contentIntegrityHash({
+      ...source(3), capturedAt: "2026-09-14T01:00:00.000Z", captureMode: "append", triggerReason: "new_messages",
+      messages: store.hydrate(first.revisionId),
+    }, revision.mergeEvidence));
     expect(store.tx.delete).not.toHaveBeenCalled();
     for (const [index, table] of [messages, messageSegments, conversationSearchChunks].entries()) {
       const oldIds = new Set(previous[index]!.map((row) => row.id));
@@ -299,10 +385,11 @@ describe("one accumulated conversation body", () => {
     expect(store.hydrate(first.revisionId)).toEqual([...source(2).messages, appendedMessage]);
   });
 
-  it.each(["reorder", "prefix", "alternate"])("rewrites the body when a longer capture changes %s evidence", async (change) => {
+  it.each(["reorder", "prefix", "alternate"])("keeps unaffected messages and search chunks when a longer capture changes %s evidence", async (change) => {
     const store = captureStore(mocks);
     await ingestCapture(source(2), id(900), "first");
-    const oldChunkIds = new Set(store.rows(conversationSearchChunks).map((row) => row.id));
+    const oldMessages = structuredClone(store.rows(messages));
+    const oldChunks = structuredClone(store.rows(conversationSearchChunks));
     store.tx.delete.mockClear();
     const incoming = source(change === "alternate" ? 4 : 3);
     if (change === "reorder") incoming.messages = [incoming.messages[1]!, incoming.messages[0]!, incoming.messages[2]!]
@@ -311,8 +398,16 @@ describe("one accumulated conversation body", () => {
     else incoming.messages[3] = { ...incoming.messages[3]!, externalMessageId: id(1), segments: [{ type: "text", content: "An alternate answer" }] };
 
     await ingestCapture({ ...incoming, capturedAt: "2026-09-14T01:00:00.000Z" }, id(900), "changed");
-    expect(store.tx.delete).toHaveBeenCalledWith(messages);
-    expect(store.rows(conversationSearchChunks).some((row) => oldChunkIds.has(row.id))).toBe(false);
+    for (const previous of oldMessages) {
+      expect(store.rows(messages).find((row) => row.externalMessageId === previous.externalMessageId)?.id).toBe(previous.id);
+    }
+    const affectedId = change === "reorder" ? undefined : oldMessages[change === "prefix" ? 0 : 1]!.id;
+    for (const prior of oldChunks) {
+      const current = store.rows(conversationSearchChunks).find((row) => row.messageId === prior.messageId);
+      expect(current).toBeDefined();
+      if (prior.messageId === affectedId) expect(current!.content).toContain(change === "prefix" ? "Message 0 expanded" : "An alternate answer");
+      else expect(current).toEqual(prior);
+    }
     if (change === "alternate") expect(store.rows(conversationRevisions)[0].mergeEvidence.variants)
       .toEqual([incoming.messages[3]]);
   });
@@ -366,7 +461,7 @@ describe("one accumulated conversation body", () => {
 
     await ingestCapture({ ...source(3), capturedAt: "2026-09-14T01:00:00.000Z" }, id(900), "longer");
     expect(store.rows(conversationRevisions)[0].mergeEvidence).toEqual(evidence);
-    expect(store.tx.delete).toHaveBeenCalledWith(messages);
+    expect(store.tx.delete).not.toHaveBeenCalledWith(messages);
     const first = store.rows(messages).find((row) => row.ordinal === 0)!;
     const appended = store.rows(messages).find((row) => row.ordinal === 2)!;
     expect(store.rows(conversationSearchChunks).filter((row) => row.messageId === first.id).map((row) => row.content)).toEqual(["Message 0"]);

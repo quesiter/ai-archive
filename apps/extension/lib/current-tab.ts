@@ -6,6 +6,7 @@ export interface CurrentTabState {
   hostname?: string;
   supported?: boolean;
   connectionError?: string;
+  siteAuthorized?: boolean;
   provider?: string;
   adapterVersion?: string;
   title?: string;
@@ -27,15 +28,19 @@ export async function activeTabState(): Promise<CurrentTabState> {
   const supported = url.protocol === "https:" && adapterDefinitions.some(
     (definition) => definition.hosts.includes(url.hostname),
   );
+  if (!supported) return { tabId: tab.id, hostname: url.hostname, supported: false };
+  const siteAuthorized = await browser.permissions.contains({ origins: [`${url.origin}/*`] });
+  if (!siteAuthorized) return { tabId: tab.id, hostname: url.hostname, supported, siteAuthorized,
+    connectionError: "本站尚未授权。授权后刷新页面即可开始采集。" };
   try {
     const content = (await browser.tabs.sendMessage(tab.id, {
       type: "getContentState",
     } satisfies ExtensionMessage)) as CurrentTabState | undefined;
     if (!content || typeof content.supported !== "boolean") throw new Error("Missing content response");
-    return { ...content, tabId: tab.id, hostname: url.hostname };
+    return { ...content, tabId: tab.id, hostname: url.hostname, siteAuthorized };
   } catch {
     return {
-      tabId: tab.id, hostname: url.hostname, supported,
+      tabId: tab.id, hostname: url.hostname, supported, siteAuthorized,
       ...(supported ? { connectionError: PAGE_RECONNECT_MESSAGE } : {}),
     };
   }

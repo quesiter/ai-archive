@@ -17,6 +17,7 @@ export const queueNames = {
   emailReport: "email-report",
   redactStorage: "redact-storage",
   archiveIntegrity: "archive-integrity",
+  searchRebuild: "search-rebuild",
   restoreBackup: "restore-backup",
 } as const;
 
@@ -26,6 +27,7 @@ export interface ReclassificationJobData {
   scope?: "incremental" | "all";
   conversationIds?: string[];
   offset?: number;
+  cursor?: string;
 }
 
 export type NightlyAiMaintenanceStage =
@@ -169,7 +171,7 @@ export async function enqueueUnlockedReclassification(
         };
   const offset = Math.max(0, Math.trunc(data.offset ?? 0));
   const singletonOptions = data.taskId
-    ? { singletonKey: scheduledSingletonKey(`${data.taskId}:${offset}`, schedule) }
+    ? { singletonKey: scheduledSingletonKey(`${data.taskId}:${data.cursor ?? offset}`, schedule) }
     : {
         singletonKey: scheduledSingletonKey("all-unlocked", schedule),
         singletonSeconds: 300,

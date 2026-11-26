@@ -14,6 +14,9 @@ import {
 } from "../lib/scanner";
 
 const fixtures = [
+  ["claude", "claude.html", "https://claude.ai/chat/claude-session"],
+  ["perplexity", "perplexity.html", "https://www.perplexity.ai/search/perplexity-session"],
+  ["copilot", "copilot.html", "https://copilot.microsoft.com/chats/copilot-session"],
   ["chatgpt", "chatgpt.html", "https://chatgpt.com/c/chatgpt-session"],
   ["gemini", "gemini.html", "https://gemini.google.com/app/gemini-session"],
   ["grok", "grok.html", "https://grok.com/c/grok-session"],

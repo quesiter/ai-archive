@@ -1,31 +1,25 @@
+import { FilterSchema, checkedSelection, listFilters } from "../services/conversation-selection.js";
 import {
   and,
-  asc,
   count,
   desc,
   eq,
-  gte,
-  ilike,
   inArray,
   isNotNull,
   isNull,
-  lt,
-  or,
   sql,
 } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { ProviderSchema } from "@ai-archive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
 import { requireWebUser } from "../http.js";
 import {
   conversationProjects,
+  conversationSummaries,
   conversationRevisions,
-  conversationSearchChunks,
   conversationTags,
   conversations,
   devices,
-  messages,
   projects,
   tags,
 } from "../schema.js";
@@ -43,66 +37,54 @@ import { loadConversationTags } from "../services/tags.js";
 import {
   buildConversationSearchHit,
 } from "../services/conversation-search.js";
-import { literalContainsPattern } from "../services/search-pattern.js";
-import { rebuildConversationSearchChunks } from "../services/search-chunks.js";
-import { parseInstanceDateBoundary } from "../services/timezone.js";
+import { requestSearchRebuild } from "../services/search-rebuild.js";
+import { getLatestBackgroundTask } from "../services/background-tasks.js";
 import {
   loadConversationLineage,
   mainConversationFilter,
 } from "../services/conversation-lineage.js";
 
 import { buildSourceDeviceOptionsQuery } from "../services/source-devices.js";
-import { conversationPageSnippetsQuery, conversationSearchPageQuery, conversationSearchFilter, conversationTagsFilter, currentConversationRevisionFilter } from "../services/conversation-list-query.js";
-import { projectConversationFilter } from "../services/project-lineage.js";
+import { conversationPageSnippetsQuery, conversationSearchPageQuery } from "../services/conversation-list-query.js";
 import { loadConversationEvidencePage, loadCurrentConversationPage } from "../services/conversation-page.js";
 
-const ListQuerySchema = z.object({
-  q: z.string().max(500).optional(),
-  provider: ProviderSchema.optional(),
-  source: z.enum(["web", "openclaw", "codex", "claude_code", "grok_build", "historical_import"]).optional(),
-  sourceDevice: z.string().max(512).refine(value => value === "unrecorded" || value === "historical_import" || (value.startsWith("name:") && value.slice(5).trim().length > 0)).optional(),
-  completeness: z.enum(["complete", "partial"]).optional(),
-  captureMode: z.enum(["full", "append", "import"]).optional(),
-  projectId: z.guid().optional(),
-  tagIds: z
-    .preprocess(
-      (value) =>
-        Array.isArray(value)
-          ? value
-          : typeof value === "string" && value
-            ? value.split(",")
-            : [],
-      z.array(z.guid()).max(20),
-    )
-    .default([]),
-  from: z.string().refine(
-    (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isNaN(Date.parse(value)),
-  ).optional(),
-  to: z.string().refine(
-    (value) => /^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isNaN(Date.parse(value)),
-  ).optional(),
+const CursorSchema = z.object({
+  time: z
+    .string()
+    .min(1)
+    .max(70)
+    .refine((s) => Number.isFinite(Date.parse(s.replace(" ", "T")))),
+  id: z.guid(),
+  score: z.number().finite(),
+});
+const ListQuerySchema = FilterSchema.extend({
+  paginationMode: z.enum(["cursor", "offset"]).default("offset"),
+  cursor: z
+    .string()
+    .max(512)
+    .transform((s, ctx) => {
+      try {
+        return CursorSchema.parse(JSON.parse(Buffer.from(s, "base64url").toString("utf8")));
+      } catch {
+        ctx.addIssue({ code: "custom", message: "Invalid page cursor" });
+        return z.NEVER;
+      }
+    })
+    .optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
 });
-
-const webProviders = [
-  "chatgpt",
-  "gemini",
-  "grok",
-  "yuanbao",
-  "doubao",
-  "minimax_agent",
-  "deepseek",
-  "qianwen",
-  "kimi",
-] as const;
 
 const ExportQuerySchema = z.object({
   format: z.enum(["csv", "md", "xlsx"]),
 });
 
 const BatchConversationIdsSchema = z.array(z.guid()).min(1).max(500);
-
+const BatchTarget = {
+  conversationIds: BatchConversationIdsSchema.optional(),
+  filter: FilterSchema.strict().optional(),
+  expectedCount: z.number().int().nonnegative().optional(),
+};
 function safeExportFilename(value: string): string {
   const normalized = value
     .normalize("NFKC")
@@ -156,144 +138,181 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         ...(Array.isArray(issues) ? { issues } : {}),
       });
     }
-    const searchPattern = query.q ? literalContainsPattern(query.q) : null;
-    const filters = [isNull(conversations.deletedAt), mainConversationFilter()];
-    if (query.provider) filters.push(eq(conversations.provider, query.provider));
-    if (query.source === "web") filters.push(inArray(conversations.provider, webProviders));
-    if (query.source === "openclaw") filters.push(eq(conversations.provider, "openclaw"));
-    if (query.source === "codex") filters.push(eq(conversations.provider, "codex"));
-    if (query.source === "claude_code") filters.push(eq(conversations.provider, "claude_code"));
-    if (query.source === "grok_build") filters.push(eq(conversations.provider, "grok_build"));
-    if (query.projectId) filters.push(projectConversationFilter(query.projectId));
-    if (query.from) filters.push(gte(conversations.updatedAt, parseInstanceDateBoundary(query.from)));
-    if (query.to) filters.push(lt(conversations.updatedAt, parseInstanceDateBoundary(query.to, true)));
-    const revisionFilter = currentConversationRevisionFilter(query);
-    if (revisionFilter) filters.push(revisionFilter);
-    if (query.tagIds.length) filters.push(conversationTagsFilter(query.tagIds));
-    if (query.q) filters.push(conversationSearchFilter(query.q));
-    const { totalRow, rows, revisionRows, pageTags, pageHits, childCounts } = await db.transaction(async tx => {
-      await tx.execute(sql`SET LOCAL jit = off`);
-      const totalQuery = tx
-        .select({ total: count() })
-        .from(conversations)
-        .where(and(...filters));
-      const pageQuery = tx
-        .select({
-          id: conversations.id,
-          provider: conversations.provider,
-          externalSessionId: conversations.externalSessionId,
-          title: conversations.title,
-          canonicalUrl: conversations.canonicalUrl,
-          updatedAt: conversations.updatedAt,
-          projectId: conversationProjects.projectId,
-          projectName: projects.name,
-          projectLocked: conversationProjects.lockedByUser,
-          projectConfidence: conversationProjects.confidence,
-          suggestedProjectName: conversationProjects.suggestedName,
-        })
-        .from(conversations)
-        .leftJoin(
-          conversationProjects,
-          eq(conversationProjects.conversationId, conversations.id),
-        )
-        .leftJoin(projects, eq(projects.id, conversationProjects.projectId))
-        .where(and(...filters))
-        .orderBy(desc(conversations.updatedAt), desc(conversations.id))
-        .limit(query.limit)
-        .offset(query.offset);
-      let totalRow: { total: number } | undefined;
-      let rows: Awaited<typeof pageQuery>;
-      if (query.q) {
-        const [result] = await tx.execute<{total:number;rows:Awaited<typeof pageQuery>}>(
-          conversationSearchPageQuery(filters, query.limit, query.offset));
-        totalRow = {total: Number(result?.total ?? 0)}; rows = result?.rows ?? [];
-      } else {
-        [totalRow] = await totalQuery; rows = await pageQuery;
-      }
+    // The ranked page query applies the keyword predicate once and carries
+    // the same match scores through parent expansion and pagination.
+    const filters = listFilters({ ...query, q: undefined });
+    const keyset = query.paginationMode === "cursor" || Boolean(query.cursor);
+    const { totalRow, hasExtra, rows, revisionRows, pageTags, pageHits, childCounts } = await db.transaction(
+      async (tx) => {
+        await tx.execute(sql`SET LOCAL jit = off`);
+        const totalQuery = tx
+          .select({ total: count() })
+          .from(conversations)
+          .where(and(...filters));
+        const pageQuery = tx
+          .select({
+            id: conversations.id,
+            provider: conversations.provider,
+            externalSessionId: conversations.externalSessionId,
+            title: conversations.title,
+            canonicalUrl: conversations.canonicalUrl,
+            updatedAt: conversations.updatedAt,
+            projectId: conversationProjects.projectId,
+            projectName: projects.name,
+            projectLocked: conversationProjects.lockedByUser,
+            projectConfidence: conversationProjects.confidence,
+            suggestedProjectName: conversationProjects.suggestedName,
+          })
+          .from(conversations)
+          .leftJoin(conversationProjects, eq(conversationProjects.conversationId, conversations.id))
+          .leftJoin(projects, eq(projects.id, conversationProjects.projectId))
+          .where(and(...filters))
+          .orderBy(desc(conversations.updatedAt), desc(conversations.id))
+          .limit(query.limit)
+          .offset(query.offset);
+        let totalRow: { total: number } | undefined;
+        let rows: Array<Awaited<typeof pageQuery>[number] & { score?: number; cursorTime?: string }>;
+        if (query.q || keyset) {
+          const [result] = await tx.execute<{ total: number; rows: Awaited<typeof pageQuery> }>(
+            conversationSearchPageQuery(filters, query.limit, query.offset, query.q, keyset, query.cursor),
+          );
+          totalRow = { total: Number(result?.total ?? 0) };
+          rows = result?.rows ?? [];
+        } else {
+          [totalRow] = await totalQuery;
+          rows = await pageQuery;
+        }
 
-      const pageIds = rows.map(row => row.id);
-      const revisionRows = pageIds.length ? await tx.selectDistinctOn([conversationRevisions.conversationId], {
-        conversationId: conversationRevisions.conversationId,
-                  id: conversationRevisions.id,
-                  completeness: conversationRevisions.completeness,
-                  messageCount: sql<number>`coalesce(${conversationRevisions.presentationMessageCount}, ${conversationRevisions.messageCount})`,
-                  storedMessageCount: sql<number>`coalesce(${conversationRevisions.storedMessageCount}, ${conversationRevisions.messageCount})`,
-                  sourceContentPending: sql<boolean>`coalesce(${conversationRevisions.sourceContentPending}, false)`,
-                  capturedAt: conversationRevisions.capturedAt,
-                  captureMode: conversationRevisions.captureMode,
-                  triggerReason: conversationRevisions.triggerReason,
-                  adapterVersion: conversationRevisions.adapterVersion,
-                  sourceDeviceId: conversationRevisions.sourceDeviceId,
-                  sourceDeviceName: devices.name,
-                  sourceDeviceKind: devices.kind,
-      }).from(conversationRevisions)
-        .leftJoin(devices, eq(devices.id, conversationRevisions.sourceDeviceId))
-        .where(inArray(conversationRevisions.conversationId, pageIds))
-        .orderBy(conversationRevisions.conversationId,
-          desc(conversationRevisions.isAccumulated), desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-          desc(conversationRevisions.capturedAt), desc(conversationRevisions.createdAt), desc(conversationRevisions.id)) : [];
-      const pageTags = pageIds.length ? await tx.select({
-        conversationId: conversationTags.conversationId,
-        id: tags.id, name: tags.name, normalizedName: tags.normalizedName,
-        confidence: conversationTags.confidence, source: conversationTags.source,
-        lockedByUser: conversationTags.lockedByUser,
-        createdAt: conversationTags.createdAt, updatedAt: conversationTags.updatedAt,
-      }).from(conversationTags).innerJoin(tags, eq(tags.id, conversationTags.tagId))
-        .where(inArray(conversationTags.conversationId, pageIds))
-        .orderBy(desc(conversationTags.lockedByUser), desc(conversationTags.confidence), tags.name) : [];
-      const bodySearchIds = query.q ? rows.filter(row =>
-        !row.title?.toLocaleLowerCase().includes(query.q!.toLocaleLowerCase())).map(row => row.id) : [];
-      const hitRevisions = revisionRows.filter(revision => bodySearchIds.includes(revision.conversationId));
-      const pageHits = hitRevisions.length ? await tx.execute<{
-        conversationId: string; revisionId: string; ordinal: number; content: string;
-      }>(conversationPageSnippetsQuery(hitRevisions.map(revision => revision.id), query.q!)) : [];
-      const childCounts = pageIds.length ? await tx.execute<{ id: string; childCount: number }>(sql`
+        const hasExtra = keyset && rows.length > query.limit;
+        if (hasExtra) rows = rows.slice(0, query.limit);
+        const pageIds = rows.map((row) => row.id);
+        const revisionRows = pageIds.length
+          ? await tx
+              .select({
+                conversationId: conversationRevisions.conversationId,
+                id: conversationRevisions.id,
+                completeness: conversationRevisions.completeness,
+                messageCount: sql<number>`coalesce(${conversationRevisions.presentationMessageCount}, ${conversationRevisions.messageCount})`,
+                storedMessageCount: sql<number>`coalesce(${conversationRevisions.storedMessageCount}, ${conversationRevisions.messageCount})`,
+                sourceContentPending: sql<boolean>`coalesce(${conversationRevisions.sourceContentPending}, false)`,
+                capturedAt: conversationRevisions.capturedAt,
+                captureMode: conversationRevisions.captureMode,
+                triggerReason: conversationRevisions.triggerReason,
+                adapterVersion: conversationRevisions.adapterVersion,
+                sourceDeviceId: conversationRevisions.sourceDeviceId,
+                sourceDeviceName: devices.name,
+                sourceDeviceKind: devices.kind,
+              })
+              .from(conversationRevisions)
+              .leftJoin(devices, eq(devices.id, conversationRevisions.sourceDeviceId))
+              .innerJoin(
+                conversationSummaries,
+                eq(conversationSummaries.revisionId, conversationRevisions.id),
+              )
+              .where(inArray(conversationSummaries.conversationId, pageIds))
+          : [];
+        const pageTags = pageIds.length
+          ? await tx
+              .select({
+                conversationId: conversationTags.conversationId,
+                id: tags.id,
+                name: tags.name,
+                normalizedName: tags.normalizedName,
+                confidence: conversationTags.confidence,
+                source: conversationTags.source,
+                lockedByUser: conversationTags.lockedByUser,
+                createdAt: conversationTags.createdAt,
+                updatedAt: conversationTags.updatedAt,
+              })
+              .from(conversationTags)
+              .innerJoin(tags, eq(tags.id, conversationTags.tagId))
+              .where(inArray(conversationTags.conversationId, pageIds))
+              .orderBy(desc(conversationTags.lockedByUser), desc(conversationTags.confidence), tags.name)
+          : [];
+        const bodySearchIds = query.q
+          ? rows
+              .filter((row) => !row.title?.toLocaleLowerCase().includes(query.q!.toLocaleLowerCase()))
+              .map((row) => row.id)
+          : [];
+        const hitRevisions = revisionRows.filter((revision) =>
+          bodySearchIds.includes(revision.conversationId),
+        );
+        const pageHits = hitRevisions.length
+          ? await tx.execute<{
+              conversationId: string;
+              revisionId: string;
+              ordinal: number;
+              content: string;
+            }>(
+              conversationPageSnippetsQuery(
+                hitRevisions.map((revision) => revision.id),
+                query.q!,
+              ),
+            )
+          : [];
+        const childCounts = pageIds.length
+          ? await tx.execute<{ id: string; childCount: number }>(sql`
         select parent.id, count(child.id)::int as "childCount"
         from conversations parent join conversations child on child.provider = parent.provider
           and child.parent_external_session_id = parent.external_session_id
           and child.id <> parent.id and child.deleted_at is null
         where ${inArray(sql`parent.id`, pageIds)} group by parent.id
-      `) : [];
-      return { totalRow, rows, revisionRows, pageTags, pageHits, childCounts };
-    }, { accessMode: "read only" });
-    const revisionsByConversation = new Map(revisionRows.map(({ conversationId, ...revision }) => [conversationId, revision]));
+      `)
+          : [];
+        return { totalRow, hasExtra, rows, revisionRows, pageTags, pageHits, childCounts };
+      },
+      { accessMode: "read only", isolationLevel: "repeatable read" },
+    );
+    const revisionsByConversation = new Map(
+      revisionRows.map(({ conversationId, ...revision }) => [conversationId, revision]),
+    );
     const hitsByConversation = new Map(pageHits.map(({ conversationId, ...hit }) => [conversationId, hit]));
-    const tagsByConversation = new Map<string, Array<Omit<typeof pageTags[number], "conversationId">>>();
+    const tagsByConversation = new Map<string, Array<Omit<(typeof pageTags)[number], "conversationId">>>();
     for (const { conversationId, ...tag } of pageTags) {
       const associated = tagsByConversation.get(conversationId) ?? [];
       associated.push(tag);
       tagsByConversation.set(conversationId, associated);
     }
-    const childCountById = new Map(childCounts.map(row => [row.id, Number(row.childCount)]));
-    const items = rows.map((row) => {
-        const revision = revisionsByConversation.get(row.id);
-        const titleMatched = Boolean(
-          query.q && row.title?.toLocaleLowerCase().includes(query.q.toLocaleLowerCase()),
-        );
-        const hit = hitsByConversation.get(row.id);
-        const tagRows = tagsByConversation.get(row.id) ?? [];
-        return {
-          ...row,
-          childCount: childCountById.get(row.id) ?? 0,
-          tags: tagRows,
-          latestRevision: revision ?? null,
-          searchHit: query.q
-            ? buildConversationSearchHit({
-                query: query.q,
-                title: row.title,
-                titleMatched,
-                latestRevisionId: revision?.id ?? null,
-                bodyHit: hit ?? null,
-              }) ?? {
-                reason: "子代理命中",
-                revisionId: null,
-                messageOrdinal: null,
-                excerpt: "匹配内容位于此会话的子代理中，可在详情中查看。",
-              }
-            : null,
-        };
-      });
+    const childCountById = new Map(childCounts.map((row) => [row.id, Number(row.childCount)]));
+    const items = rows.map(({ score: _rank, cursorTime: _cursorTime, ...row }) => {
+      const revision = revisionsByConversation.get(row.id);
+      const titleMatched = Boolean(
+        query.q && row.title?.toLocaleLowerCase().includes(query.q.toLocaleLowerCase()),
+      );
+      const hit = hitsByConversation.get(row.id);
+      const tagRows = tagsByConversation.get(row.id) ?? [];
+      return {
+        ...row,
+        childCount: childCountById.get(row.id) ?? 0,
+        tags: tagRows,
+        latestRevision: revision ?? null,
+        searchHit: query.q
+          ? (buildConversationSearchHit({
+              query: query.q,
+              title: row.title,
+              titleMatched,
+              latestRevisionId: revision?.id ?? null,
+              bodyHit: hit ?? null,
+            }) ?? {
+              reason: "子代理命中",
+              revisionId: null,
+              messageOrdinal: null,
+              excerpt: "匹配内容位于此会话的子代理中，可在详情中查看。",
+            })
+          : null,
+      };
+    });
     const total = Number(totalRow?.total ?? 0);
+    if (keyset) {
+      const last = rows.at(-1) as ((typeof rows)[number] & { score: number; cursorTime: string }) | undefined;
+      const nextCursor =
+        hasExtra && last
+          ? Buffer.from(JSON.stringify({ time: last.cursorTime, score: last.score, id: last.id })).toString(
+              "base64url",
+            )
+          : null;
+      return { items, pagination: { limit: query.limit, hasMore: hasExtra, nextCursor } };
+    }
     return {
       items,
       pagination: {
@@ -324,125 +343,121 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     };
   });
 
+  app.get("/api/v1/search/rebuild", async (request, reply) => {
+    if (!(await requireWebUser(request, reply))) return;
+    return { task: await getLatestBackgroundTask("search_rebuild") };
+  });
+
   app.post("/api/v1/search/rebuild", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
-    const chunkCount = await rebuildConversationSearchChunks();
-    return { ok: true, chunkCount };
+    const task = await requestSearchRebuild();
+    return reply.code(202).send({ task, taskId: task.id });
   });
 
+  app.post("/api/v1/conversations/batch/count", async (request, reply) => {
+    if (!(await requireWebUser(request, reply))) return;
+    const { filter } = z.object({ filter: FilterSchema.strict() }).parse(request.body);
+    const [row] = await db
+      .select({ count: count() })
+      .from(conversations)
+      .where(and(...listFilters(filter)));
+    return { count: row!.count };
+  });
   app.post("/api/v1/conversations/batch/project", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
-    const input = z.object({
-      conversationIds: BatchConversationIdsSchema,
-      projectId: z.guid().nullable(),
-    }).parse(request.body);
-    if (input.projectId) {
-      const [project] = await db.select({ id: projects.id }).from(projects).where(
-        and(eq(projects.id, input.projectId), eq(projects.archived, false)),
-      ).limit(1);
-      if (!project) return reply.code(400).send({ error: "Project not found or archived" });
-    }
-    const activeRows = await db.select({ id: conversations.id }).from(conversations).where(
-      and(inArray(conversations.id, input.conversationIds), isNull(conversations.deletedAt)),
+    const input = z.object({ ...BatchTarget, projectId: z.guid().nullable() }).parse(request.body);
+    return db.transaction(
+      async (tx) => {
+        const target = await checkedSelection(tx, input);
+        if (input.projectId) {
+          const [project] = await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(and(eq(projects.id, input.projectId), eq(projects.archived, false)))
+            .limit(1);
+          if (!project) return reply.code(400).send({ error: "Project not found or archived" });
+        }
+        await tx.execute(sql`insert into conversation_projects(conversation_id,project_id,confidence,locked_by_user)
+        select id,${input.projectId}::uuid,1,true from (${target.ids}) target
+        on conflict(conversation_id) do update set project_id=excluded.project_id,confidence=1,
+          locked_by_user=true,suggested_name=null,updated_at=now()`);
+        return { updated: target.count };
+      },
+      { isolationLevel: "repeatable read" },
     );
-    await db.transaction(async (tx) => {
-      for (const conversation of activeRows) {
-        await tx.insert(conversationProjects).values({
-          conversationId: conversation.id,
-          projectId: input.projectId,
-          confidence: 1,
-          lockedByUser: true,
-          suggestedName: null,
-          updatedAt: new Date(),
-        }).onConflictDoUpdate({
-          target: conversationProjects.conversationId,
-          set: {
-            projectId: input.projectId,
-            confidence: 1,
-            lockedByUser: true,
-            suggestedName: null,
-            updatedAt: new Date(),
-          },
-        });
-      }
-    });
-    return { updated: activeRows.length };
   });
-
   app.post("/api/v1/conversations/batch/tags", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
-    const input = z.object({
-      conversationIds: BatchConversationIdsSchema,
-      tagIds: z.array(z.guid()).min(1).max(50),
-      operation: z.enum(["add", "remove"]),
-    }).parse(request.body);
-    const [activeRows, tagRows] = await Promise.all([
-      db.select({ id: conversations.id }).from(conversations).where(
-        and(inArray(conversations.id, input.conversationIds), isNull(conversations.deletedAt)),
-      ),
-      db.select({ id: tags.id }).from(tags).where(inArray(tags.id, input.tagIds)),
-    ]);
-    if (tagRows.length !== new Set(input.tagIds).size) {
-      return reply.code(400).send({ error: "One or more tags do not exist" });
-    }
-    await db.transaction(async (tx) => {
-      if (input.operation === "remove") {
-        if (activeRows.length) {
-          await tx.delete(conversationTags).where(
-            and(
-              inArray(conversationTags.conversationId, activeRows.map((row) => row.id)),
-              inArray(conversationTags.tagId, input.tagIds),
-            ),
-          );
-        }
-        return;
-      }
-      for (const conversation of activeRows) {
-        for (const tag of tagRows) {
-          await tx.insert(conversationTags).values({
-            conversationId: conversation.id,
-            tagId: tag.id,
-            confidence: 1,
-            source: "manual",
-            lockedByUser: true,
-            updatedAt: new Date(),
-          }).onConflictDoUpdate({
-            target: [conversationTags.conversationId, conversationTags.tagId],
-            set: {
-              confidence: 1,
-              source: "manual",
-              lockedByUser: true,
-              updatedAt: new Date(),
-            },
-          });
-        }
-      }
-    });
-    return { updatedConversations: activeRows.length, tagCount: tagRows.length };
+    const input = z
+      .object({
+        ...BatchTarget,
+        tagIds: z.array(z.guid()).min(1).max(50),
+        operation: z.enum(["add", "remove"]),
+      })
+      .parse(request.body);
+    return db.transaction(
+      async (tx) => {
+        const target = await checkedSelection(tx, input);
+        const uniqueTags = [...new Set(input.tagIds)];
+        const [found] = await tx.select({ n: count() }).from(tags).where(inArray(tags.id, uniqueTags));
+        if (found?.n !== uniqueTags.length)
+          return reply.code(400).send({ error: "One or more tags do not exist" });
+        if (input.operation === "remove")
+          await tx.execute(sql`delete from conversation_tags where
+        conversation_id in (${target.ids}) and tag_id=any(${sql.param(uniqueTags)}::uuid[])`);
+        else
+          await tx.execute(sql`insert into conversation_tags(conversation_id,tag_id,confidence,source,locked_by_user)
+        select target.id,tag.id,1,'manual',true from (${target.ids}) target cross join unnest(${sql.param(uniqueTags)}::uuid[]) tag(id)
+        on conflict(conversation_id,tag_id) do update set confidence=1,source='manual',locked_by_user=true,updated_at=now()`);
+        return { updatedConversations: target.count, tagCount: uniqueTags.length };
+      },
+      { isolationLevel: "repeatable read" },
+    );
   });
-
+  app.post("/api/v1/conversations/batch/delete", async (request, reply) => {
+    if (!(await requireWebUser(request, reply))) return;
+    const input = z.object(BatchTarget).parse(request.body);
+    return db.transaction(
+      async (tx) => {
+        const target = await checkedSelection(tx, input);
+        await tx.execute(sql`update conversations set deleted_at=now() where id in (${target.ids})`);
+        return { updated: target.count };
+      },
+      { isolationLevel: "repeatable read" },
+    );
+  });
   app.post("/api/v1/conversations/batch/export", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
     const { format } = ExportQuerySchema.parse(request.query);
-    const input = z.object({ conversationIds: BatchConversationIdsSchema }).parse(request.body);
+    const target = z.object(BatchTarget).parse(request.body);
+    const ids = await db.transaction(
+      async (tx) => {
+        const selected = await checkedSelection(tx, target);
+        return tx.execute<{ id: string }>(selected.ids);
+      },
+      { isolationLevel: "repeatable read", accessMode: "read only" },
+    );
+    if (!ids.length) return reply.code(404).send({ error: "没有匹配的会话" });
+    const input = { conversationIds: ids.map((row) => row.id) };
     if (format === "xlsx") {
       const xlsx = await createConversationXlsxExport({ conversationIds: input.conversationIds });
       if (!xlsx) return reply.code(404).send({ error: "No conversations found" });
-      reply.header("Content-Type", exportMimeType(format)).header(
-        "Content-Disposition",
-        `attachment; filename*=UTF-8''${encodeURIComponent(`${safeExportFilename(xlsx.scopeName)}.${format}`)}`,
-      );
+      reply
+        .header("Content-Type", exportMimeType(format))
+        .header(
+          "Content-Disposition",
+          `attachment; filename*=UTF-8''${encodeURIComponent(`${safeExportFilename(xlsx.scopeName)}.${format}`)}`,
+        );
       return reply.send(xlsx.stream);
     }
-    const textExport = await createConversationTextExport(
-      { conversationIds: input.conversationIds },
-      format,
-    );
+    const textExport = await createConversationTextExport({ conversationIds: input.conversationIds }, format);
     if (!textExport) return reply.code(404).send({ error: "No conversations found" });
-    reply.header("Content-Type", exportMimeType(format)).header(
-      "Content-Disposition",
-      `attachment; filename*=UTF-8''${encodeURIComponent(`${safeExportFilename(textExport.scopeName)}.${format}`)}`,
-    );
+    reply
+      .header("Content-Type", exportMimeType(format))
+      .header(
+        "Content-Disposition",
+        `attachment; filename*=UTF-8''${encodeURIComponent(`${safeExportFilename(textExport.scopeName)}.${format}`)}`,
+      );
     return reply.send(textExport.stream);
   });
 
@@ -470,7 +485,9 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         revisionId: z.guid().optional(),
         messageLimit: z.coerce.number().int().min(1).max(200).default(50),
         messageOffset: z.coerce.number().int().min(0).default(0),
+        messageView: z.enum(["transcript", "raw"]).default("raw"),
         messageOrdinal: z.coerce.number().int().min(0).optional(),
+        presentationOrdinal: z.coerce.number().int().min(0).optional(),
       }).parse(request.query);
       const [conversation] = await db
         .select()
@@ -486,7 +503,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(404).send({ error: "Conversation not found" });
       }
       const lineage = await loadConversationLineage(conversation);
-      const archive = await loadCurrentConversationPage(conversation.id, query);
+      const countBody = query.messageView === "transcript" && conversation.provider === "codex";
+      const archive = await loadCurrentConversationPage(conversation.id, { ...query, countBody });
       const revisions = archive ? [archive.revision] : [];
       const sourceDeviceIds = Array.from(
         new Set(revisions.flatMap((revision) => revision.sourceDeviceId ? [revision.sourceDeviceId] : [])),
@@ -521,7 +539,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
       const selectedRevisionPayload = revisionPayload.find(
         (revision) => revision.id === selectedRevisionId,
       );
-      if (!selectedRevision) {
+      if (!archive || !selectedRevision) {
         return {
           conversation,
           ...lineage,
@@ -530,7 +548,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
           revisions: revisionPayload,
           selectedRevision: null,
           messages: [],
-          messagePagination: { total: 0, limit: query.messageLimit, offset: query.messageOffset, hasMore: false },
+          messagePagination: { total: 0, limit: query.messageLimit, offset: countBody ? 0 : query.messageOffset, hasMore: false },
+          ...(countBody ? { processRanges: [], processTarget: null } : {}),
         };
       }
 
@@ -541,9 +560,10 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         tags: await loadConversationTags(conversation.id),
         revisions: revisionPayload,
         selectedRevision: selectedRevisionPayload ?? selectedRevision,
-        messages: archive!.messages,
-        messagePagination: archive!.messagePagination,
-        ...(archive!.archiveReview ? { archiveReview: archive!.archiveReview } : {}),
+        messages: archive.messages,
+        messagePagination: archive.messagePagination,
+        ...("processRanges" in archive ? { processRanges: archive.processRanges, processTarget: archive.processTarget } : {}),
+        ...(selectedRevision.archiveReview ? { archiveReview: selectedRevision.archiveReview } : {}),
       };
     },
   );

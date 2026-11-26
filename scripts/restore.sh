@@ -14,17 +14,32 @@ BACKUP_FILE=$1
 [ -f "$BACKUP_FILE" ] || { echo "Backup not found: $BACKUP_FILE" >&2; exit 1; }
 [ -f "$ENV_FILE" ] || { echo "Compose environment not found: $ENV_FILE" >&2; exit 1; }
 
+compose() {
+  docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" "$@"
+}
+toc=$(compose exec -T postgres pg_restore --list < "$BACKUP_FILE")
+printf '%s\n' "$toc" | grep -q ' TABLE DATA public messages ' || { echo "Missing archive message data in dump" >&2; exit 1; }
+rebuild=0
+if printf '%s\n' "$toc" | grep -q ' TABLE public conversation_search_chunks ' &&
+   ! printf '%s\n' "$toc" | grep -q ' TABLE DATA public conversation_search_chunks '; then
+  compose run --rm --no-deps -T app sh -ec 'test -r dist/rebuild-search.js' </dev/null
+  rebuild=1
+fi
+
 echo "This replaces all data in ${POSTGRES_DB:-archive}. Type RESTORE to continue:"
 read confirmation
 [ "$confirmation" = "RESTORE" ] || exit 1
 
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" stop app worker
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
+compose stop app worker
+compose exec -T postgres \
   dropdb -U "${POSTGRES_USER:-archive}" --if-exists "${POSTGRES_DB:-archive}"
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
+compose exec -T postgres \
   createdb -U "${POSTGRES_USER:-archive}" "${POSTGRES_DB:-archive}"
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
+compose exec -T postgres \
   pg_restore -U "${POSTGRES_USER:-archive}" -d "${POSTGRES_DB:-archive}" \
-  --no-owner --no-privileges < "$BACKUP_FILE"
-docker compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" start app worker
+  --exit-on-error --no-owner --no-privileges < "$BACKUP_FILE"
+if [ "$rebuild" = 1 ]; then
+  compose run --rm --no-deps -T app sh -ec 'node dist/migrate.js && node dist/rebuild-search.js'
+fi
+compose start app worker
 echo "Restore complete."

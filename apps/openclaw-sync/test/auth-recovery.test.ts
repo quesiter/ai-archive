@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { createDatabase } from "./antigravity-fixture.js";
 
 const execFileAsync = promisify(execFile);
 const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
@@ -111,11 +112,12 @@ async function fixture(input: {
     customState: "preserve the exact bytes\nincluding whitespace",
   }, null, 4) + "\n\n";
   await writeFile(statePath, stateBytes);
-  const run = async (...args: string[]) => {
+  const runWithEnv = async (overrides: NodeJS.ProcessEnv, ...args: string[]) => {
     try {
       const result = await execFileAsync(process.execPath, ["--import", loader, cliPath, ...args], {
         cwd: directory,
-        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, PATH: directory },
+        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory,
+          AI_ARCHIVE_CLAUDE_CODE_ROOT: "", CLAUDE_CONFIG_DIR: join(directory, "claude-profile"), ...overrides },
         timeout: 20_000,
       });
       return { ...result, code: 0 };
@@ -126,14 +128,97 @@ async function fixture(input: {
     }
   };
   return {
-    config, configBytes, stateBytes, requests, serverUrl, run, firstHeartbeat,
+    directory, configPath, config, configBytes, stateBytes, requests, serverUrl, runWithEnv, firstHeartbeat,
+    run: (...args: string[]) => runWithEnv({}, ...args),
     setRevoked: (endpoint: AuthEndpoint) => { revoked = endpoint; },
     readConfig: () => readFile(configPath, "utf8"),
     readState: () => readFile(statePath, "utf8"),
   };
 }
 
+describe("Antigravity discovery for existing pairings", () => {
+  it("discovers the installed default root without rewriting config, and honors an explicit opt-out", async () => {
+    const test = await fixture({ empty: true });
+    const root = join(test.directory, ".gemini", "antigravity", "conversations");
+    await mkdir(root, { recursive: true });
+    createDatabase(join(root, "installed.db")).close();
+    expect((await test.run("rebuild", "--delay-ms", "0")).code).toBe(0);
+    expect(await test.readConfig()).toBe(test.configBytes);
+    expect(test.requests.filter(path => path === "/api/v1/captures")).toHaveLength(1);
+    createDatabase(join(root, "opted-out.db")).close();
+    await writeFile(test.configPath, JSON.stringify({ ...test.config, antigravityRoots: [] }));
+    expect((await test.run("rebuild", "--delay-ms", "0")).code).toBe(0);
+    expect(test.requests.filter(path => path === "/api/v1/captures")).toHaveLength(1);
+    expect(test.requests).not.toContain("/api/v1/devices/claim");
+  }, 30_000);
+});
+
+describe("upgrading paired Claude Code sources", () => {
+  it.each(["missing", "empty"])("repairs a %s source list and picks up a later transcript", async (kind) => {
+    const test = await fixture({ empty: true });
+    const { claudeCodeRoots, ...otherSettings } = test.config;
+    const original = kind === "missing" ? otherSettings : { ...otherSettings, claudeCodeRoots: [] };
+    await writeFile(test.configPath, "\uFEFF" + JSON.stringify(original));
+    const projects = join(test.directory, "claude-profile", "projects");
+    expect((await test.run("ensure-claude-root")).code).toBe(0);
+    const saved = await test.readConfig();
+    expect(JSON.parse(saved)).toEqual({ ...otherSettings, claudeCodeRoots: [projects] });
+    expect((await test.run("ensure-claude-root")).code).toBe(0);
+    expect(await test.readConfig()).toBe(saved);
+    expect(await test.readState()).toBe(test.stateBytes);
+    expect(test.requests).toEqual([]);
+    await mkdir(join(projects, "demo"), { recursive: true });
+    await writeFile(join(projects, "demo", "upgraded.jsonl"), JSON.stringify({
+      type: "user", sessionId: "upgraded", message: { role: "user", content: "First question after upgrade" },
+    }) + "\n");
+    expect((await test.run("rebuild", "--delay-ms", "0")).code).toBe(0);
+    expect(test.requests.filter(path => path === "/api/v1/captures")).toHaveLength(1);
+    expect(test.requests).not.toContain("/api/v1/devices/claim");
+  }, 30_000);
+
+  it("respects an explicit transcript root and discovers the default profiles when unset", async () => {
+    const test = await fixture({ empty: true });
+    const original = JSON.stringify({ ...test.config, claudeCodeRoots: [] });
+    const explicit = join(test.directory, "custom exports");
+    const alternate = join(test.directory, ".config", "claude", "projects");
+    await mkdir(alternate, { recursive: true });
+    await writeFile(test.configPath, original);
+    expect((await test.runWithEnv({ AI_ARCHIVE_CLAUDE_CODE_ROOT: explicit }, "ensure-claude-root")).code).toBe(0);
+    expect(JSON.parse(await test.readConfig()).claudeCodeRoots).toEqual([explicit]);
+    await writeFile(test.configPath, original);
+    expect((await test.runWithEnv({ CLAUDE_CONFIG_DIR: "" }, "ensure-claude-root")).code).toBe(0);
+    expect(JSON.parse(await test.readConfig()).claudeCodeRoots).toEqual([join(test.directory, ".claude", "projects"), alternate]);
+  }, 30_000);
+
+  it("leaves custom source lists and invalid pairing files untouched", async () => {
+    const test = await fixture();
+    expect((await test.run("ensure-claude-root")).code).toBe(0);
+    expect(await test.readConfig()).toBe(test.configBytes);
+    const broken = JSON.stringify({ ...test.config, deviceId: "invalid", claudeCodeRoots: [] });
+    await writeFile(test.configPath, broken);
+    expect((await test.run("ensure-claude-root")).code).not.toBe(0);
+    expect(await test.readConfig()).toBe(broken);
+    expect(await test.readState()).toBe(test.stateBytes);
+    expect(test.requests).toEqual([]);
+  }, 30_000);
+});
+
 describe("local sync authorization recovery", () => {
+  it("pairs before the first Claude Code transcript exists and imports it on the next scan", async () => {
+    const test = await fixture({ empty: true });
+    const pair = await test.run("pair", "--server", test.serverUrl, "--code", "NEWCODE1");
+    expect(pair.code).toBe(0);
+    const projects = join(test.directory, "claude-profile", "projects");
+    expect(JSON.parse(await test.readConfig()).claudeCodeRoots).toEqual([projects]);
+    await mkdir(join(projects, "demo"), { recursive: true });
+    await writeFile(join(projects, "demo", "session.jsonl"), JSON.stringify({
+      type: "user", sessionId: "session", message: { role: "user", content: "First question" },
+    }) + "\n");
+    const scan = await test.run("rebuild", "--delay-ms", "0");
+    expect(scan.code).toBe(0);
+    expect(test.requests.filter(path => path === "/api/v1/captures")).toHaveLength(1);
+  }, 30_000);
+
   it("stops on 401 headers even when the error response body cannot be decoded", async () => {
     const test = await fixture({ revoked: "capture", malformedUnauthorizedBody: true });
     const result = await test.run("run", "--delay-ms", "0");

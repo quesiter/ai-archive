@@ -9,7 +9,6 @@ import {
   isNull,
   lt,
   lte,
-  notExists,
   or,
   sql,
 } from "drizzle-orm";
@@ -19,21 +18,19 @@ import { config } from "../config.js";
 import { db } from "../db.js";
 import {
   analysisRuns,
-  captureRuns,
   conversationProjects,
-  conversationRevisions,
   conversationTags,
   conversations,
   projects,
   reports,
   tags,
 } from "../schema.js";
-import { loadCurrentConversationArchive } from "./revision-storage.js";
+import { loadAnalysisMaterials } from "./analysis-materials.js";
 import {
   completeBackgroundTask,
+  createBackgroundTask,
   failBackgroundTask,
   getBackgroundTask,
-  startBackgroundTask,
   touchBackgroundTask,
   updateBackgroundTask,
 } from "./background-tasks.js";
@@ -84,6 +81,7 @@ interface ConversationMaterial {
   archiveUpdatedAt: Date;
   observedAt: Date;
   text: string;
+  recentRequests?: string[];
   classificationMessages: Array<{ role: "user" | "assistant"; ordinal: number; content: string }>;
 }
 
@@ -552,80 +550,20 @@ async function classificationRuntimeOptions(
   };
 }
 
-function latestChangedCaptureAt() {
-  return sql<Date | null>`(
-    select max(${captureRuns.createdAt}) from ${captureRuns}
-    where ${captureRuns.provider} = ${conversations.provider}
-      and ${captureRuns.externalSessionId} = ${conversations.externalSessionId}
-      and ${captureRuns.status} in ('complete', 'partial')
-      and (${captureRuns.receipt} is null or coalesce(${captureRuns.receipt}->>'unchanged', 'false') <> 'true')
-  )`.mapWith(captureRuns.createdAt);
-}
-
-async function latestClassificationRevision(
-  conversationId: string,
-): Promise<{ id: string; capturedAt: Date; archiveUpdatedAt: Date | null } | null> {
-  const rows = await db
-    .select({
-      id: conversationRevisions.id,
-      capturedAt: conversationRevisions.capturedAt,
-      completeness: conversationRevisions.completeness,
-      archiveUpdatedAt: latestChangedCaptureAt(),
-    })
-    .from(conversationRevisions)
-    .innerJoin(conversations, eq(conversations.id, conversationRevisions.conversationId))
-    .where(eq(conversationRevisions.conversationId, conversationId))
-    .orderBy(
-      desc(conversationRevisions.isAccumulated),
-      desc(sql`${conversationRevisions.completeness} = 'complete'`),
-      desc(conversationRevisions.capturedAt),
-      desc(conversationRevisions.createdAt),
-    );
-  return rows[0] ?? null;
-}
-
 export async function loadConversationMaterial(
   conversationId: string,
-  options: { windowEnd?: Date } = {},
+  options: { windowEnd?: Date; budget?: number; forClassification?: boolean } = {},
 ): Promise<ConversationMaterial | null> {
-  const observedAt = new Date();
-  const [conversation] = await db.select({
-    title: conversations.title,
-    provider: conversations.provider,
-    externalSessionId: conversations.externalSessionId,
-    parentExternalSessionId: conversations.parentExternalSessionId,
-    archiveUpdatedAt: latestChangedCaptureAt(),
-  }).from(conversations)
-    .where(and(eq(conversations.id, conversationId), isNull(conversations.deletedAt))).limit(1);
-  if (!conversation) return null;
-  const archive = await loadCurrentConversationArchive(conversationId);
-  if (!archive) return null;
-  const classificationMessages = archive.messages
-    .filter((message) => !options.windowEnd || message.createdAt <= options.windowEnd)
-    .filter((message) => message.role === "user" || message.role === "assistant")
-    .map((message) => {
-      const content = message.segments
-        .filter((segment) => !["reasoning", "tool_status"].includes(segment.type))
-        .map((segment) => segment.href ? `${segment.content} (${segment.href})` : segment.content)
-        .join("\n");
-      return { role: message.role as "user" | "assistant", ordinal: message.ordinal, content };
-    });
-  const text = classificationMessages
-    .map((message) => message.content ? `[message:${message.ordinal} role:${message.role}]\n${message.content}` : "")
-    .filter(Boolean)
-    .join("\n\n");
-  return {
-    conversationId,
-    revisionId: archive.revision.id,
-    title: (archive.revision.metadataCaptured ? archive.revision.capturedTitle : conversation.title) ?? `${conversation.provider}:${conversation.externalSessionId}`,
-    provider: conversation.provider,
-    parentExternalSessionId: conversation.parentExternalSessionId,
-    capturedAt: archive.revision.capturedAt,
-    archiveUpdatedAt: conversation.archiveUpdatedAt ?? archive.revision.capturedAt,
-    observedAt,
-    text,
-    classificationMessages,
-  };
+  return (
+    (
+      await loadAnalysisMaterials(
+        [conversationId],
+        options.budget ?? DEFAULT_CLASSIFICATION_CONVERSATION_CHAR_LIMIT,
+        options.windowEnd,
+        options.forClassification,
+      )
+    )[0] ?? null
+  );
 }
 
 async function persistProjectAssignment(
@@ -773,9 +711,8 @@ async function organizeConversation(
     parent: await redactAncestor(lineageContext.parent),
     root: lineageContext.root ? await redactAncestor(lineageContext.root) : null,
   } : null;
-  const recentUserRequests = await Promise.all(material.classificationMessages
-    .filter((message) => message.role === "user").slice(-2)
-    .map((message) => redactText(excerptText(message.content, 2_000))));
+  const recentQuestions = material.recentRequests ?? material.classificationMessages.filter(m=>m.role==="user").slice(-2).map(m=>m.content);
+  const recentUserRequests = await Promise.all(recentQuestions.map(text=>redactText(excerptText(cleanClassificationText(text),2000))));
   let response: z.infer<typeof RawOrganizationResponseSchema>;
   try {
     response = await completeStructured({
@@ -929,13 +866,18 @@ export async function classifyConversation(
   conversationId: string,
   modeOverride?: ClassificationRunMode,
 ): Promise<ClassificationResult> {
-  const [conversation] = await db
-    .select({ id: conversations.id })
-    .from(conversations)
-    .where(and(eq(conversations.id, conversationId), isNull(conversations.deletedAt)))
-    .limit(1);
-  if (!conversation) return { projectId: null, skipped: true };
-  const rawMaterial = await loadConversationMaterial(conversationId);
+  const options = await classificationRuntimeOptions(modeOverride);
+  const rawMaterial = await loadConversationMaterial(conversationId, {
+    budget: options.maxConversationChars,
+    forClassification: true,
+  });
+  return classifyMaterial(rawMaterial, options);
+}
+
+async function classifyMaterial(
+  rawMaterial: ConversationMaterial | null,
+  options: ClassificationRuntimeOptions,
+): Promise<ClassificationResult> {
   if (!rawMaterial) return { projectId: null, skipped: true, reason: "missing_revision" };
   const classificationMessages = rawMaterial.classificationMessages
     .map((message) => ({ ...message, content: cleanClassificationText(message.content) }))
@@ -943,13 +885,12 @@ export async function classifyConversation(
   const material = {
     ...rawMaterial,
     classificationMessages,
-    text: classificationMessages.map((message) => `[message:${message.ordinal} role:${message.role}]\n${message.content}`).join("\n\n"),
+    text: classificationMessages
+      .map((message) => `[message:${message.ordinal} role:${message.role}]\n${message.content}`)
+      .join("\n\n"),
   };
   if (!material.text.trim()) return { projectId: null, skipped: true, reason: "empty" };
-  const result = await organizeConversation(
-    material,
-    await classificationRuntimeOptions(modeOverride),
-  );
+  const result = await organizeConversation(material, options);
   return {
     projectId: result.projectId,
     skipped: false,
@@ -994,212 +935,128 @@ export async function reclassifyUnlockedConversations(
   modeOverride?: ClassificationRunMode,
 ): Promise<{ attempted: number; classified: number; failed: number; tagAssignments: number }> {
   const runInput: ReclassificationRunInput =
-    typeof input === "string"
-      ? { taskId: input, ...(modeOverride ? { modeOverride } : {}) }
-      : input ?? {};
+    typeof input === "string" ? { taskId: input, ...(modeOverride ? { modeOverride } : {}) } : (input ?? {});
   const scope = runInput.scope ?? "incremental";
   const options = await classificationRuntimeOptions(runInput.modeOverride);
-  const rows = await db
-    .select({
-      id: conversations.id,
-      title: conversations.title,
-      projectId: conversationProjects.projectId,
-      confidence: conversationProjects.confidence,
-      lockedByUser: conversationProjects.lockedByUser,
-      assignmentUpdatedAt: conversationProjects.updatedAt,
-    })
-    .from(conversations)
-    .leftJoin(conversationProjects, eq(conversationProjects.conversationId, conversations.id))
-    .where(isNull(conversations.deletedAt))
-    .orderBy(asc(conversations.createdAt));
-  const candidates: Array<{
-    id: string;
-    title: string | null;
-    reason?: ClassificationCandidateReason;
-  }> = [];
-  if (runInput.conversationIds?.length) {
-    const rowsById = new Map(rows.map((row) => [row.id, row]));
-    for (const conversationId of runInput.conversationIds) {
-      const row = rowsById.get(conversationId);
-      if (row) candidates.push({ id: row.id, title: row.title });
-    }
-  } else {
-    for (const row of rows) {
-      const [revision, tagLinks] = await Promise.all([
-        latestClassificationRevision(row.id),
-        db
-          .select({ id: conversationTags.tagId })
-          .from(conversationTags)
-          .where(eq(conversationTags.conversationId, row.id))
-          .limit(1),
-      ]);
-      const reason = classificationCandidateReason({
-        scope,
-        projectId: row.projectId,
-        tagCount: tagLinks.length,
-        confidence: row.confidence,
-        assignmentUpdatedAt: row.assignmentUpdatedAt,
-        revisionCapturedAt: revision?.capturedAt,
-        archiveUpdatedAt: revision?.archiveUpdatedAt,
-      });
-      if (reason) candidates.push({ id: row.id, title: row.title, reason });
-    }
-  }
-  const taskId = runInput.taskId;
-  const offset = Math.min(candidates.length, Math.max(0, runInput.offset ?? 0));
-  const priorTask = taskId ? await getBackgroundTask(taskId) : null;
-  const calculatedCandidateReasons: Record<string, number> = {};
-  for (const reason of [
-    "unassigned",
-    "missing_tags",
-    "changed",
-    "low_confidence",
-    "full",
-  ] as const) {
-    const count = candidates.filter((candidate) => candidate.reason === reason).length;
-    if (count > 0) calculatedCandidateReasons[reason] = count;
-  }
-  const candidateReasons = runInput.conversationIds?.length &&
-    isRecord(priorTask?.stats?.candidateReasons)
-      ? priorTask.stats.candidateReasons
-      : calculatedCandidateReasons;
-  let processed = Math.max(offset, priorTask?.processedCount ?? 0);
-  let succeeded = priorTask?.succeededCount ?? 0;
-  let failed = priorTask?.failedCount ?? 0;
-  let classified = Number(priorTask?.stats?.classified ?? 0);
-  let tagAssignments = Number(priorTask?.stats?.tagAssignments ?? 0);
-  const currentResult = () => ({
-    attempted: candidates.length,
-    classified,
-    failed,
-    tagAssignments,
+  const taskId = runInput.taskId ?? (await createBackgroundTask("classification_rebuild", "准备整理会话")).id;
+  // Jobs queued by earlier versions carry their frozen IDs in original order and an offset.
+  // Import their remaining work once; subsequent jobs carry only a task ID.
+  await db.transaction(async (tx) => {
+    const [task] = await tx.execute<{
+      status: string;
+      stats: Record<string, unknown>;
+      processed_count: number;
+    }>(sql`
+      select status, stats, processed_count from background_tasks where id=${taskId} for update`);
+    if (!task || !["queued", "running"].includes(task.status) || task.stats.candidatesReady) return;
+    const legacyIds = runInput.conversationIds?.slice(Math.max(runInput.offset ?? 0, task.processed_count));
+    const reason =
+      legacyIds || scope === "all"
+        ? sql`'full'::text`
+        : sql`case
+      when r.id is null then null when a.project_id is null then 'unassigned'
+      when not exists(select 1 from conversation_tags t where t.conversation_id=c.id) then 'missing_tags'
+      when coalesce(a.confidence,0)<${STABLE_CLASSIFICATION_CONFIDENCE} then 'low_confidence'
+      when a.updated_at < greatest(r.captured_at,(select max(cr.created_at) from capture_runs cr
+        where cr.provider=c.provider and cr.external_session_id=c.external_session_id
+        and cr.status in ('complete','partial') and coalesce(cr.receipt->>'unchanged','false')<>'true')) then 'changed' end`;
+    await tx.execute(sql`insert into classification_candidates(task_id,conversation_id,reason)
+      select ${taskId}, id, reason from (select c.id, ${reason} as reason from conversations c
+      left join conversation_summaries s on s.conversation_id=c.id
+      left join conversation_revisions r on r.id=s.revision_id
+      left join conversation_projects a on a.conversation_id=c.id
+      where c.deleted_at is null ${legacyIds ? sql`and c.id=any(${sql.param(legacyIds)}::uuid[])` : sql``}) candidates
+      where reason is not null`);
+    const grouped = await tx.execute<{ reason: string; n: number }>(sql`select reason,count(*)::int as n
+      from classification_candidates where task_id=${taskId} group by reason`);
+    const reasons = Object.fromEntries(grouped.map((row) => [row.reason, row.n]));
+    const total = grouped.reduce((sum, row) => sum + row.n, task.processed_count);
+    await tx.execute(sql`update background_tasks set total_count=${total}, status='running', updated_at=now(),
+      stats=stats || ${JSON.stringify({ candidatesReady: true, candidateReasons: task.stats.candidateReasons ?? reasons, scope, mode: options.mode })}::jsonb
+      where id=${taskId}`);
   });
-  if (taskId && processed === 0) {
-    const started = await startBackgroundTask(
-      taskId,
-      candidates.length,
-      candidates.length
-        ? "正在整理会话的主项目与标签"
-        : "没有需要处理的新增或变化会话",
-    );
-    if (!started) return currentResult();
-    const initialized = await updateBackgroundTask(
-      taskId,
-      {
-        stats: {
-          classified,
-          tagAssignments,
-          candidateReasons,
-          scope,
-          mode: options.mode,
-        },
-      },
-      { log: false, allowedStatuses: ["queued", "running"] },
-    );
-    if (!initialized) return currentResult();
-  }
-  const chunkEnd = taskId
-    ? Math.min(candidates.length, processed + RECLASSIFICATION_CHUNK_MAX_ITEMS)
-    : candidates.length;
-  for (let index = processed; index < chunkEnd; index += 1) {
-    const row = candidates[index];
-    if (!row) break;
-    if (taskId && !(await touchBackgroundTask(taskId))) return currentResult();
+  const task = await getBackgroundTask(taskId);
+  const total = task?.totalCount ?? 0;
+  let classified = Number(task?.stats.classified ?? 0);
+  let tagAssignments = Number(task?.stats.tagAssignments ?? 0);
+  let failed = task?.failedCount ?? 0;
+  let processed = task?.processedCount ?? 0;
+  let succeeded = task?.succeededCount ?? 0;
+  const result = () => ({ attempted: total, classified, failed, tagAssignments });
+  if (!task || !["running", "queued"].includes(task.status)) return result();
+  let cursor = typeof task.stats.cursor === "string" ? task.stats.cursor : null;
+  const rows = await db.execute<{
+    conversation_id: string;
+  }>(sql`select conversation_id from classification_candidates
+    where task_id=${taskId} ${cursor ? sql`and conversation_id>${cursor}::uuid` : sql``}
+    order by conversation_id limit ${RECLASSIFICATION_CHUNK_MAX_ITEMS + 1}`);
+  const stats = () => ({ ...task.stats, stage: "running", cursor, classified, tagAssignments });
+  const page = rows.slice(0, RECLASSIFICATION_CHUNK_MAX_ITEMS);
+  const materials = await loadAnalysisMaterials(
+    page.map((row) => row.conversation_id),
+    options.maxConversationChars,
+    undefined,
+    true,
+  );
+  const materialById = new Map(materials.map((material) => [material.conversationId, material]));
+  for (const { conversation_id: id } of page) {
+    if (!(await touchBackgroundTask(taskId))) return result();
     try {
-      const result = await classifyConversation(row.id, options.mode);
-      if (!result.skipped) {
-        succeeded += 1;
-        if (result.projectId) classified += 1;
-        tagAssignments += result.tagCount ?? 0;
+      const assignment = await classifyMaterial(materialById.get(id) ?? null, options);
+      if (!assignment.skipped) {
+        succeeded++;
+        if (assignment.projectId) classified++;
+        tagAssignments += assignment.tagCount ?? 0;
       }
-      processed += 1;
     } catch (error) {
       if (isRetryableRateLimitError(error)) {
         const schedule = await resolveAiRetrySchedule(error);
-        if (taskId) {
-          const deferred = await updateBackgroundTask(
-            taskId,
-            {
-              status: "queued",
-              totalCount: candidates.length,
-              processedCount: processed,
-              succeededCount: succeeded,
-              failedCount: failed,
-              error: safeStoredError(error),
-              message: deferredAiMessage(schedule),
-              completedAt: null,
-              stats: {
-                classified,
-                tagAssignments,
-                candidateReasons,
-                scope,
-                mode: options.mode,
-                resumeOffset: processed,
-                ...deferredAiStats(schedule),
-              },
-            },
-            { allowedStatuses: ["queued", "running"] },
-          );
-          if (!deferred) return currentResult();
-        }
+        const deferred = await updateBackgroundTask(
+          taskId,
+          {
+            status: "queued",
+            message: deferredAiMessage(schedule),
+            stats: { ...stats(), ...deferredAiStats(schedule) },
+          },
+          { allowedStatuses: ["queued", "running"], expectedProcessedCount: processed },
+        );
+        if (!deferred) return result();
         throw new DeferredAiRateLimitError(error, schedule);
       }
-      failed += 1;
-      processed += 1;
+      failed++;
     }
-    if (taskId && (processed % 5 === 0 || processed === chunkEnd)) {
-      const progressTask = await updateBackgroundTask(
-        taskId,
-        {
-          status: "running",
-          totalCount: candidates.length,
-          processedCount: processed,
-          succeededCount: succeeded,
-          failedCount: failed,
-          message: `项目与标签整理进度 ${processed}/${candidates.length}`,
-          error: null,
-          completedAt: null,
-          stats: {
-            classified,
-            tagAssignments,
-            candidateReasons,
-            scope,
-            mode: options.mode,
-          },
-        },
-        { log: false, allowedStatuses: ["queued", "running"] },
-      );
-      if (!progressTask) return currentResult();
-    }
+    cursor = id;
+    processed++;
+    const saved = await updateBackgroundTask(
+      taskId,
+      {
+        status: "running",
+        processedCount: processed,
+        succeededCount: succeeded,
+        failedCount: failed,
+        message: `项目与标签整理进度 ${processed}/${total}`,
+        error: null,
+        stats: stats(),
+      },
+      { log: false, allowedStatuses: ["queued", "running"], expectedProcessedCount: processed - 1 },
+    );
+    if (!saved) return result();
   }
-  if (taskId && processed < candidates.length) {
+  if (rows.length > RECLASSIFICATION_CHUNK_MAX_ITEMS) {
     const jobId = await enqueueUnlockedReclassification({
       taskId,
       mode: options.mode,
       scope,
-      conversationIds: candidates.map((row) => row.id),
-      offset: processed,
+      cursor: cursor!,
     });
     if (!jobId) await failBackgroundTask(taskId, "整理任务无法继续入队");
-  } else if (taskId) {
+  } else {
     await completeBackgroundTask(taskId, {
-      totalCount: candidates.length,
-      processedCount: processed,
-      succeededCount: succeeded,
-      failedCount: failed,
-      message: candidates.length
-        ? `项目与标签整理完成：处理 ${processed} 条，标签关联 ${tagAssignments} 个，失败 ${failed} 条`
-        : "没有需要处理的新增或变化会话，夜间维护已结束",
-      stats: {
-        classified,
-        tagAssignments,
-        candidateReasons,
-        scope,
-        mode: options.mode,
-      },
+      message: `整理完成，处理 ${processed} 条，失败 ${failed} 条`,
+      stats: { ...stats(), stage: "completed" },
     });
   }
-  return currentResult();
+  return result();
 }
 
 export function analysisWindow(
@@ -1285,84 +1142,40 @@ export function enforceWeeklyReportPeriod(
 }
 
 export async function loadWindowMaterials(windowStart: Date, windowEnd: Date) {
-  const successfulCaptures = and(
-    eq(captureRuns.provider, conversations.provider),
-    eq(captureRuns.externalSessionId, conversations.externalSessionId),
-    inArray(captureRuns.status, ["complete", "partial"]),
-  );
-  const [captureRows, legacyRows] = await Promise.all([
-    db.select({
-      conversationId: conversations.id,
-      capturedAt: captureRuns.capturedAt,
-    }).from(captureRuns)
-      .innerJoin(conversations, and(
-        eq(captureRuns.provider, conversations.provider),
-        eq(captureRuns.externalSessionId, conversations.externalSessionId),
-      ))
-      .where(and(
-        inArray(captureRuns.status, ["complete", "partial"]),
-        gte(captureRuns.capturedAt, windowStart),
-        lt(captureRuns.capturedAt, windowEnd),
-        isNull(conversations.deletedAt),
-      ))
-      .orderBy(desc(captureRuns.capturedAt), desc(captureRuns.createdAt), desc(captureRuns.id)),
-    db
-    .select({
-      conversationId: conversationRevisions.conversationId,
-      capturedAt: conversationRevisions.capturedAt,
-    })
-    .from(conversationRevisions)
-    .innerJoin(conversations, eq(conversations.id, conversationRevisions.conversationId))
-    .where(
-      and(
-        eq(conversationRevisions.completeness, "complete"),
-        gte(conversationRevisions.capturedAt, windowStart),
-        lt(conversationRevisions.capturedAt, windowEnd),
-        isNull(conversations.deletedAt),
-        notExists(db.select({ id: captureRuns.id }).from(captureRuns).where(successfulCaptures)),
-      ),
-    )
-    .orderBy(
-      desc(conversationRevisions.capturedAt),
-      desc(conversationRevisions.createdAt),
-      desc(conversationRevisions.id),
-    ),
-  ]);
-  const newest = new Map<string, { conversationId: string; capturedAt: Date }>();
-  // Mutable archive timestamps can move beyond the report period. Successful
-  // receipts remain the activity source; old imports without receipts retain
-  // their revision timestamp as a fallback.
-  for (const row of [...captureRows, ...legacyRows].sort((left, right) => right.capturedAt.getTime() - left.capturedAt.getTime())) {
-    if (!newest.has(row.conversationId)) newest.set(row.conversationId, row);
-  }
+  const active = await db.execute<{ id: string; at: string }>(sql`
+    select c.id,max(history.at) as at from conversations c join (
+      select provider,external_session_id,max(captured_at) as at from capture_runs where status in ('complete','partial')
+        and captured_at>=${windowStart.toISOString()} and captured_at<${windowEnd.toISOString()} group by provider,external_session_id
+      union all select c.provider,c.external_session_id,max(r.captured_at) from conversation_revisions r join conversations c on c.id=r.conversation_id
+        where r.completeness='complete' and r.captured_at>=${windowStart.toISOString()} and r.captured_at<${windowEnd.toISOString()}
+        and not exists(select 1 from capture_runs cr where cr.provider=c.provider and cr.external_session_id=c.external_session_id
+          and cr.status in ('complete','partial')) group by c.provider,c.external_session_id
+    ) history on c.provider=history.provider and c.external_session_id=history.external_session_id
+    where c.deleted_at is null group by c.id order by max(history.at) desc,c.id`);
   const output = [];
-  for (const row of newest.values()) {
-    const material = await loadConversationMaterial(row.conversationId, { windowEnd });
-    if (!material || !material.text.trim()) continue;
-    const [assignment, tagRows] = await Promise.all([
-      db
-        .select({ projectId: projects.id, projectName: projects.name })
-        .from(conversationProjects)
-        .leftJoin(projects, eq(projects.id, conversationProjects.projectId))
-        .where(eq(conversationProjects.conversationId, row.conversationId))
-        .limit(1),
-      db
-        .select({ name: tags.name })
-        .from(conversationTags)
-        .innerJoin(tags, eq(tags.id, conversationTags.tagId))
-        .where(eq(conversationTags.conversationId, row.conversationId)),
-    ]);
-    output.push({
-      conversationId: row.conversationId,
-      revisionId: material.revisionId,
-      capturedAt: row.capturedAt.toISOString(),
-      provider: material.provider,
-      title: material.title,
-      projectId: assignment[0]?.projectId ?? null,
-      projectName: assignment[0]?.projectName ?? "未归类",
-      tags: tagRows.map((tag) => tag.name),
-      content: excerptText(material.text, 6_000),
-    });
+  for (let start = 0; start < active.length; start += 64) {
+    const page = active.slice(start, start + 64);
+    const materials = await loadAnalysisMaterials(
+      page.map((row) => row.id),
+      6000,
+      windowEnd,
+    );
+    const byId = new Map(materials.map((row) => [row.conversationId, row]));
+    for (const { id, at } of page) {
+      const row = byId.get(id);
+      if (row?.text.trim())
+        output.push({
+          conversationId: id,
+          revisionId: row.revisionId,
+          capturedAt: new Date(at).toISOString(),
+          provider: row.provider,
+          title: row.title,
+          projectId: row.projectId,
+          projectName: row.projectName,
+          tags: row.tags,
+          content: excerptText(row.text, 6000),
+        });
+    }
   }
   return output;
 }

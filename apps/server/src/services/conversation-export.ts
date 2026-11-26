@@ -1,6 +1,6 @@
 import ExcelJS from "exceljs";
 import { PassThrough, Readable, type Writable } from "node:stream";
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { stripInternalConversationMetadata, type CaptureMessage } from "@ai-archive/contracts";
 import { db } from "../db.js";
 import {
@@ -199,7 +199,7 @@ async function loadScopeConversations(input: {
       .from(conversations)
       .leftJoin(conversationProjects, eq(conversationProjects.conversationId, conversations.id))
       .leftJoin(projects, eq(projects.id, conversationProjects.projectId))
-      .where(and(inArray(conversations.id, input.conversationIds), isNull(conversations.deletedAt)))
+      .where(and(sql`${conversations.id}=any(${sql.param(input.conversationIds)}::uuid[])`, isNull(conversations.deletedAt)))
       .orderBy(asc(conversations.updatedAt));
     return {
       scope: "selection",
@@ -268,23 +268,9 @@ async function loadConversationExportSource(input: {
       capturedAt: conversationRevisions.capturedAt,
     })
     .from(conversationRevisions)
-    .where(inArray(conversationRevisions.conversationId, conversationIds))
-    .orderBy(
-      asc(conversationRevisions.conversationId),
-      desc(conversationRevisions.isAccumulated),
-      desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-      desc(conversationRevisions.capturedAt),
-      desc(conversationRevisions.createdAt),
-    );
-  const selectedRevisionByConversation = new Map<
-    string,
-    (typeof revisionRows)[number]
-  >();
-  for (const revision of revisionRows) {
-    if (!selectedRevisionByConversation.has(revision.conversationId)) {
-      selectedRevisionByConversation.set(revision.conversationId, revision);
-    }
-  }
+    .where(sql`${conversationRevisions.id} in (select revision_id from conversation_summaries
+      where conversation_id=any(${sql.param(conversationIds)}::uuid[]))`);
+  const selectedRevisionByConversation = new Map(revisionRows.map(row => [row.conversationId,row]));
   const revisionIds = [...selectedRevisionByConversation.values()].map(
     (revision) => revision.id,
   );

@@ -70,13 +70,26 @@ function distinctOtherCaptureMessages(primary: readonly CaptureBody[], variants:
 export function conversationArchiveHref(conversationId: string, hit?: {
   messageOrdinal?: number | null;
   reason?: string;
+  source?: "transcript" | "evidence";
+  evidenceOffset?: number | null;
+  presentationOrdinal?: number | null;
 } | null, searchQuery?: string): string {
-  const ordinal = hit?.messageOrdinal;
-  const anchor = typeof ordinal === "number" && Number.isSafeInteger(ordinal) && ordinal >= 0
-    ? `#message-${ordinal}` : hit?.reason === "子代理命中" ? "#subagents" : "";
-  const query = anchor.startsWith("#message-") && searchQuery?.trim()
-    ? `?${new URLSearchParams({ q: searchQuery.trim() })}` : "";
-  return `/conversations/${conversationId}${query}${anchor}`;
+  const query = new URLSearchParams();
+  const valid = (n?: number | null): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  let anchor = "";
+  if (hit?.source === "evidence" && valid(hit.evidenceOffset)) {
+    query.set("evidence", String(hit.evidenceOffset));
+    anchor = `#evidence-${hit.evidenceOffset}`;
+  } else if (valid(hit?.presentationOrdinal)) {
+    query.set("presentation", String(hit.presentationOrdinal));
+    anchor = `#presented-${hit.presentationOrdinal}`;
+  } else if (valid(hit?.messageOrdinal)) {
+    anchor = `#message-${hit.messageOrdinal}`;
+  } else if (hit?.reason === "子代理命中") {
+    anchor = "#subagents";
+  }
+  if (anchor && anchor !== "#subagents" && searchQuery?.trim()) query.set("q", searchQuery.trim());
+  return `/conversations/${conversationId}${query.size ? `?${query}` : ""}${anchor}`;
 }
 
 export function withoutLegacyRevision(location: { pathname: string; search: string; hash: string }) {

@@ -1,27 +1,22 @@
 // Presentation helpers are shared without initializing validation schemas.
 export const providers = [
-  "chatgpt",
-  "gemini",
-  "grok",
-  "grok_build",
-  "yuanbao",
-  "doubao",
-  "minimax_agent",
-  "deepseek",
-  "qianwen",
-  "kimi",
-  "openclaw",
-  "codex",
-  "claude_code",
+  "chatgpt", "gemini", "grok", "grok_build", "antigravity", "yuanbao", "doubao", "minimax_agent",
+  "deepseek", "qianwen", "kimi", "openclaw", "codex", "claude_code", "claude", "perplexity", "copilot",
 ] as const;
-
 type Provider = (typeof providers)[number];
+
+export const webProviders = providers.filter(provider =>
+  provider !== "grok_build" && provider !== "antigravity" && provider !== "openclaw" && provider !== "codex" && provider !== "claude_code");
 
 export const providerLabels: Record<Provider, string> = {
   chatgpt: "ChatGPT",
+  claude: "Claude",
+  perplexity: "Perplexity",
+  copilot: "Microsoft Copilot",
   gemini: "Gemini",
   grok: "Grok",
   grok_build: "Grok Build",
+  antigravity: "Google Antigravity",
   yuanbao: "腾讯元宝",
   doubao: "豆包",
   minimax_agent: "MiniMax Agent",

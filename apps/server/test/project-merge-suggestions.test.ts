@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   catalog: [] as Array<{
     id: string; name: string; description: string; conversationCount: number;
     conversations: Array<{ id: string; title: string }>; tags: string[];
+    workingDirectories?: string[];
   }>,
   settings: new Map<string, string>(),
   complete: vi.fn(),
@@ -169,6 +170,48 @@ describe("project merge discovery service", () => {
     expect(result.ai).toMatchObject({ cached: false, stale: true });
     expect(result.items.some((item) => item.source === "ai")).toBe(false);
     expect(mocks.complete).not.toHaveBeenCalled();
+  });
+
+  it("prioritizes the native source directory over different names and cached AI confidence", async () => {
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
+    mocks.catalog[1]!.workingDirectories = ["f:/ai_ide/remote_codex/"];
+    saveCache();
+    const result = await listProjectMergeSuggestions(page);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0]).toMatchObject({ source: "local", level: "high", score: 100, targetProjectId: leftId });
+    expect(result.items[0]!.reasons[0]).toContain("来源工作目录相同");
+  });
+
+  it("rejects different known directories from both fresh AI caches and new model output", async () => {
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[1]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
+    mocks.catalog[1]!.name = mocks.catalog[0]!.name;
+    saveCache();
+    expect((await listProjectMergeSuggestions(page)).items).toEqual([]);
+    expect(validateAiMergePairs([aiPair()], mocks.catalog)).toEqual([]);
+    mocks.complete.mockResolvedValue({ groups: [modelPair()] });
+    await analyzeProjectMergeSuggestions();
+    expect(cachedGroups()).toEqual([]);
+    expect((await listProjectMergeSuggestions(page)).items).toEqual([]);
+  });
+
+  it("invalidates semantic evidence when directory metadata arrives after analysis", async () => {
+    saveCache();
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[1]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
+    const result = await listProjectMergeSuggestions(page);
+    expect(result.ai).toMatchObject({ cached: false, stale: true });
+    expect(result.items).toEqual([]);
+  });
+
+  it("does not bridge incompatible directories through a project without directory metadata", () => {
+    addThird();
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[2]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
+    const group = { ...aiPair(), projectIds: [leftId, rightId, thirdId],
+      evidence: [...aiPair().evidence, { projectId: thirdId, quote: mocks.catalog[2]!.description }] };
+    expect(validateAiMergeGroups([group], mocks.catalog)).toEqual([]);
+    expect(validateAiMergeGroups([aiPair()], mocks.catalog)).toEqual([aiPair()]);
   });
 
   it("keeps an ignored pair hidden from both local and semantic results across reversed selections", async () => {

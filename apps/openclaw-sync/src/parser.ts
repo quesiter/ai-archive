@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
+import { claudePromptExcerpt, WorkingDirectorySchema } from "@ai-archive/contracts";
 import type {
   CaptureDeltaV1,
   CaptureMessage,
@@ -19,7 +20,7 @@ const TOOL_JSON_OBJECT_KEY_LIMIT = 80;
 const TOOL_JSON_STRING_LIMIT = 2_000;
 const OPENCLAW_ADAPTER_VERSION = "openclaw-jsonl-v3";
 const CODEX_ADAPTER_VERSION = "codex-jsonl-v6";
-export const CLAUDE_CODE_ADAPTER_VERSION = "claude-code-jsonl-v3";
+export const CLAUDE_CODE_ADAPTER_VERSION = "claude-code-jsonl-v5";
 const ANSI_ESCAPE_PATTERN = /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g;
 const UNSUPPORTED_CONTROL_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
@@ -766,70 +767,86 @@ export function codexParentSessionId(meta: unknown): string | undefined {
   return parent;
 }
 
-export function parseCodexRecords(input: {
+export function sourceWorkingDirectory(value: unknown): string | undefined {
+  const parsed = WorkingDirectorySchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+interface CodexFileInfo {
   path: string;
-  records: Array<Record<string, unknown>>;
-  trailingPartial?: boolean;
   capturedAt?: Date;
   titleBySessionId?: Record<string, string>;
-}): CaptureSnapshotV1 {
-  const metaRecord = input.records.find((record) => record.type === "session_meta");
-  const meta =
-    metaRecord?.payload && typeof metaRecord.payload === "object"
-      ? (metaRecord.payload as Record<string, unknown>)
-      : undefined;
-  const sessionId = String(
-    meta?.id ?? basename(input.path).replace(/\.jsonl(?:\..+)?$/i, ""),
-  );
-  const parentSessionId = codexParentSessionId(meta);
-  const cwd = typeof meta?.cwd === "string" ? meta.cwd : "";
-  const title =
-    input.titleBySessionId?.[sessionId] ??
-    (cwd ? `Codex ${basename(cwd)}` : `Codex ${sessionId.slice(0, 12)}`);
-  const messages = fitCodexMessages(input.records
-    .flatMap((record, sourceOrdinal) => {
-      if (record.type !== "response_item") return [];
-      const payload =
-        record.payload && typeof record.payload === "object"
-          ? (record.payload as Record<string, unknown>)
-          : record;
-      const message = codexMessageFromPayload(payload, sourceOrdinal, record.timestamp);
-      return message ? [message] : [];
-    })
-    .map((message, ordinal) => ({ ...message, ordinal })));
-  const roleSet = new Set(messages.map((message) => message.role));
-  if (!messages.length || !roleSet.has("user")) {
-    throw new MissingCodexUserMessagesError(sessionId);
-  }
-  const fingerprint = createHash("sha256")
-    .update(
-      messages
-        .map((message) => `${message.role}:${JSON.stringify(message.segments)}`)
-        .join("\n"),
-    )
-    .digest("hex");
-  const tokenUsage = codexTokenUsage(input.records);
+}
+
+/** Discard raw tool output as each line is parsed. Only archive-sized message
+ * segments and the latest cumulative token counter survive this pass. */
+export function createCodexAccumulator(input: CodexFileInfo) {
+  let meta: Record<string, unknown> | undefined;
+  let tokenUsage: TokenUsage | null = null;
+  const pending: CaptureMessage[] = [];
   return {
-    schemaVersion: 1,
-    provider: "codex",
-    sessionId,
-    ...(parentSessionId ? { parentSessionId } : {}),
-    branchFingerprint: fingerprint,
-    title,
-    adapterVersion: CODEX_ADAPTER_VERSION,
-    capturedAt: (input.capturedAt ?? new Date()).toISOString(),
-    captureMode: "import",
-    triggerReason: "local_file_rewritten",
-    ...(tokenUsage ? { tokenUsage } : {}),
-    completeness: {
-      status: input.trailingPartial ? "partial" : "complete",
-      topReached: true,
-      bottomReached: true,
-      stable: !input.trailingPartial,
-      ...(input.trailingPartial ? { reason: "Transcript ended with a partial JSONL record" } : {}),
+    push(record: Record<string, unknown>) {
+      if (!meta && record.type === "session_meta" && record.payload && typeof record.payload === "object") {
+        meta = record.payload as Record<string, unknown>;
+      } else if (record.type === "event_msg") {
+        tokenUsage = codexTokenUsage([record]) ?? tokenUsage;
+      } else if (record.type === "response_item") {
+        const payload = record.payload && typeof record.payload === "object" ? record.payload as Record<string, unknown> : record;
+        const message = codexMessageFromPayload(payload, pending.length, record.timestamp);
+        if (message) pending.push(message);
+      }
     },
-    messages,
+    finish(trailingPartial = false): CaptureSnapshotV1 {
+      const sessionId = String(
+        meta?.id ?? basename(input.path).replace(/\.jsonl(?:\..+)?$/i, ""),
+      );
+      const parentSessionId = codexParentSessionId(meta);
+      const cwd = sourceWorkingDirectory(meta?.cwd);
+      const title =
+        input.titleBySessionId?.[sessionId] ??
+        (cwd ? `Codex ${basename(cwd)}` : `Codex ${sessionId.slice(0, 12)}`);
+      const messages = fitCodexMessages(pending);
+      const roleSet = new Set(messages.map((message) => message.role));
+      if (!messages.length || !roleSet.has("user")) {
+        throw new MissingCodexUserMessagesError(sessionId);
+      }
+      const hash = createHash("sha256");
+      for (const message of messages) {
+        if (message.ordinal) hash.update("\n");
+        hash.update(`${message.role}:${JSON.stringify(message.segments)}`);
+      }
+      const fingerprint = hash.digest("hex");
+      return {
+        schemaVersion: 1,
+        provider: "codex",
+        sessionId,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        ...(cwd ? { workingDirectory: cwd } : {}),
+        branchFingerprint: fingerprint,
+        title,
+        adapterVersion: CODEX_ADAPTER_VERSION,
+        capturedAt: (input.capturedAt ?? new Date()).toISOString(),
+        captureMode: "import",
+        triggerReason: "local_file_rewritten",
+        ...(tokenUsage ? { tokenUsage } : {}),
+        completeness: {
+          status: trailingPartial ? "partial" : "complete",
+          topReached: true,
+          bottomReached: true,
+          stable: !trailingPartial,
+          ...(trailingPartial ? { reason: "Transcript ended with a partial JSONL record" } : {}),
+        },
+        messages,
+      };
+
+    },
   };
+}
+
+export function parseCodexRecords(input: CodexFileInfo & { records: Array<Record<string, unknown>>; trailingPartial?: boolean }): CaptureSnapshotV1 {
+  const reader = createCodexAccumulator(input);
+  for (const record of input.records) reader.push(record);
+  return reader.finish(input.trailingPartial);
 }
 
 export function parseCodexJsonl(input: {
@@ -841,6 +858,49 @@ export function parseCodexJsonl(input: {
   const { records, trailingPartial } = jsonlRecords(input.content);
   return parseCodexRecords({ ...input, records, trailingPartial });
 }
+
+/** Native subagent files carry the parent's sessionId. Agent names are scoped to that parent. */
+export function claudeTranscriptIdentity(path: string, recordedSessionId?: string) {
+  const parts = path.replaceAll("\\", "/").split("/");
+  const fileId = parts.at(-1)!.replace(/\.jsonl(?:\..+)?$/i, "");
+  const parentSessionId = parts.at(-3);
+  if (parentSessionId && parts.at(-2) === "subagents" && /^agent-[\w-]+$/.test(fileId)) {
+    const sessionId = recordedSessionId && recordedSessionId !== parentSessionId
+      ? recordedSessionId : `${parentSessionId}:${fileId}`;
+    return { sessionId, parentSessionId };
+  }
+  return { sessionId: recordedSessionId ?? fileId };
+}
+
+function claudeMessageFromRecord(record: Record<string, unknown>, ordinal: number) {
+  // A request blob caches model input, including copies of earlier messages.
+  if (record.type === "api-request-blob") return null;
+  const message = messageFromRecord(record, ordinal);
+  // The model message id can span several streamed records with different blocks.
+  if (message && typeof record.uuid === "string" && record.uuid) message.externalMessageId = record.uuid;
+  return message;
+}
+
+function claudeNativeTitle(records: readonly Record<string, unknown>[], sessionId: string) {
+  let custom: string | undefined;
+  let automatic: string | undefined;
+  let header: string | undefined;
+  for (const record of records) {
+    const owner = record.sessionId ?? record.session_id ?? record.conversationId ?? record.conversation_id;
+    if (owner && owner !== sessionId) continue;
+    const value = record.type === "custom-title" ? record.customTitle
+      : record.type === "ai-title" ? record.aiTitle : owner === sessionId ? record.title : undefined;
+    if (typeof value !== "string" || !value.trim()) continue;
+    const title = value.trim().slice(0, 2048);
+    if (record.type === "custom-title") custom = title;
+    else if (record.type === "ai-title") automatic = title;
+    else header = title;
+  }
+  return custom ?? automatic ?? header;
+}
+
+/** A full read resolves the latest rename against earlier user and automatic titles. */
+export class ClaudeTitleChanged extends Error {}
 
 export function parseClaudeCodeJsonl(input: {
   path: string;
@@ -854,19 +914,14 @@ export function parseClaudeCodeJsonl(input: {
     ...(trailingPartial ? ["Transcript ended with a partial JSONL record"] : []),
   ].join("; ");
   const header = records.find((record) =>
-    record.sessionId || record.session_id || record.conversationId || record.uuid || record.id,
-  ) ?? {};
-  const sessionId = String(
-    header.sessionId ??
-      header.session_id ??
-      header.conversationId ??
-      header.conversation_id ??
-      header.uuid ??
-      header.id ??
-      basename(input.path).replace(/\.jsonl(?:\..+)?$/i, ""),
-  );
+    record.sessionId || record.session_id || record.conversationId || record.conversation_id,
+  ) ?? records.find((record) => record.uuid || record.id) ?? {};
+  const recordedId = header.sessionId ?? header.session_id ?? header.conversationId ?? header.conversation_id;
+  const identity = claudeTranscriptIdentity(input.path, typeof recordedId === "string" ? recordedId : undefined);
+  const sessionId = !identity.parentSessionId && recordedId == null
+    ? String(header.uuid ?? header.id ?? identity.sessionId) : identity.sessionId;
   const messages = records
-    .map((record, ordinal) => messageFromRecord(record, ordinal))
+    .map(claudeMessageFromRecord)
     .filter((message): message is CaptureMessage => Boolean(message))
     .map((message, ordinal) => ({ ...message, ordinal }));
   if (!messages.length) {
@@ -879,16 +934,28 @@ export function parseClaudeCodeJsonl(input: {
         .join("\n"),
     )
     .digest("hex");
-  const title =
-    typeof header.title === "string"
-      ? header.title
-      : `Claude Code ${sessionId.slice(0, 12)}`;
+  const nativeTitle = claudeNativeTitle(records, sessionId);
+  let excerpt: string | undefined;
+  if (!nativeTitle) {
+    for (const record of records) {
+      if (record.isMeta || record.isCompactSummary) continue;
+      if (record.type !== "user" && record.role !== "user") continue;
+      const message = claudeMessageFromRecord(record, 0);
+      excerpt = message?.segments.filter(segment => segment.type === "text")
+        .map(segment => claudePromptExcerpt(segment.content)).find(Boolean);
+      if (excerpt) break;
+    }
+  }
+  const workingDirectory = records.map((record) => sourceWorkingDirectory(record.cwd)).find(Boolean);
   return {
     schemaVersion: 1,
     provider: "claude_code",
     sessionId,
+    ...(identity.parentSessionId ? { parentSessionId: identity.parentSessionId } : {}),
+    ...(workingDirectory ? { workingDirectory } : {}),
     branchFingerprint: fingerprint,
-    title,
+    title: nativeTitle ?? excerpt ?? `Claude Code ${sessionId.slice(0, 12)}`,
+    ...(!nativeTitle && excerpt ? { titleSource: "first_user_message" as const } : {}),
     adapterVersion: CLAUDE_CODE_ADAPTER_VERSION,
     capturedAt: (input.capturedAt ?? new Date()).toISOString(),
     captureMode: "import",
@@ -915,7 +982,9 @@ export function parseLocalJsonlDelta(input: {
     revisionId?: string | undefined;
     baselineContentHash?: string | undefined;
     sessionId: string;
+    title?: string | undefined;
     parentSessionId?: string | undefined;
+    workingDirectory?: string | undefined;
     branchFingerprint: string;
     messageCount: number;
     lastMessageId?: string | undefined;
@@ -932,6 +1001,10 @@ export function parseLocalJsonlDelta(input: {
     throw new IncompleteClaudeCodeDeltaError(parsed.malformedLineNumbers);
   }
   if (parsed.trailingPartial) return null;
+  if (input.provider === "claude_code") {
+    const title = claudeNativeTitle(parsed.records, input.base.sessionId);
+    if (title && title !== input.base.title) throw new ClaudeTitleChanged();
+  }
 
   const messages = parsed.records
     .flatMap((record, sourceOrdinal) => {
@@ -944,7 +1017,8 @@ export function parseLocalJsonlDelta(input: {
         const message = codexMessageFromPayload(payload, sourceOrdinal, record.timestamp);
         return message ? [message] : [];
       }
-      const message = messageFromRecord(record, sourceOrdinal);
+      const message = input.provider === "claude_code"
+        ? claudeMessageFromRecord(record, sourceOrdinal) : messageFromRecord(record, sourceOrdinal);
       return message ? [message] : [];
     })
     .map((message, index) => ({
@@ -956,17 +1030,17 @@ export function parseLocalJsonlDelta(input: {
     input.provider === "codex"
       ? codexTokenUsage(parsed.records)
       : openClawTokenUsage(parsed.records, "incremental");
+  const parentSessionId = input.provider !== "openclaw" ? input.base.parentSessionId : undefined;
   const includeSessionMetadata = input.includeSessionMetadata &&
-    input.provider === "codex" && Boolean(input.base.parentSessionId);
+    Boolean(input.base.workingDirectory || parentSessionId);
   if (!messages.length && !tokenUsage && !includeSessionMetadata) return null;
   return {
     schemaVersion: 1,
     captureMode: "append",
     provider: input.provider,
     sessionId: input.base.sessionId,
-    ...(input.provider === "codex" && input.base.parentSessionId
-      ? { parentSessionId: input.base.parentSessionId }
-      : {}),
+    ...(parentSessionId ? { parentSessionId } : {}),
+    ...(input.base.workingDirectory ? { workingDirectory: input.base.workingDirectory } : {}),
     branchFingerprint: input.base.branchFingerprint,
     adapterVersion:
       input.provider === "codex"

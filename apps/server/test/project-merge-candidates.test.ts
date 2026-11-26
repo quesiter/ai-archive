@@ -14,6 +14,38 @@ function project(id: string, name: string, values: Partial<MergeCandidateProject
 }
 
 describe("project merge candidate discovery", () => {
+  it("finds the same source directory before names, tags or conflicting semantic identities", () => {
+    const result = findProjectMergeCandidates([
+      project(firstId, "2025 北京旅行", { workingDirectories: ["F:\\AI_IDE\\Remote_codex"], conversationCount: 2 }),
+      project(secondId, "2026 上海旅行", { workingDirectories: ["f:/ai_ide/remote_codex/"], conversationCount: 10 }),
+      project("unrelated", "另一个工程", { workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+    ]);
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ targetProjectId: secondId, level: "high", score: 100, source: "local" });
+    expect(result[0]!.reasons[0]).toContain("来源工作目录相同");
+    expect(findProjectMergeCandidates(result[0]!.projects, new Set([result[0]!.id]))).toEqual([]);
+  });
+
+  it("never lets matching names, descriptions, titles and tags override different source directories", () => {
+    const details = { name: "会话归档系统", description: "保存并检索来自网页和命令行的聊天历史", conversations: [{ id: "a", title: "优化聊天材料索引和正文采集完整性" }], tags: ["会话归档"] };
+    expect(findProjectMergeCandidates([
+      project(firstId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
+      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+    ])).toEqual([]);
+    expect(findProjectMergeCandidates([
+      project(firstId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
+      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\chrome_ai"] }),
+    ])).toEqual([]);
+  });
+
+  it("uses text evidence only when at least one project's directory is unknown", () => {
+    const a = project(firstId, "电子相框", { workingDirectories: ["/workspace/frame"] });
+    const b = project(secondId, "电子相框系统");
+    expect(findProjectMergeCandidates([a, b])).toHaveLength(1);
+    expect(findProjectMergeCandidates([a, { ...b, workingDirectories: ["relative"] }])).toHaveLength(1);
+    expect(findProjectMergeCandidates([a, project(secondId, "完全独立产品")])).toEqual([]);
+  });
+
   it("finds Chinese project names with platform and version decorations", () => {
     const candidates = findProjectMergeCandidates([
       project(firstId, "知言归藏 V2.4.7（Codex）", { conversationCount: 12 }),
@@ -155,5 +187,14 @@ describe("project merge candidate discovery", () => {
     expect(fingerprint).toBe(projectCatalogFingerprint([b, { ...a, tags: [...a.tags].reverse(), conversations: [...a.conversations].reverse() }]));
     expect(fingerprint).not.toBe(projectCatalogFingerprint([{ ...a, description: "新的说明" }, b]));
     expect(fingerprint).not.toBe(projectCatalogFingerprint([{ ...a, conversationCount: 10 }, b]));
+  });
+
+  it("invalidates cached identity decisions when source directories change but ignores equivalent formatting", () => {
+    const a = project(firstId, "电子相框", { workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\chrome_ai"] });
+    const b = project(secondId, "电子相框系统");
+    const fingerprint = projectCatalogFingerprint([a, b]);
+    expect(projectCatalogFingerprint([{ ...a, workingDirectories: ["f:/ai_ide/chrome_ai/", "f:/ai_ide/remote_codex", "f:/ai_ide/remote_codex/"] }, b])).toBe(fingerprint);
+    expect(projectCatalogFingerprint([{ ...a, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }, b])).not.toBe(fingerprint);
+    expect(projectCatalogFingerprint([{ ...a, workingDirectories: [] }, b])).not.toBe(fingerprint);
   });
 });

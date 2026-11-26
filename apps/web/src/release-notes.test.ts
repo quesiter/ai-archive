@@ -39,10 +39,19 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-11-01",version:"V2.5.2",title:"性能优化、采集适配与归档核验"});
-    for (const topic of ["词条", "追加采集", "全文副本", "豆包", "Grok Build", "备份恢复", "Date"]) expect(releaseNotes[0]!.body).toContain(topic);
+    expect(releaseNotes[0]).toMatchObject({date:"2026-11-26",version:"V2.5.8",title:"Google Antigravity 本地会话采集"});
+    for (const topic of ["Antigravity", "SQLite", "WAL", "部分归档"]) expect(releaseNotes[0]!.body).toContain(topic);
+    const novemberTwentyFirst = releaseNotes.find(note=>note.date === "2026-11-21")!;
+    expect(novemberTwentyFirst).toMatchObject({version:"V2.5.7",title:"会话列表、增量采集与消息检索"});
+    for (const topic of ["采集", "消息级检索", "备份", "0035"]) expect(novemberTwentyFirst.body).toContain(topic);
+    const novemberThird = releaseNotes.find(note => note.date === "2026-11-03")!;
+    expect(novemberThird).toMatchObject({version:"V2.5.3",title:"项目合并范围与来源目录识别"});
+    for (const topic of ["会话数", "来源工作目录", "workingDirectory", "0031"]) expect(novemberThird.body).toContain(topic);
+    const november = releaseNotes.find(note=>note.date === "2026-11-01")!;
+    expect(november).toMatchObject({version:"V2.5.2",title:"性能优化、采集适配与归档核验"});
+    for (const topic of ["词条", "追加采集", "全文副本", "豆包", "Grok Build", "备份恢复", "Date"]) expect(november.body).toContain(topic);
     expect(releaseNotes.filter(note=>note.date === "2026-11-01")).toHaveLength(1);
-    expect(releaseNotes[0]!.body).not.toMatch(/V2\.4\.(?:9|10|11)\b/);
+    expect(november.body).not.toMatch(/V2\.4\.(?:9|10|11)\b/);
     const october = releaseNotes.find(note=>note.date === "2026-10-26")!;
     expect(october.version).toBe("V2.4.8");
     for (const topic of ["Retry-After", "不自动重放", "设备上报版本", "项目分类证据策略"]) expect(october.body).toContain(topic);

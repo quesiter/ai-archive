@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import safeRegex from "safe-regex2";
-import { db } from "../db.js";
+import { db, sqlClient } from "../db.js";
 import { redactionRules } from "../schema.js";
 
 type Replacement = string | ((match: string, ...groups: string[]) => string);
@@ -73,10 +73,6 @@ export const SECURITY_RULE_PACK: readonly SecurityRuleTemplate[] = [
 
 const securityPatterns: readonly RedactionPattern[] = [
   [
-    /-----BEGIN ((?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY)-----[\s\S]*?-----END \1-----/g,
-    "[PRIVATE_KEY]",
-  ],
-  [
     /((?:["']?)(?:password|passwd|pwd|passphrase|密码|口令|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(?:["']?)\s*(?::|=|is|是|为)\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，；&#]+)/gi,
     (_match, prefix) => `${prefix}[REDACTED]`,
   ],
@@ -90,26 +86,22 @@ const securityPatterns: readonly RedactionPattern[] = [
     "[DATABASE_URL]",
   ],
   [
-    /\b[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^@\s/]+@[^\s"'<>]+/gi,
+    /(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*:\/\/[^/\s:@]+:[^@\s/]+@[^\s"'<>]+/gi,
     "[AUTHENTICATED_URL]",
   ],
   [
-    /(?<![\w.])(?:(?:\d{1,3}\.){3}\d{1,3}|[A-Za-z0-9.-]+):\d{2,5}\s+(?:[A-Za-z0-9._-]{1,64})\/[^\s\r\n]{3,}/g,
+    /(?<![\w.-])[A-Za-z0-9.-]+:\d{2,5}\s+(?:[A-Za-z0-9._-]{1,64})\/[^\s\r\n]{3,}/g,
     "[SSH_LOGIN]",
   ],
   [
-    /\b(?:ssh|sftp)\s+(?:(?:-[A-Za-z]\s+\S+|-[A-Za-z]+)\s+)*[A-Za-z0-9._-]+@[A-Za-z0-9.:[\]-]+[^\r\n]*/gi,
-    "[SSH_LOGIN]",
+    /\b(?:ssh|sftp)[ \t]+[^\r\n]*/gi,
+    match => /@[A-Za-z0-9.:[\]-]/.test(match) ? "[SSH_LOGIN]" : match,
   ],
   [
     /\b(?:gh[pousr]_[A-Za-z0-9]{20,255}|github_pat_[A-Za-z0-9_]{20,255}|AKIA[A-Z0-9]{16}|ASIA[A-Z0-9]{16}|xox[baprs]-[A-Za-z0-9-]{10,255}|AIza[0-9A-Za-z_-]{30,})\b/g,
     "[ACCESS_TOKEN]",
   ],
   [/\b(?:sk|api|key|token)[-_][A-Za-z0-9_-]{16,}\b/gi, "[API_KEY]"],
-  [
-    /\b(?:Bearer\s+)?[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-    "[TOKEN]",
-  ],
 ];
 
 const privateKeyBeginPattern =
@@ -119,7 +111,7 @@ const privateKeyEndPattern =
 
 const cloudPrivacyPatterns: readonly RedactionPattern[] = [
   [/(?<!\d)(?:\+?86[-\s]?)?1[3-9]\d{9}(?!\d)/g, "[PHONE]"],
-  [/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[EMAIL]"],
+  [/(?<![A-Z0-9._%+-])[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[EMAIL]"],
   [/(?<!\d)\d{17}[\dXx](?!\d)/g, "[CN_ID]"],
   [/(?<!\d)(?:\d[ -]?){13,19}(?!\d)/g, "[CARD_NUMBER]"],
   [/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/g, "[IP_ADDRESS]"],
@@ -138,9 +130,10 @@ function applyPatterns(
   for (const [pattern, replacement] of patterns) {
     pattern.lastIndex = 0;
     text = text.replace(pattern, (...args: unknown[]) => {
-      replacements += 1;
-      if (typeof replacement === "string") return replacement;
-      return replacement(String(args[0] ?? ""), ...args.slice(1, -2).map(String));
+      const match = String(args[0] ?? "");
+      const next = typeof replacement === "string" ? replacement : replacement(match, ...args.slice(1, -2).map(String));
+      if (next !== match) replacements += 1;
+      return next;
     });
   }
   return { text, replacements };
@@ -189,71 +182,110 @@ export function compileCustomRedactionRules(
 export async function loadEnabledCustomRedactionRules(): Promise<
   CompiledCustomRedactionRule[]
 > {
-  const rules = await db
-    .select()
-    .from(redactionRules)
-    .where(eq(redactionRules.enabled, true));
-  return compileCustomRedactionRules(rules);
+  const read = async () => compileCustomRedactionRules(await db.select().from(redactionRules).where(eq(redactionRules.enabled, true)));
+  if (!listening) return read();
+  if (!cached || Date.now() >= cached.expires) {
+    const pending = read();
+    cached = { pending, expires: Date.now() + 30_000 };
+    pending.catch(() => { if (cached?.pending === pending) invalidateRedactionRules(); });
+  }
+  return cached.pending;
+}
+
+let listening = false;
+let cached: { pending: Promise<CompiledCustomRedactionRule[]>; expires: number } | undefined;
+export function invalidateRedactionRules() { cached = undefined; }
+
+export async function listenForRedactionChanges() {
+  await sqlClient.listen("archive_redaction_rules_changed", invalidateRedactionRules, invalidateRedactionRules);
+  listening = true;
+}
+
+// Match bounded runs and join contiguous offsets. Even a token longer than
+// the regex window is masked in its entirety. No three greedy groups can
+// backtrack against each other on a long transcript line.
+function redactTokens(input: string): RedactionResult {
+  if (!input.includes(".")) return { text: input, replacements: 0 };
+  const pieces: string[] = [];
+  const fields: Array<{ start: number; end: number }> = [];
+  let copied = 0;
+  let replacements = 0;
+  const accept = (start: number, end: number) => {
+    const last = fields.at(-1);
+    if (last && (last.end + 1 !== start || input[last.end] !== ".")) fields.length = 0;
+    fields.push({ start, end });
+    if (fields.length < 3) return;
+    const header = fields[0]!;
+    const payload = fields[1]!;
+    const signature = fields[2]!;
+    if (header.end - header.start >= 20 && payload.end - payload.start >= 10 && signature.end - signature.start >= 10) {
+      pieces.push(input.slice(copied, header.start), "[TOKEN]");
+      copied = end;
+      replacements++;
+      fields.length = 0;
+    } else fields.shift();
+  };
+  let start = -1;
+  let end = -1;
+  for (const run of input.matchAll(/[A-Za-z0-9_-]{1,8192}/g)) {
+    if (run.index !== end) {
+      if (start >= 0) accept(start, end);
+      start = run.index;
+    }
+    end = run.index + run[0].length;
+  }
+  if (start >= 0) accept(start, end);
+  return { text: replacements ? pieces.join("") + input.slice(copied) : input, replacements };
+}
+
+function redactBody(input: string, customRules: readonly CompiledCustomRedactionRule[]): RedactionResult {
+  const builtin = applyPatterns(input, securityPatterns);
+  const tokens = redactTokens(builtin.text);
+  const custom = applyCustomRules(tokens.text, customRules);
+  return { text: custom.text, replacements: builtin.replacements + tokens.replacements + custom.replacements };
 }
 
 export function redactSensitiveTextForStorage(
   input: string,
   customRules: readonly CompiledCustomRedactionRule[] = [],
 ): RedactionResult {
-  const builtin = applyPatterns(input, securityPatterns);
-  const custom = applyCustomRules(builtin.text, customRules);
-  return {
-    text: custom.text,
-    replacements: builtin.replacements + custom.replacements,
-  };
+  const result = redactSensitiveTextSequenceForStorage([input], customRules);
+  return { text: result.texts[0]!, replacements: result.replacements };
 }
 
 export function redactSensitiveTextSequenceForStorage(
   inputs: readonly string[],
   customRules: readonly CompiledCustomRedactionRule[] = [],
+  state?: { inside: boolean },
 ): SequenceRedactionResult {
   const texts: string[] = [];
   let replacements = 0;
-  let insideFragmentedPrivateKey = false;
+  let insideFragmentedPrivateKey = state?.inside ?? false;
 
   for (const input of inputs) {
-    if (insideFragmentedPrivateKey) {
-      const end = privateKeyEndPattern.exec(input);
-      if (!end) {
-        texts.push("[PRIVATE_KEY]");
-        replacements += 1;
-        continue;
-      }
-      const tail = redactSensitiveTextForStorage(
-        input.slice(end.index + end[0].length),
-        customRules,
-      );
-      texts.push(`[PRIVATE_KEY]${tail.text}`);
-      replacements += 1 + tail.replacements;
-      insideFragmentedPrivateKey = false;
-      continue;
-    }
-
-    const begin = privateKeyBeginPattern.exec(input);
-    if (begin) {
-      const afterBegin = input.slice(begin.index + begin[0].length);
-      if (!privateKeyEndPattern.test(afterBegin)) {
-        const prefix = redactSensitiveTextForStorage(
-          input.slice(0, begin.index),
-          customRules,
-        );
-        texts.push(`${prefix.text}[PRIVATE_KEY]`);
-        replacements += prefix.replacements + 1;
+    let remaining = input;
+    let safe = "";
+    while (remaining.length) {
+      if (!insideFragmentedPrivateKey) {
+        const begin = privateKeyBeginPattern.exec(remaining);
+        if (!begin) break;
+        safe += remaining.slice(0, begin.index);
+        remaining = remaining.slice(begin.index + begin[0].length);
         insideFragmentedPrivateKey = true;
-        continue;
       }
+      safe += "[PRIVATE_KEY]";
+      replacements++;
+      const end = privateKeyEndPattern.exec(remaining);
+      if (!end) { remaining = ""; break; }
+      remaining = remaining.slice(end.index + end[0].length);
+      insideFragmentedPrivateKey = false;
     }
-
-    const redacted = redactSensitiveTextForStorage(input, customRules);
+    const redacted = redactBody(safe + remaining, customRules);
     texts.push(redacted.text);
     replacements += redacted.replacements;
   }
 
+  if (state) state.inside = insideFragmentedPrivateKey;
   return { texts, replacements };
 }
 
@@ -297,7 +329,7 @@ export async function redactForStorage(input: string, customRules?: readonly Com
 }
 
 export async function redactForCloud(input: string, customRules?: readonly CompiledCustomRedactionRule[]): Promise<RedactionResult> {
-  const secure = applyPatterns(input, securityPatterns);
+  const secure = redactSensitiveTextForStorage(input);
   const privateText = applyPatterns(secure.text, cloudPrivacyPatterns);
   const custom = applyCustomRules(
     privateText.text,

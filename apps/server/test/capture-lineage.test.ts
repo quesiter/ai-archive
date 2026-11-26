@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { ingestCapture } from "../src/services/capture.js";
-import { conversationRevisions, messages } from "../src/schema.js";
+import { conversationRevisions, conversations, messages } from "../src/schema.js";
 import { captureStore } from "./capture-store-fixture.js";
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), loadBatch: vi.fn(), loadMessages: vi.fn(), persistParent: vi.fn() }));
 vi.mock("../src/db.js", () => ({ db: { transaction: mocks.transaction } }));
@@ -39,6 +39,34 @@ describe("capture parent metadata with one accumulated body", () => {
       baseMessageCount: 2, baseLastMessageId: "answer", appendedMessages: [] }, deviceId, "parent-only");
     expect(result).toMatchObject({ revisionId: first.revisionId, unchanged: true, messageCount: 2, captureMode: "append" });
     expect(mocks.persistParent).toHaveBeenLastCalledWith(store.tx, first.conversationId, expect.objectContaining({ parentSessionId: "parent-session" }));
+    expect(store.rows(messages)).toHaveLength(2);
+    expect(store.rows(conversationRevisions)).toHaveLength(1);
+  });
+
+  it("persists source cwd through content dedup, ordinary recaptures and immutable receipt replays", async () => {
+    const store = captureStore(mocks);
+    const observed = { ...snapshot, workingDirectory: "F:\\AI_IDE\\chrome_ai" };
+    const first = await ingestCapture(observed, deviceId, "with-directory");
+    const bodyIds = store.rows(messages).map((message) => message.id);
+    expect(store.rows(conversations)[0].workingDirectory).toBe(observed.workingDirectory);
+    await ingestCapture(snapshot, deviceId, "no-directory");
+    expect(store.rows(conversations)[0].workingDirectory).toBe(observed.workingDirectory);
+    await ingestCapture({ ...snapshot, workingDirectory: "F:\\AI_IDE\\Remote_codex" }, deviceId, "different-directory");
+    expect(store.rows(conversations)[0].workingDirectory).toBe(observed.workingDirectory);
+    store.rows(conversations)[0].workingDirectory = null;
+    expect(await ingestCapture(observed, deviceId, "with-directory")).toMatchObject({ unchanged: true, revisionId: first.revisionId });
+    expect(store.rows(conversations)[0].workingDirectory).toBe(observed.workingDirectory);
+    expect(store.rows(messages).map((message) => message.id)).toEqual(bodyIds);
+  });
+
+  it("backfills cwd with a metadata-only append while keeping the existing body", async () => {
+    const store = captureStore(mocks);
+    const first = await ingestCapture(snapshot, deviceId, "first");
+    await ingestCapture({ schemaVersion: 1, provider: "codex", sessionId: snapshot.sessionId,
+      workingDirectory: "/repo/app", branchFingerprint: snapshot.branchFingerprint, adapterVersion: snapshot.adapterVersion,
+      capturedAt: "2026-09-14T01:00:00.000Z", captureMode: "append", baseRevisionId: first.revisionId,
+      baseContentHash: first.baselineContentHash, baseMessageCount: 2, baseLastMessageId: "answer", appendedMessages: [] }, deviceId, "cwd-only");
+    expect(store.rows(conversations)[0].workingDirectory).toBe("/repo/app");
     expect(store.rows(messages)).toHaveLength(2);
     expect(store.rows(conversationRevisions)).toHaveLength(1);
   });

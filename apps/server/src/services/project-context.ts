@@ -5,6 +5,7 @@ import { config } from "../config.js";
 import {
   conversationProjects,
   conversationRevisions,
+  conversationSummaries,
   conversationTags,
   conversations,
   projects,
@@ -12,43 +13,13 @@ import {
 } from "../schema.js";
 import { completeStructured } from "./llm.js";
 import { redactForCloud } from "./redaction.js";
-import { loadCurrentConversationArchive } from "./revision-storage.js";
-import { selectLatestTimelineRevisions } from "./timeline.js";
+import { loadAnalysisMaterials } from "./analysis-materials.js";
 
 const ContextResponseSchema = z.object({
   currentContextMarkdown: z.string().min(1).max(80_000),
 });
 
 const AI_CONTEXT_CONVERSATION_LIMIT = 80;
-const AI_CONTEXT_REVISION_BATCH_SIZE = 4;
-
-function batches<T>(values: readonly T[], size: number): T[][] {
-  const result: T[][] = [];
-  for (let index = 0; index < values.length; index += size) {
-    result.push(values.slice(index, index + size));
-  }
-  return result;
-}
-
-function revisionPreview(
-  messages: readonly { role: string; segments: readonly { type: string; content: string }[] }[],
-  limit = 6_000,
-): string {
-  let result = "";
-  for (const message of messages) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    for (const segment of message.segments) {
-      if (["reasoning", "tool_status"].includes(segment.type)) continue;
-      const separator = result ? "\n" : "";
-      const remaining = limit - result.length - separator.length;
-      if (remaining <= 0) return result;
-      result += separator + segment.content.slice(0, remaining);
-      if (result.length >= limit) return result;
-    }
-  }
-  return result;
-}
-
 function markdownText(value: string): string {
   return value.replace(/\r\n/g, "\n").trim();
 }
@@ -114,12 +85,10 @@ export async function generateProjectContext(
         metadataCaptured: conversationRevisions.metadataCaptured,
       })
       .from(conversationRevisions)
-      .where(inArray(conversationRevisions.conversationId, conversationIds))
+      .innerJoin(conversationSummaries, eq(conversationSummaries.revisionId,conversationRevisions.id))
+      .where(inArray(conversationSummaries.conversationId, conversationIds))
     : [];
-  const accumulatedIds = new Set(revisionRows.filter((revision) => revision.isAccumulated).map((revision) => revision.conversationId));
-  const latestRevisions = selectLatestTimelineRevisions(revisionRows.filter((revision) =>
-    revision.isAccumulated || !accumulatedIds.has(revision.conversationId),
-  ));
+  const latestRevisions = new Map(revisionRows.map(row => [row.conversationId,row]));
   const tagRows = conversationIds.length
     ? await db
       .select({
@@ -144,19 +113,15 @@ export async function generateProjectContext(
   const contentByConversation = new Map<string, string>();
   const unavailable = new Set<string>();
   if (options.ai) {
-    for (const batch of batches(
-      selectedRows.slice(0, AI_CONTEXT_CONVERSATION_LIMIT),
-      AI_CONTEXT_REVISION_BATCH_SIZE,
-    )) {
-      const archives = await Promise.all(batch.map(({ row }) => loadCurrentConversationArchive(row.id)));
-      for (const [index, selected] of batch.entries()) {
-        const archive = archives[index];
-        if (!archive) { unavailable.add(selected.row.id); continue; }
-        // The selected ID is mutable: its capture metadata must come from the
-        // same snapshot as the body supplied to the model.
-        selected.revision = archive.revision;
-        contentByConversation.set(selected.row.id, revisionPreview(archive.messages));
-      }
+    const sample = selectedRows.slice(0,AI_CONTEXT_CONVERSATION_LIMIT);
+    const rows = await loadAnalysisMaterials(sample.map(item=>item.row.id),6000);
+    const byId = new Map(rows.map(row=>[row.conversationId,row]));
+    for (const item of sample) {
+      const material = byId.get(item.row.id);
+      if (!material) { unavailable.add(item.row.id); continue; }
+      item.revision = {...item.revision,id:material.revisionId,capturedAt:material.capturedAt,
+        metadataCaptured:true,capturedTitle:material.title};
+      contentByConversation.set(item.row.id,material.text);
     }
   }
 

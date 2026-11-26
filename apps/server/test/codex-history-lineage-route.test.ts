@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   authenticateDevice: vi.fn(),
   backfill: vi.fn(),
+  backfillDirectories: vi.fn(),
   ingest: vi.fn(),
   captureFailure: vi.fn(),
   classify: vi.fn(),
@@ -15,6 +16,7 @@ vi.mock("../src/services/auth.js", () => ({
   authenticateWebSession: vi.fn(),
 }));
 vi.mock("../src/services/codex-history-lineage.js", () => ({ backfillCodexHistoryLineage: mocks.backfill }));
+vi.mock("../src/services/working-directory-history.js", () => ({ backfillHistoryWorkingDirectories: mocks.backfillDirectories }));
 vi.mock("../src/services/capture.js", () => ({
   IncrementalBaseMismatchError: class extends Error {},
   ingestCapture: mocks.ingest,
@@ -68,6 +70,26 @@ describe("Codex history lineage route", () => {
     for (const other of [mocks.ingest, mocks.captureFailure, mocks.classify, mocks.setting]) {
       expect(other).not.toHaveBeenCalled();
     }
+  });
+
+  it("requires a valid device before accepting native directory metadata", async () => {
+    const response = await app.inject({ method: "POST", url: "/api/v1/captures/working-directories",
+      payload: { directories: [{ provider: "codex", sessionId: "thread", workingDirectory: "/repo/app" }] } });
+    expect(response.statusCode).toBe(401);
+    expect(mocks.backfillDirectories).not.toHaveBeenCalled();
+  });
+
+  it("backfills directory metadata without invoking capture ingestion or classification", async () => {
+    const result = { updated: 1, unchanged: 0, notFound: 0, rejected: 0 };
+    mocks.backfillDirectories.mockResolvedValue(result);
+    const directories = { directories: [{ provider: "codex", sessionId: "thread", workingDirectory: "/repo/app" }] };
+    const response = await app.inject({ method: "POST", url: "/api/v1/captures/working-directories", payload: directories,
+      headers: { authorization: "Bearer valid-device-token" } });
+    expect(response.statusCode).toBe(200);
+    expect(mocks.backfillDirectories).toHaveBeenCalledExactlyOnceWith(directories, device.id);
+    expect(response.json()).toEqual(result);
+    expect(mocks.ingest).not.toHaveBeenCalled();
+    expect(mocks.classify).not.toHaveBeenCalled();
   });
 
   it("returns unchanged/missing/rejected counts without logging a new capture", async () => {

@@ -74,7 +74,7 @@ describe("project list statistics queries", () => {
     expect(query.sql).toContain("assignment.project_id = $2");
     expect(query.sql).toContain("parent.deleted_at is null");
     expect(query.sql).toContain("inner join lateral");
-    expect(query.sql).toContain('"conversation_revisions"."is_accumulated" desc');
+    expect(query.sql).toContain('select revision_id from conversation_summaries where conversation_id="conversations"."id"');
     expect(query.sql).toContain('order by "current_revision"."captured_at" desc');
     expect(query.sql).toContain("limit $3 offset $4");
     expect(query.sql).not.toContain("select count(*)::int from conversations child");

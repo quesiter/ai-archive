@@ -38,7 +38,7 @@ services:
       - ALL
 
   postgres:
-    image: postgres:17-alpine
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
     environment:
@@ -90,6 +90,8 @@ services:
       IMPORT_INBOX: /data/imports/inbox
       IMPORT_PROCESSED: /data/imports/processed
       IMPORT_FAILED: /data/imports/failed
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      BACKUP_DIR: /data/backups
       RESTORE_STAGING: /data/restores
       RESTORE_FAILED_RETENTION_DAYS: ${RESTORE_FAILED_RETENTION_DAYS:-30}
       COMPONENT_RELEASE_DIR: /app/release
@@ -101,6 +103,7 @@ services:
     volumes:
       - ${ARCHIVE_DATA_DIR:-./data}/imports:/data/imports
       - ${ARCHIVE_DATA_DIR:-./data}/restores:/data/restores
+      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups
     ports:
       - "127.0.0.1:${ARCHIVE_PORT:-18080}:8080"
     depends_on:
@@ -133,6 +136,8 @@ services:
       IMPORT_INBOX: /data/imports/inbox
       IMPORT_PROCESSED: /data/imports/processed
       IMPORT_FAILED: /data/imports/failed
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+      BACKUP_DIR: /data/backups
       RESTORE_STAGING: /data/restores
       RESTORE_FAILED_RETENTION_DAYS: ${RESTORE_FAILED_RETENTION_DAYS:-30}
       TZ: ${TZ:-Asia/Shanghai}
@@ -140,6 +145,7 @@ services:
     volumes:
       - ${ARCHIVE_DATA_DIR:-./data}/imports:/data/imports
       - ${ARCHIVE_DATA_DIR:-./data}/restores:/data/restores
+      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups
     depends_on:
       app:
         condition: service_healthy

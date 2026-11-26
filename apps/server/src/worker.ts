@@ -1,3 +1,4 @@
+import { listenForRedactionChanges } from "./services/redaction.js";
 import { Cron } from "croner";
 import { z } from "zod";
 import { config } from "./config.js";
@@ -38,6 +39,7 @@ import {
   resolveAiRetrySchedule,
 } from "./services/llm.js";
 import {
+  completeBackgroundTask,
   createBackgroundTask,
   failBackgroundTask,
   failStaleBackgroundTasks,
@@ -45,7 +47,9 @@ import {
 } from "./services/background-tasks.js";
 import { getBooleanSetting, getSetting } from "./services/settings.js";
 import { redactStoredArchive } from "./services/storage-redaction.js";
-import { safeStoredError } from "./services/operation-log.js";
+import { indexPendingEmbeddings } from "./services/semantic-search.js";
+import { runScheduledBackup } from "./services/scheduled-backup.js";
+import { safeStoredError, writeOperationLog } from "./services/operation-log.js";
 import { cleanupExpiredAuthState } from "./services/auth.js";
 import { purgeDeletedConversations } from "./services/capture.js";
 import { runArchiveIntegrityTask } from "./services/archive-integrity.js";
@@ -55,6 +59,9 @@ import {
   processRestoreJob,
 } from "./services/restore.js";
 
+import { rebuildConversationSearchChunks } from "./services/search-chunks.js";
+
+await listenForRedactionChanges();
 const boss = await getBoss();
 
 async function aiRetrySchedule(error: unknown) {
@@ -79,6 +86,7 @@ await failStaleBackgroundTasks("storage_redaction", 24 * 60 * 60_000).catch((err
 await failStaleBackgroundTasks("archive_integrity", 24 * 60 * 60_000).catch((error) => {
   console.warn("Failed to mark stale archive integrity tasks", safeStoredError(error));
 });
+// pg-boss owns search rebuild retries; a worker can resume its committed cursor after downtime.
 await failStaleRestoreJobs().catch((error) => {
   console.warn("Failed to mark stale restore jobs", safeStoredError(error));
 });
@@ -112,8 +120,10 @@ await boss.work(
   queueNames.reclassifyUnlocked,
   { includeMetadata: true },
   async (jobs) => {
-    const data = jobs[0]?.data as ReclassificationJobData | undefined;
-    const taskId = data?.taskId;
+    const job = jobs[0];
+    if (!job) throw new Error("Reclassification job is missing");
+    const data = job.data as ReclassificationJobData | undefined;
+    const taskId = data?.taskId ?? (await createBackgroundTask("classification_rebuild", "准备整理会话", job.id)).id;
     const mode = data?.mode;
     const input: {
       taskId?: string;
@@ -139,7 +149,7 @@ await boss.work(
       if (!isRetryableRateLimitError(error)) throw error;
       const schedule = await aiRetrySchedule(error);
       const jobId = await enqueueUnlockedReclassification(
-        data,
+        { ...data, taskId },
         undefined,
         { startAfter: schedule.retryAt },
       );
@@ -181,6 +191,16 @@ await boss.work(queueNames.archiveIntegrity, async (jobs) => {
   const taskId = (jobs[0]?.data as { taskId?: unknown } | undefined)?.taskId;
   if (typeof taskId !== "string") throw new Error("Archive integrity task ID is missing");
   return runArchiveIntegrityTask(taskId);
+});
+await boss.work<{taskId: string}>(queueNames.searchRebuild, { includeMetadata: true }, async ([job]) => {
+  if (!job) return;
+  try {
+    const count = await rebuildConversationSearchChunks(job.data.taskId);
+    await completeBackgroundTask(job.data.taskId, {message: `检索重建完成，共 ${count} 个正文块`});
+  } catch (error) {
+    if (job.retryCount >= job.retryLimit) await failBackgroundTask(job.data.taskId, safeStoredError(error));
+    throw error;
+  }
 });
 await boss.work(queueNames.restoreBackup, async (jobs) => {
   const restoreJobId = (jobs[0]?.data as { restoreJobId?: unknown } | undefined)?.restoreJobId;
@@ -242,6 +262,13 @@ const inboxCron = new Cron("*/5 * * * *", { protect: true }, async () => {
 });
 await scanImportInbox();
 
+const embeddingCron = new Cron("* * * * *", {protect:true}, async () => {
+  await indexPendingEmbeddings().catch(error => console.warn("Embedding indexing failed",safeStoredError(error)));
+});
+const backupCron = new Cron("*/10 * * * *", { timezone: config.TZ, protect:true }, async () => {
+  try { await runScheduledBackup(); }
+  catch (error) { await writeOperationLog({scope:"system",level:"error",status:"failed",message:`定时备份失败：${safeStoredError(error)}`}); }
+});
 const housekeepingCron = new Cron(
   "20 3 * * *",
   { timezone: config.TZ, protect: true },
@@ -277,6 +304,8 @@ async function shutdown(): Promise<void> {
   nightlyAiMaintenanceCron.stop();
   inboxCron.stop();
   housekeepingCron.stop();
+  backupCron.stop();
+  embeddingCron.stop();
   archiveIntegrityCron.stop();
   await stopBoss();
   await closeDatabase();

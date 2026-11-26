@@ -37,7 +37,13 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
     const rows = await sqlClient<{
       provider: string;
       adapter_version: string;
-      last_capture_at: Date;
+      last_capture_at: Date | null;
+      last_heartbeat_at: Date | null;
+      last_checked_at: Date | null;
+      selector_zero_hits: number;
+      last_failure_code: string | null;
+      outbox_count: number;
+      consecutive_failures: number;
       last_complete_at: Date | null;
       total_24h: number;
       complete_24h: number;
@@ -50,9 +56,17 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
       average_messages_24h: number | null;
       average_messages_7d: number | null;
     }[]>`
+      with recent_runs as (
+        select provider, coalesce(adapter_version, 'unknown') as adapter_version, message_count, status, created_at,
+          max(created_at) filter (where status <> 'failed') over (
+            partition by provider, coalesce(adapter_version, 'unknown')
+          ) as last_non_failure
+        from capture_runs where created_at >= now() - interval '30 days'
+      ), captures as (
       select
         provider,
-        coalesce(adapter_version, 'unknown') as adapter_version,
+        adapter_version,
+        count(*) filter (where status='failed' and created_at >= now() - interval '7 days' and (last_non_failure is null or created_at > last_non_failure))::int as consecutive_failures,
         max(created_at) as last_capture_at,
         max(created_at) filter (where status = 'complete') as last_complete_at,
         count(*) filter (where created_at >= now() - interval '24 hours')::int as total_24h,
@@ -65,39 +79,32 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
         count(*) filter (where created_at >= now() - interval '7 days' and status = 'failed')::int as failed_7d,
         avg(message_count) filter (where created_at >= now() - interval '24 hours') as average_messages_24h,
         avg(message_count) filter (where created_at >= now() - interval '7 days') as average_messages_7d
-      from capture_runs
-      where created_at >= now() - interval '30 days'
-      group by provider, coalesce(adapter_version, 'unknown')
-      order by max(created_at) desc
+      from recent_runs group by provider, adapter_version
+      ), health as (
+        select a->>'provider' as provider, a->>'adapterVersion' as adapter_version,
+          max(d.last_scan_at) as last_heartbeat_at,
+          max((a->>'lastCheckedAt')::timestamptz) as last_checked_at,
+          max((a->>'selectorZeroHits')::int) filter (where (a->>'lastCheckedAt')::timestamptz >= now() - interval '24 hours') as selector_zero_hits,
+          (array_agg(a->>'lastFailureCode' order by a->>'lastCheckedAt' desc nulls last)
+            filter (where a->>'lastFailureCode' is not null))[1] as last_failure_code,
+          sum(d.outbox_count)::int as outbox_count
+        from devices d cross join lateral jsonb_array_elements(d.adapter_health) a
+        where d.kind='chrome_extension' and d.revoked_at is null
+          and d.last_scan_at >= now() - interval '24 hours' and a->>'lastCheckedAt' is not null
+        group by 1, 2
+      )
+      select * from captures full join health using(provider, adapter_version)
+      order by greatest(last_capture_at, last_heartbeat_at) desc nulls last
     `;
-    const recent = await sqlClient<{
-      provider: string;
-      adapter_version: string;
-      status: string;
-    }[]>`
-      select provider, coalesce(adapter_version, 'unknown') as adapter_version, status
-      from capture_runs
-      where created_at >= now() - interval '7 days'
-      order by provider, coalesce(adapter_version, 'unknown'), created_at desc
-    `;
-    const consecutive = new Map<string, number>();
-    const stopped = new Set<string>();
-    for (const item of recent) {
-      const key = `${item.provider}\u0000${item.adapter_version}`;
-      if (stopped.has(key)) continue;
-      if (item.status === "failed") consecutive.set(key, (consecutive.get(key) ?? 0) + 1);
-      else stopped.add(key);
-    }
     return rows.map((row) => {
-      const key = `${row.provider}\u0000${row.adapter_version}`;
       const total24h = numeric(row.total_24h);
       const partialRate24h = total24h
         ? numeric(row.partial_24h) / total24h
         : 0;
       const failedRate24h = total24h ? numeric(row.failed_24h) / total24h : 0;
-      const consecutiveFailures = consecutive.get(key) ?? 0;
-      const age = Date.now() - new Date(row.last_capture_at).getTime();
-      const status = consecutiveFailures >= 3 || (total24h >= 3 && partialRate24h > 0.3)
+      const consecutiveFailures = numeric(row.consecutive_failures);
+      const age = Date.now() - Math.max(new Date(row.last_capture_at ?? 0).getTime(), new Date(row.last_checked_at ?? 0).getTime());
+      const status = numeric(row.selector_zero_hits) >= 3 || consecutiveFailures >= 3 || (total24h >= 3 && partialRate24h > 0.3)
         ? "degraded"
         : age > 24 * 60 * 60_000
           ? "stale"
@@ -109,6 +116,10 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
         lastCompleteAt: row.last_complete_at,
         status,
         consecutiveFailures,
+        selectorZeroHits: numeric(row.selector_zero_hits),
+        lastFailureCode: row.last_failure_code,
+        outboxCount: numeric(row.outbox_count),
+        lastHeartbeatAt: row.last_heartbeat_at,
         rates24h: {
           success: total24h ? numeric(row.complete_24h) / total24h : 0,
           partial: partialRate24h,
@@ -140,22 +151,11 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
       offline_devices: number;
       failed_imports: number;
     }[]>`
-      with latest_revisions as (
-        select distinct on (conversation_revisions.conversation_id)
-          conversation_revisions.conversation_id,
-          conversation_revisions.completeness
-        from conversation_revisions
-        inner join conversations
-          on conversations.id = conversation_revisions.conversation_id
-        where conversations.deleted_at is null
-        order by
-          conversation_revisions.conversation_id,
-          (conversation_revisions.completeness = 'complete') desc,
-          conversation_revisions.captured_at desc,
-          conversation_revisions.created_at desc
-      )
       select
-        (select count(*)::int from latest_revisions where completeness = 'partial')
+        (select count(*)::int from conversation_summaries summary
+          join conversation_revisions r on r.id = summary.revision_id
+          join conversations c on c.id = summary.conversation_id
+          where c.deleted_at is null and c.is_main and r.completeness = 'partial')
           as incomplete_conversations,
         (select count(*)::int from capture_runs
           where status = 'failed' and created_at >= now() - interval '24 hours')

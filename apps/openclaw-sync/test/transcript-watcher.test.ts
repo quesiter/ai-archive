@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import type { CapturePayloadV1 } from "@ai-archive/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { answer, createDatabase, insertStep } from "./antigravity-fixture.js";
 
 const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
 const cliPath = process.env.AI_ARCHIVE_TEST_BUNDLE ?? fileURLToPath(new URL("../src/index.ts", import.meta.url));
@@ -47,6 +48,7 @@ async function fixture(existingRoots = true) {
     codex: join(directory, "codex"),
     claude: join(directory, "claude"),
     grok: join(directory, "grok"),
+    antigravity: join(directory, "antigravity"),
   };
   if (existingRoots) await Promise.all(Object.values(roots).map((root) => mkdir(root, { recursive: true })));
   const captures: CapturePayloadV1[] = [];
@@ -88,6 +90,7 @@ async function fixture(existingRoots = true) {
     codexRoots: [roots.codex],
     claudeCodeRoots: [roots.claude],
     grokBuildRoots: [roots.grok],
+    antigravityRoots: [roots.antigravity],
     scanSeconds: 3600,
   }));
   await writeFile(statePath, JSON.stringify({ files: {}, codexHistoryLineageVersion: 1 }));
@@ -136,6 +139,66 @@ async function fixture(existingRoots = true) {
 }
 
 describe("watch-only transcript synchronization", () => {
+  it("captures Antigravity WAL changes and rewrites using stable IDs and no checkpoint duplicates", async () => {
+    const test = await fixture();
+    await test.start();
+    await mkdir(join(test.roots.antigravity, "conversations"));
+    const path = join(test.roots.antigravity, "conversations", "session.db");
+    const database = createDatabase(path);
+    try {
+      await waitFor(() => test.captures.length === 1, "Antigravity WAL import").catch(error => {
+        throw new Error(`${error.message}\n${test.logs().stdout}\n${test.logs().stderr}`);
+      });
+      expect(test.captures[0]).toMatchObject({ provider: "antigravity", sessionId: "session", messages: [
+        { externalMessageId: "antigravity:0" }, { externalMessageId: "antigravity:1" },
+      ] });
+      insertStep(database, answer(1, "Updated in WAL"));
+      await waitFor(() => test.captures.length === 2, "Antigravity changed answer");
+      const updated = test.captures[1];
+      if (!updated || !("messages" in updated)) throw new Error("Expected a rewritten snapshot");
+      expect(updated.messages[1]?.segments[0]?.content).toBe("Updated in WAL");
+      database.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+      await test.runOnce();
+      expect(test.captures).toHaveLength(2);
+      expect(test.logs().stderr).not.toContain("sync failed");
+    } finally { database.close(); }
+  }, 30_000);
+
+  it("archives a rename-only Claude tail even after importing the unchanged message body", async () => {
+    const test = await fixture();
+    await test.start();
+    const path = join(test.roots.claude, "projects", "demo", "session.jsonl");
+    await test.write(path, jsonl({ type: "user", sessionId: "one", uuid: "u1", message: { role: "user", content: "Initial prompt" } }));
+    await waitFor(() => test.captures.length === 1, "first prompt title");
+    await appendFile(path, jsonl({ type: "custom-title", sessionId: "one", customTitle: "Renamed session" }));
+    await waitFor(() => test.captures.length === 2, "title-only rename");
+    expect(test.captures[0]?.title).toBe("Initial prompt");
+    expect(test.captures[1]).toMatchObject({title: "Renamed session", sessionId: "one", messages: [{ externalMessageId: "u1" }]});
+  }, 30_000);
+
+  it("preserves Claude child identity and individual streamed records during import and append", async () => {
+    const test = await fixture();
+    await test.start();
+    const project = join(test.roots.claude, "projects", "demo");
+    const childFile = join(project, "parent", "subagents", "agent-abc123.jsonl");
+    const assistant = (uuid: string) => ({ type: "assistant", uuid, agentId: "abc123", sessionId: "parent",
+      message: { role: "assistant", id: "shared-model-message", content: uuid } });
+    await test.write(join(project, "parent.jsonl"), jsonl({ uuid: "metadata-id" },
+      { type: "user", uuid: "p1", sessionId: "parent", message: { role: "user", content: "Parent" } }));
+    await test.write(childFile, jsonl(assistant("a1"), assistant("a2"),
+      { type: "api-request-blob", sessionId: "parent", message: { role: "user", content: "Cached request" } }));
+    await waitFor(() => test.captures.length === 2, "separate Claude parent and child imports");
+    const child = test.captures.find(capture => capture.parentSessionId === "parent");
+    expect(test.captures.find(capture => capture.sessionId === "parent")?.parentSessionId).toBeUndefined();
+    expect(child).toMatchObject({ sessionId: "parent:agent-abc123", captureMode: "import" });
+    if (!child || !("messages" in child)) throw new Error("Missing child import");
+    expect(child.messages.map(message => message.externalMessageId)).toEqual(["a1", "a2"]);
+    await appendFile(childFile, jsonl(assistant("a3")));
+    await waitFor(() => test.captures.length === 3, "Claude child append");
+    expect(test.captures[2]).toMatchObject({ sessionId: child.sessionId, parentSessionId: "parent", captureMode: "append",
+      baseLastMessageId: "a2", baseMessageCount: 2, appendedMessages: [{ externalMessageId: "a3" }] });
+  }, 30_000);
+
   it("collects Grok Build CLI/Desktop journals and reassembles appended stream chunks", async () => {
     const test = await fixture();
     await test.start();

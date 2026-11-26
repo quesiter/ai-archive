@@ -16,16 +16,16 @@ describe("database-side conversation filters", () => {
 
   it("matches Chinese short words by indexed term equality without chunk or simple FTS scans", () => {
     const q = new PgDialect().sqlToQuery(conversationSearchFilter("项目"));
-    expect(q.sql).toContain("term_hit.term ="); expect(q.sql).not.toContain("strpos");
+    expect(q.sql).toContain("where terms @>"); expect(q.sql).not.toContain("strpos");
     expect(q.sql).not.toContain("conversation_search_documents");
     expect(q.sql).not.toContain("conversation_search_chunks"); expect(q.sql).not.toContain("websearch_to_tsquery");
   });
 
   it("intersects all phrase pairs before checking candidate revision chunks", () => {
     const q = new PgDialect().sqlToQuery(conversationSearchFilter("归档项目"));
-    expect(q.params).toContainEqual(["归档", "档项", "项目"]);
+    expect(q.params.filter(Array.isArray).flat().sort()).toEqual(["归档", "档项", "项目"].sort());
     expect(q.sql).toContain("candidate_ids as materialized");
-    expect(q.sql).toContain("having count(*) =");
+    expect(q.sql).toContain("intersect");
     expect(q.sql).toContain("cross join lateral");
     expect(q.sql).toContain("chunk.revision_id = revision.id");
     expect(q.sql).toContain("chunk.content like");
@@ -48,8 +48,8 @@ describe("database-side conversation filters", () => {
       completeness: "partial", captureMode: "append", sourceDevice: "name:Ｄｅｖｉｃｅ",
     })!);
     expect(query.params).toEqual(["partial", "append", "name:device"]);
-    expect(query.sql).toContain("revision.is_accumulated desc");
-    expect(query.sql).toContain("limit 1");
+    expect(query.sql).toContain("revision.id = summary.revision_id");
+    expect(query.sql).toContain("from conversation_summaries summary");
     expect(query.sql).not.toContain("row_number");
     expect(query.sql).toContain("current_revision.completeness");
   });

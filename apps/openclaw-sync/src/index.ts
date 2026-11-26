@@ -1,18 +1,23 @@
 #!/usr/bin/env node
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { writeSyncStatus, statusPagePath } from "./sync-status.js";
+import { atomicJson, pruneMissingFiles, SyncStateStore } from "./sync-state.js";
+import { createHash, type Hash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import { createReadStream } from "node:fs";
-import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { homedir, platform, release } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { gzip } from "node:zlib";
 import fg from "fast-glob";
 import { readTranscript } from "./transcript-reader.js";
-import { createTranscriptPathFilter, createTranscriptWatcher } from "./transcript-watcher.js";
+import { createSourceLookup, createTranscriptPathFilter, createTranscriptWatcher } from "./transcript-watcher.js";
 import { scanCodexHistoryLineage, uploadCodexHistoryLineage } from "./codex-history-lineage.js";
+import { scanHistoryWorkingDirectories, uploadHistoryWorkingDirectories } from "./working-directory-history.js";
 import { AuthenticationRevoked } from "./sync-auth.js";
 import { EmptyGrokBuildTranscriptError, GROK_BUILD_ADAPTER_VERSION, parseGrokBuildUpdates } from "./grok-build.js";
+import { ANTIGRAVITY_ADAPTER_VERSION, EmptyAntigravityTranscriptError } from "./antigravity.js";
+import { antigravitySourceInfo, readAntigravityDatabase } from "./antigravity-db.js";
 import { z } from "zod";
 import type {
   CaptureDeltaV1,
@@ -22,12 +27,13 @@ import type {
 import {
   captureMessageFingerprint,
   CLAUDE_CODE_ADAPTER_VERSION,
+  ClaudeTitleChanged,
   codexParentSessionId,
   EmptyOpenClawTranscriptError,
   IncompleteClaudeCodeDeltaError,
   MissingCodexUserMessagesError,
   parseClaudeCodeJsonl,
-  parseCodexRecords,
+  createCodexAccumulator,
   parseLocalJsonlDelta,
   parseOpenClawJsonl,
 } from "./parser.js";
@@ -40,13 +46,12 @@ import {
   retryableUploadStatus,
 } from "./sync-runtime.js";
 
-const execFileAsync = promisify(execFile);
 const gzipAsync = promisify(gzip);
 const configPath =
   process.env.AI_ARCHIVE_SYNC_CONFIG ??
   join(homedir(), ".config", "ai-archive", "openclaw-sync.json");
 const statePath = join(dirname(configPath), "openclaw-sync-state.json");
-let openClawCliMissingReported = false;
+const stateStore = new SyncStateStore<string | LocalFileState>(statePath);
 let lastSafetyFilterNotice = "";
 let lastOpenClawSourceNotice = "";
 
@@ -57,7 +62,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.5.2";
+const SYNC_AGENT_VERSION = "V2.5.8";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -88,26 +93,31 @@ const ConfigSchema = z.object({
   codexRoots: z.array(z.string()).default([]),
   claudeCodeRoots: z.array(z.string()).default([]),
   grokBuildRoots: z.array(z.string()).default([]),
+  antigravityRoots: z.array(z.string()).default([]),
   scanSeconds: z.number().int().min(15).max(3600).default(60),
 });
 type SyncConfig = z.infer<typeof ConfigSchema>;
 
 interface TranscriptSource {
-  provider: "openclaw" | "codex" | "claude_code" | "grok_build";
+  provider: "openclaw" | "codex" | "claude_code" | "grok_build" | "antigravity";
   path: string;
   titleBySessionId?: Record<string, string>;
 }
 
 interface LocalFileState {
-  source: "openclaw" | "codex" | "claude_code" | "grok_build";
+  source: "openclaw" | "codex" | "claude_code" | "grok_build" | "antigravity";
+  sourceStamp?: string | undefined;
   adapterVersion?: string | undefined;
   filePath: string;
   fileSize: number;
   modifiedAt: number;
   readOffset: number;
+  cursorAnchor?: string | undefined;
+  fileIdentity?: string | undefined;
   lastLineHash?: string | undefined;
   fullFileHash?: string | undefined;
   sessionId?: string | undefined;
+  title?: string | undefined;
   revisionId?: string | undefined;
   baselineContentHash?: string | undefined;
   completeness?: "complete" | "partial" | undefined;
@@ -120,12 +130,13 @@ interface LocalFileState {
   lastSkippedSyncAt?: string | undefined;
   codexLineageVersion?: number | undefined;
   parentSessionId?: string | undefined;
+  workingDirectory?: string | undefined;
 }
 
 interface SyncState {
   files: Record<string, string | LocalFileState>;
-  lastReconciliation?: string;
   codexHistoryLineageVersion?: number;
+  workingDirectoryHistoryRoots?: string;
 }
 
 interface SyncRunOptions {
@@ -139,32 +150,67 @@ interface SyncRunOptions {
   maxMessages?: number;
 }
 
-async function saveJson(path: string, value: unknown): Promise<void> {
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  const temporary = `${path}.${process.pid}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  await chmod(temporary, 0o600);
-  await rename(temporary, path);
-  await chmod(path, 0o600);
-}
-
 function parseJsonText(value: string): unknown {
   return JSON.parse(value.replace(/^\uFEFF/, ""));
 }
 
+async function presentRoots(paths: string[]) {
+  const result: string[] = [];
+  for (const path of paths) if (await lstat(path).then(info => info.isDirectory() && !info.isSymbolicLink(), () => false)) result.push(path);
+  return result;
+}
+
+async function defaultClaudeCodeRoots(): Promise<string[]> {
+  const explicit = process.env.AI_ARCHIVE_CLAUDE_CODE_ROOT;
+  if (explicit) return [resolve(explicit)];
+  const configDir = process.env.CLAUDE_CONFIG_DIR;
+  if (configDir) return [resolve(configDir, "projects")];
+  // The watcher follows newly created directories, including an installation after pairing.
+  return [join(homedir(), ".claude", "projects"), ...await presentRoots([join(homedir(), ".config", "claude", "projects")])];
+}
+
+async function ensureClaudeCodeRoots(): Promise<void> {
+  const raw = parseJsonText(await readFile(configPath, "utf8")) as Record<string, unknown>;
+  const config = ConfigSchema.parse(raw);
+  if (config.claudeCodeRoots.length) return;
+  const claudeCodeRoots = await defaultClaudeCodeRoots();
+  await atomicJson(configPath, { ...raw, claudeCodeRoots });
+  console.log(`Claude Code transcript directories configured: ${claudeCodeRoots.join(", ")}`);
+}
+
 async function loadConfig(): Promise<SyncConfig> {
-  const config = ConfigSchema.parse(parseJsonText(await readFile(configPath, "utf8")));
+  const raw = parseJsonText(await readFile(configPath, "utf8")) as Record<string, unknown>;
+  const config = ConfigSchema.parse(raw);
+  const claudeRoot = process.env.AI_ARCHIVE_CLAUDE_CODE_ROOT;
+  if (claudeRoot && !config.claudeCodeRoots.includes(claudeRoot)) config.claudeCodeRoots.push(claudeRoot);
+  // A Claude installation also contains prompt history and diagnostics. Its
+  // transcript root is projects/. Explicit directories of exported files still work.
+  config.claudeCodeRoots = [...new Set(config.claudeCodeRoots.map(root =>
+    basename(resolve(root)) === ".claude" || resolve(root) === resolve(homedir(), ".config", "claude")
+      ? resolve(root, "projects") : resolve(root)))];
   const grokRoot = process.env.AI_ARCHIVE_GROK_BUILD_ROOT;
   if (grokRoot && !config.grokBuildRoots.includes(grokRoot)) config.grokBuildRoots.push(grokRoot);
+  // Upgrade existing pairings without rewriting credentials or sync progress.
+  // An explicit empty array opts out of default discovery.
+  if (!("antigravityRoots" in raw)) config.antigravityRoots = await presentRoots([join(homedir(), ".gemini", "antigravity")]);
+  const antigravityRoot = process.env.AI_ARCHIVE_ANTIGRAVITY_ROOT;
+  if (antigravityRoot && !config.antigravityRoots.includes(antigravityRoot)) config.antigravityRoots.push(antigravityRoot);
   return config;
 }
 
-async function loadState(): Promise<SyncState> {
-  try {
-    return parseJsonText(await readFile(statePath, "utf8")) as SyncState;
-  } catch {
-    return { files: {} };
+async function saveFileProgress(state: SyncState, path: string) {
+  const file = state.files[path];
+  if (typeof file === "object" && file.source !== "antigravity" && file.baselineContentHash) {
+    try {
+      const metadata = await lstat(path);
+      if (file.fileIdentity && fileIdentity(metadata) === file.fileIdentity && metadata.size >= file.readOffset) {
+        file.cursorAnchor = await cursorAnchor(path, file.readOffset);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
   }
+  await stateStore.save({ files: { [path]: file ?? null } });
 }
 
 function safeSyncOptions(): SyncRunOptions {
@@ -296,20 +342,40 @@ async function gzipJson(value: unknown): Promise<ArrayBuffer> {
   ) as ArrayBuffer;
 }
 
-async function readTranscriptTail(path: string, start: number): Promise<string> {
-  if (start < 0 || !Number.isSafeInteger(start)) {
-    throw new Error("Transcript read offset is invalid");
-  }
+async function readTranscriptTail(path: string, start: number, end: number): Promise<string> {
+  if (start < 0 || !Number.isSafeInteger(start)) throw new Error("Transcript read offset is invalid");
+  if (end <= start) return "";
   const chunks: string[] = [];
-  const reader = createReadStream(path, { encoding: "utf8", start });
-  for await (const chunk of reader) chunks.push(String(chunk));
+  for await (const chunk of createReadStream(path, { encoding: "utf8", start, end: end - 1 })) chunks.push(String(chunk));
   return chunks.join("");
 }
 
-async function fileHash(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
-  return hash.digest("hex");
+async function cursorAnchor(path: string, offset: number): Promise<string> {
+  const file = await open(path, "r");
+  try {
+    const hash = createHash("sha256");
+    const size = Math.min(offset, 4096);
+    const buffer = Buffer.alloc(size);
+    for (const start of new Set([0, offset - size])) {
+      const { bytesRead } = await file.read(buffer, 0, size, start);
+      if (bytesRead !== size) throw new Error("Transcript changed while checking its cursor");
+      hash.update(buffer);
+    }
+    return hash.digest("hex");
+  } finally { await file.close(); }
+}
+
+function fileIdentity(metadata: Awaited<ReturnType<typeof lstat>>): string {
+  return `${metadata.dev}:${metadata.ino}:${metadata.birthtimeMs}`;
+}
+
+async function matchesSavedCursor(path: string, previous: LocalFileState): Promise<boolean> {
+  if (previous.cursorAnchor) return previous.cursorAnchor === await cursorAnchor(path, previous.readOffset);
+  if (!previous.fullFileHash) return false;
+  // One-time upgrade for older checkpoints with a complete-file SHA-256.
+  const prefix = createHash("sha256");
+  if (previous.readOffset) for await (const bytes of createReadStream(path, { end: previous.readOffset - 1 })) prefix.update(bytes);
+  return prefix.digest("hex") === previous.fullFileHash;
 }
 
 function stateHash(value: string | LocalFileState | undefined): string | undefined {
@@ -359,43 +425,29 @@ function tailHasCompleteLastRecord(content: string): boolean {
   }
 }
 
-async function parseCodexJsonlFile(source: TranscriptSource, capturedAt: Date) {
-  const records: Array<Record<string, unknown>> = [];
+async function parseCodexJsonlFile(source: TranscriptSource, capturedAt: Date, size: number, digest: Hash) {
+  const archive = createCodexAccumulator({ path: source.path, capturedAt,
+    ...(source.titleBySessionId ? { titleBySessionId: source.titleBySessionId } : {}) });
+  async function* decoded() {
+    const decoder = new StringDecoder("utf8");
+    if (size) for await (const chunk of createReadStream(source.path, { end: size - 1 })) {
+      digest.update(chunk);
+      yield decoder.write(chunk);
+    }
+    yield decoder.end();
+  }
   let pendingMalformedLine: number | null = null;
   let lineNumber = 0;
-  const input = createReadStream(source.path, { encoding: "utf8" });
-  for await (const line of lfSeparatedLines(input)) {
-    lineNumber += 1;
+  for await (const line of lfSeparatedLines(decoded())) {
+    lineNumber++;
     if (!line.trim()) continue;
-    if (pendingMalformedLine !== null) {
-      throw new Error(`Malformed Codex JSONL at line ${pendingMalformedLine}`);
-    }
-    try {
-      const parsed = JSON.parse(line) as unknown;
-      if (parsed && typeof parsed === "object") {
-        const record = parsed as Record<string, unknown>;
-        if (
-          record.type === "session_meta" ||
-          record.type === "response_item" ||
-          (record.type === "event_msg" &&
-            record.payload &&
-            typeof record.payload === "object" &&
-            (record.payload as Record<string, unknown>).type === "token_count")
-        ) {
-          records.push(record);
-        }
-      }
-    } catch {
-      pendingMalformedLine = lineNumber;
-    }
+    if (pendingMalformedLine !== null) throw new Error(`Malformed Codex JSONL at line ${pendingMalformedLine}`);
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); }
+    catch { pendingMalformedLine = lineNumber; continue; }
+    if (parsed && typeof parsed === "object") archive.push(parsed as Record<string, unknown>);
   }
-  return parseCodexRecords({
-    path: source.path,
-    records,
-    trailingPartial: pendingMalformedLine !== null,
-    capturedAt,
-    ...(source.titleBySessionId ? { titleBySessionId: source.titleBySessionId } : {}),
-  });
+  return archive.finish(pendingMalformedLine !== null);
 }
 
 async function readCodexParentSessionId(path: string): Promise<string | undefined> {
@@ -511,6 +563,7 @@ async function sendCaptureOnce(
   payload: CapturePayloadV1,
   config: SyncConfig,
   idempotencyKey: string,
+  encoded: ArrayBuffer,
 ): Promise<CaptureUploadResult> {
   const response = await fetch(`${config.serverUrl.replace(/\/$/, "")}/api/v1/captures`, {
     method: "POST",
@@ -520,7 +573,7 @@ async function sendCaptureOnce(
       "Content-Encoding": "gzip",
       "Idempotency-Key": idempotencyKey,
     },
-    body: await gzipJson(payload),
+    body: encoded,
   });
   if (response.status === 401) {
     void response.body?.cancel().catch(() => undefined);
@@ -560,9 +613,10 @@ async function sendCapture(
   config: SyncConfig,
   idempotencyKey: string,
 ): Promise<CaptureUploadResult> {
+  const encoded = await gzipJson(payload);
   for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt += 1) {
     try {
-      return await sendCaptureOnce(payload, config, idempotencyKey);
+      return await sendCaptureOnce(payload, config, idempotencyKey, encoded);
     } catch (error) {
       if (error instanceof AuthenticationRevoked || error instanceof IncrementalBaseMismatch) {
         throw error;
@@ -584,12 +638,11 @@ async function sendCapture(
 }
 
 function latestSuccessfulSyncAt(state: SyncState): string | undefined {
-  return Object.values(state.files)
-    .flatMap((value) => typeof value === "object" && value.lastSuccessfulSyncAt
-      ? [value.lastSuccessfulSyncAt]
-      : [])
-    .sort()
-    .at(-1);
+  let latest: string | undefined;
+  for (const value of Object.values(state.files)) {
+    if (typeof value === "object" && value.lastSuccessfulSyncAt && (!latest || value.lastSuccessfulSyncAt > latest)) latest = value.lastSuccessfulSyncAt;
+  }
+  return latest;
 }
 
 async function sendHeartbeat(input: {
@@ -635,14 +688,13 @@ function stateFromSnapshot(input: {
     fileSize: Number(input.metadata.size),
     modifiedAt: Number(input.metadata.mtimeMs),
     readOffset: Number(input.metadata.size),
+    fileIdentity: fileIdentity(input.metadata),
     ...(input.fullFileHash ? { fullFileHash: input.fullFileHash } : {}),
     sessionId: input.snapshot.sessionId,
-    ...(input.source.provider === "codex"
-      ? {
-          codexLineageVersion: CODEX_LINEAGE_VERSION,
-          parentSessionId: input.snapshot.parentSessionId,
-        }
-      : {}),
+    ...(input.source.provider === "claude_code" && input.snapshot.title ? { title: input.snapshot.title } : {}),
+    ...(input.snapshot.parentSessionId ? { parentSessionId: input.snapshot.parentSessionId } : {}),
+    ...(input.snapshot.workingDirectory ? { workingDirectory: input.snapshot.workingDirectory } : {}),
+    ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
     ...(input.result.revisionId ? { revisionId: input.result.revisionId } : {}),
     completeness: input.result.completeness ?? input.snapshot.completeness.status,
     ...(input.snapshot.completeness.status === "complete" && input.result.completeness === "complete" &&
@@ -673,15 +725,13 @@ function stateFromDelta(input: {
     fileSize: Number(input.metadata.size),
     modifiedAt: Number(input.metadata.mtimeMs),
     readOffset: Number(input.metadata.size),
+    fileIdentity: fileIdentity(input.metadata),
     lastLineHash: input.tailHash,
     fullFileHash: undefined,
     sessionId: input.delta.sessionId,
-    ...(input.source.provider === "codex"
-      ? {
-          codexLineageVersion: CODEX_LINEAGE_VERSION,
-          parentSessionId: input.delta.parentSessionId,
-        }
-      : {}),
+    ...(input.delta.parentSessionId ? { parentSessionId: input.delta.parentSessionId } : {}),
+    ...(input.delta.workingDirectory ? { workingDirectory: input.delta.workingDirectory } : {}),
+    ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
     revisionId: input.result.revisionId ?? input.previous.revisionId,
     completeness: input.result.completeness,
     baselineContentHash: input.result.completeness === "complete" &&
@@ -708,17 +758,69 @@ async function readGrokBuildSummary(path: string): Promise<unknown> {
   } catch { return undefined; }
 }
 
+async function uploadAntigravity(
+  source: TranscriptSource, config: SyncConfig, state: SyncState, options: SyncRunOptions,
+): Promise<void> {
+  const info = await antigravitySourceInfo(source.path);
+  const previous = state.files[source.path];
+  if (typeof previous === "object" && previous.adapterVersion === ANTIGRAVITY_ADAPTER_VERSION &&
+      previous.sourceStamp === info.stamp && (!previous.lastSkippedReason || !options.includeLarge)) return;
+  const metadata = await lstat(source.path);
+  let snapshot: CaptureSnapshotV1 | undefined;
+  let reason: string | undefined;
+  try {
+    snapshot = await readAntigravityDatabase(source.path, new Date(info.modifiedAt));
+    if (!options.includeLarge && options.maxMessages !== undefined && snapshot.messages.length > options.maxMessages) {
+      reason = `message count ${snapshot.messages.length} exceeds safe max ${options.maxMessages}`;
+    }
+  } catch (error) {
+    if (!(error instanceof EmptyAntigravityTranscriptError)) throw error;
+    reason = "no readable messages";
+  }
+  if (reason) {
+    state.files[source.path] = {
+      source: "antigravity", adapterVersion: ANTIGRAVITY_ADAPTER_VERSION,
+      filePath: source.path, fileSize: info.size, modifiedAt: info.modifiedAt, readOffset: 0,
+      sourceStamp: info.stamp, sessionId: basename(source.path, ".db"),
+      lastSkippedReason: reason, lastSkippedSyncAt: new Date().toISOString(),
+    };
+    await saveFileProgress(state, source.path);
+    console.warn(`skipped antigravity:${basename(source.path, ".db")}: ${reason}`);
+    return;
+  }
+  if (!snapshot) throw new Error("Antigravity did not produce a snapshot");
+  // SQLite checkpoints/WAL rewrites are not conversation changes. Hash the
+  // normalized display content, independent of physical pages and capture time.
+  const hash = createHash("sha256").update(JSON.stringify({ ...snapshot, capturedAt: undefined })).digest("hex");
+  if (typeof previous === "object" && previous.adapterVersion === ANTIGRAVITY_ADAPTER_VERSION && previous.fullFileHash === hash) {
+    state.files[source.path] = { ...previous, sourceStamp: info.stamp };
+    await saveFileProgress(state, source.path);
+    return;
+  }
+  const result = await sendCapture(snapshot, config, captureIdempotencyKey({
+    provider: snapshot.provider, adapterVersion: snapshot.adapterVersion,
+    captureMode: snapshot.captureMode, payload: snapshot,
+  }));
+  state.files[source.path] = { ...stateFromSnapshot({ source, metadata, snapshot, result, fullFileHash: hash }), sourceStamp: info.stamp };
+  await saveFileProgress(state, source.path);
+  console.log(`synced antigravity:${snapshot.sessionId} (${uploadCountSummary(snapshot.messages.length, result)})`);
+}
+
 async function upload(
   source: TranscriptSource,
   config: SyncConfig,
   state: SyncState,
   options: SyncRunOptions,
 ): Promise<void> {
+  if (source.provider === "antigravity") return uploadAntigravity(source, config, state, options);
   const metadata = await lstat(source.path);
   if (!metadata.isFile() || metadata.isSymbolicLink()) {
     throw new Error("Transcript path must be a regular file, not a symbolic link");
   }
   let previous = state.files[source.path];
+  if (typeof previous === "object" && previous.fileIdentity && previous.fileIdentity !== fileIdentity(metadata)) {
+    previous = undefined;
+  }
   const adapterVersion = source.provider === "claude_code" ? CLAUDE_CODE_ADAPTER_VERSION
     : source.provider === "grok_build" ? GROK_BUILD_ADAPTER_VERSION : undefined;
   const adapterNeedsSync = adapterVersion !== undefined &&
@@ -739,7 +841,7 @@ async function upload(
         // only after a successful capture, so a failed backfill is retried.
         if (!lineageNeedsSync) {
           state.files[source.path] = previous;
-          await saveJson(statePath, state);
+          await saveFileProgress(state, source.path);
         }
       }
     }
@@ -760,9 +862,9 @@ async function upload(
     !/\.gz$/i.test(source.path) &&
     (metadata.size > previous.readOffset ||
       (lineageNeedsSync && metadata.size === previous.readOffset)) &&
-    metadata.size >= previous.fileSize
+    metadata.size >= previous.fileSize && await matchesSavedCursor(source.path, previous)
   ) {
-    const tail = await readTranscriptTail(source.path, previous.readOffset);
+    const tail = await readTranscriptTail(source.path, previous.readOffset, metadata.size);
     if (!tailHasCompleteLastRecord(tail)) return;
     const tailHash = createHash("sha256").update(tail).digest("hex");
     let delta: CaptureDeltaV1 | null = null;
@@ -783,7 +885,9 @@ async function upload(
           revisionId: previous.revisionId,
           baselineContentHash: previous.baselineContentHash,
           sessionId: previous.sessionId,
+          title: previous.title,
           parentSessionId: previous.parentSessionId,
+          workingDirectory: previous.workingDirectory,
           branchFingerprint: previous.branchFingerprint,
           messageCount: previous.messageCount,
           lastMessageId: previous.lastMessageId,
@@ -791,9 +895,8 @@ async function upload(
         },
       });
     } catch (error) {
-      if (!(error instanceof IncompleteClaudeCodeDeltaError)) throw error;
-      // Append captures cannot express partial coverage. Re-read the full
-      // transcript so the missing lines remain visible as incomplete evidence.
+      if (!(error instanceof IncompleteClaudeCodeDeltaError) && !(error instanceof ClaudeTitleChanged)) throw error;
+      // Re-read to preserve damage evidence or resolve a title-only rename.
       requiresFullSnapshot = true;
     }
     if (delta) {
@@ -816,7 +919,7 @@ async function upload(
           lastSkippedReason: reason,
           lastSkippedSyncAt: new Date().toISOString(),
         };
-        await saveJson(statePath, state);
+        await saveFileProgress(state, source.path);
         console.warn(
           `skipped ${delta.provider}:${delta.sessionId}: ${reason}; use full-rebuild or --include-large to force`,
         );
@@ -837,7 +940,7 @@ async function upload(
           result,
           tailHash,
         });
-        await saveJson(statePath, state);
+        await saveFileProgress(state, source.path);
         console.log(
           `synced ${delta.provider}:${delta.sessionId} (+${delta.appendedMessages.length} messages; ${uploadCountSummary(projectedMessageCount, result)})`,
         );
@@ -855,7 +958,7 @@ async function upload(
         readOffset: metadata.size,
         lastLineHash: tailHash,
       };
-      await saveJson(statePath, state);
+      await saveFileProgress(state, source.path);
       return;
     }
   }
@@ -863,24 +966,8 @@ async function upload(
     source.provider === "codex"
       ? ""
       : await readTranscript(source.path, MAX_DECOMPRESSED_TRANSCRIPT_BYTES);
-  const hash =
-    source.provider === "codex"
-      ? await fileHash(source.path)
-      : createHash("sha256").update(content).digest("hex");
-  if (!lineageNeedsSync && !adapterNeedsSync && stateHash(previous) === hash) {
-    state.files[source.path] = {
-      ...(typeof previous === "object" ? previous : {}),
-      source: source.provider,
-      filePath: source.path,
-      fileSize: metadata.size,
-      modifiedAt: metadata.mtimeMs,
-      readOffset: metadata.size,
-      fullFileHash: hash,
-      ...lineageState,
-    };
-    await saveJson(statePath, state);
-    return;
-  }
+  const codexDigest = source.provider === "codex" ? createHash("sha256") : undefined;
+  const sourceHash = () => codexDigest ? codexDigest.digest("hex") : createHash("sha256").update(content).digest("hex");
   const triggerReason =
     stateOffset(previous) > 0 && metadata.size > stateOffset(previous)
       ? "local_file_appended"
@@ -894,7 +981,7 @@ async function upload(
   try {
     snapshot =
       source.provider === "codex"
-        ? await parseCodexJsonlFile(source, capturedAt)
+        ? await parseCodexJsonlFile(source, capturedAt, metadata.size, codexDigest!)
         : source.provider === "grok_build"
           ? parseGrokBuildUpdates({ path: source.path, content, capturedAt,
               summary: await readGrokBuildSummary(source.path) })
@@ -922,14 +1009,29 @@ async function upload(
       fileSize: Number(metadata.size),
       modifiedAt: Number(metadata.mtimeMs),
       readOffset: Number(metadata.size),
-      fullFileHash: hash,
+      fullFileHash: sourceHash(),
       sessionId: error.sessionId,
       ...(source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
       lastSkippedReason: reason,
       lastSkippedSyncAt: new Date().toISOString(),
     };
-    await saveJson(statePath, state);
+    await saveFileProgress(state, source.path);
     console.warn(`skipped ${source.provider}:${error.sessionId}: ${reason}`);
+    return;
+  }
+  const hash = sourceHash();
+  if (!lineageNeedsSync && !adapterNeedsSync && stateHash(previous) === hash) {
+    state.files[source.path] = {
+      ...(typeof previous === "object" ? previous : {}),
+      source: source.provider,
+      filePath: source.path,
+      fileSize: metadata.size,
+      modifiedAt: metadata.mtimeMs,
+      readOffset: metadata.size,
+      fullFileHash: hash,
+      ...lineageState,
+    };
+    await saveFileProgress(state, source.path);
     return;
   }
   snapshot.captureMode = "import";
@@ -956,7 +1058,7 @@ async function upload(
       lastSkippedReason: reason,
       lastSkippedSyncAt: new Date().toISOString(),
     };
-    await saveJson(statePath, state);
+    await saveFileProgress(state, source.path);
     console.warn(
       `skipped ${snapshot.provider}:${snapshot.sessionId} (${snapshot.messages.length} messages): ${reason}; use full-rebuild or --include-large to force`,
     );
@@ -975,14 +1077,20 @@ async function upload(
     result,
     fullFileHash: hash,
   });
-  await saveJson(statePath, state);
+  await saveFileProgress(state, source.path);
   console.log(`synced ${snapshot.provider}:${snapshot.sessionId} (${uploadCountSummary(snapshot.messages.length, result)})`);
 }
 
+const titleIndexes = new Map<string, { size: number; mtimeMs: number; titles: Record<string, string> }>();
 async function codexTitleIndex(root: string): Promise<Record<string, string>> {
   try {
-    const lines = (await readFile(join(root, "session_index.jsonl"), "utf8")).split(/\r?\n/);
-    return Object.fromEntries(
+    const path = join(root, "session_index.jsonl");
+    const info = await lstat(path);
+    if (!info.isFile() || info.isSymbolicLink()) return {};
+    const cached = titleIndexes.get(root);
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) return cached.titles;
+    const lines = (await readFile(path, "utf8")).split(/\r?\n/);
+    const titles = Object.fromEntries(
       lines.flatMap((line) => {
         if (!line.trim()) return [];
         try {
@@ -995,6 +1103,8 @@ async function codexTitleIndex(root: string): Promise<Record<string, string>> {
         }
       }),
     );
+    titleIndexes.set(root, { size: info.size, mtimeMs: info.mtimeMs, titles });
+    return titles;
   } catch {
     return {};
   }
@@ -1020,8 +1130,9 @@ async function filterTranscriptFiles(
         missingSkipped += 1;
         continue;
       }
-      const modifiedAt = Number(metadata.mtimeMs);
-      const fileSize = Number(metadata.size);
+      const databaseInfo = source.provider === "antigravity" ? await antigravitySourceInfo(source.path) : undefined;
+      const modifiedAt = databaseInfo?.modifiedAt ?? Number(metadata.mtimeMs);
+      const fileSize = databaseInfo?.size ?? Number(metadata.size);
       if (cutoffMs !== null && modifiedAt < cutoffMs) {
         olderSkipped += 1;
         continue;
@@ -1158,38 +1269,14 @@ async function transcriptFiles(
     }).catch(() => []);
     sources.push(...files.map((path) => ({ provider: "grok_build" as const, path })));
   }
+  for (const root of config.antigravityRoots) {
+    const files = await fg("conversations/*.db", {
+      cwd: root, absolute: true, onlyFiles: true, followSymbolicLinks: false,
+    }).catch(() => []);
+    sources.push(...files.map(path => ({ provider: "antigravity" as const, path })));
+  }
   const allowedSource = createTranscriptPathFilter(config);
   return filterTranscriptFiles(sources.filter((source) => allowedSource(source.provider, source.path)), options);
-}
-
-async function reconcileOpenClawCli(state: SyncState): Promise<void> {
-  try {
-    const { stdout } = await execFileAsync("openclaw", [
-      "sessions",
-      "--all-agents",
-      "--limit",
-      "all",
-      "--json",
-    ]);
-    JSON.parse(stdout);
-    state.lastReconciliation = new Date().toISOString();
-    await saveJson(statePath, state);
-  } catch (error) {
-    if (
-      error instanceof Error &&
-      "code" in error &&
-      (error as NodeJS.ErrnoException).code === "ENOENT"
-    ) {
-      if (!openClawCliMissingReported) {
-        console.warn("OpenClaw CLI not found; local OpenClaw reconciliation is skipped.");
-        openClawCliMissingReported = true;
-      }
-      return;
-    }
-    console.warn(
-      `OpenClaw CLI reconciliation skipped: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
 }
 
 async function reconcileCodexHistoryLineage(config: SyncConfig, state: SyncState): Promise<void> {
@@ -1199,22 +1286,84 @@ async function reconcileCodexHistoryLineage(config: SyncConfig, state: SyncState
   const result = await uploadCodexHistoryLineage({ ...config, relations: scan.relations });
   if (result.rejected) throw new Error(`Codex history lineage rejected ${result.rejected} cyclic relations`);
   state.codexHistoryLineageVersion = 1;
-  await saveJson(statePath, state);
+  await stateStore.save({ metadata: { codexHistoryLineageVersion: 1 } });
   console.log(`Codex history lineage: checked ${scan.files} files without age/size/count limits; updated ${result.updated}, unchanged ${result.unchanged}, not archived ${result.notFound}.`);
+}
+
+async function reconcileHistoryWorkingDirectories(config: SyncConfig, state: SyncState): Promise<void> {
+  const roots = JSON.stringify({ version: 1, codex: [...config.codexRoots].sort(), claude: [...config.claudeCodeRoots].sort() });
+  if (state.workingDirectoryHistoryRoots === roots || (!config.codexRoots.length && !config.claudeCodeRoots.length)) return;
+  const scan = await scanHistoryWorkingDirectories(config);
+  if (!scan.directories.length) return;
+  const result = await uploadHistoryWorkingDirectories({ ...config, directories: scan.directories });
+  const updates: Record<string, LocalFileState> = {};
+  for (const file of scan.files) {
+    const previous = state.files[file.path];
+    if (typeof previous === "object" && file.workingDirectory && file.workingDirectory !== previous.workingDirectory) {
+      previous.workingDirectory = file.workingDirectory;
+      updates[file.path] = previous;
+    }
+  }
+  state.workingDirectoryHistoryRoots = roots;
+  await stateStore.save({ metadata: { workingDirectoryHistoryRoots: roots }, files: updates });
+  console.log(`Working directory history: checked ${scan.files.length} files without age/size/count limits; updated ${result.updated}, unchanged ${result.unchanged}, not archived ${result.notFound}, conflicts ${scan.conflicts.length + result.rejected}.`);
 }
 
 async function run(args: string[]): Promise<void> {
   const config = await loadConfig();
-  const state = await loadState();
+  const state = await stateStore.load() as SyncState;
   const options = parseSyncOptions(args);
   await logVersionHandshake(config.serverUrl);
   console.log(formatLimitSummary(options));
   let stopping = false;
+  const lookup = createSourceLookup(config);
+  const pending = new Set<string>();
+  const pendingAntigravitySummaries = new Set<string>();
+  let fullScan = !options.skipInitialScan;
+  let previousSourceCount = Object.keys(state.files).length;
   const scan = createCoalescedRunner(async () => {
     if (stopping) return;
+    const all = fullScan;
+    fullScan = false;
+    const paths = [...pending];
+    pending.clear();
+    const summaryRoots = [...pendingAntigravitySummaries];
+    pendingAntigravitySummaries.clear();
     try {
-      await reconcileCodexHistoryLineage(config, state).catch(warnRecoverableError);
-      const sources = await transcriptFiles(config, options);
+      let sources: TranscriptSource[];
+      if (all) {
+        await reconcileCodexHistoryLineage(config, state).catch(warnRecoverableError);
+        await reconcileHistoryWorkingDirectories(config, state).catch(warnRecoverableError);
+        sources = await transcriptFiles(config, options);
+        previousSourceCount = sources.length;
+        const removed = await pruneMissingFiles(state.files);
+        if (Object.keys(removed).length) await stateStore.save({ files: removed });
+      } else {
+        const candidates: TranscriptSource[] = [];
+        for (const root of summaryRoots) paths.push(...await fg("conversations/*.db", {
+          cwd: root, absolute: true, onlyFiles: true, followSymbolicLinks: false,
+        }));
+        for (const path of new Set(paths)) {
+          const source = lookup(path);
+          if (!source || (source.provider === "codex" && basename(path) === "session_index.jsonl")) continue;
+          try { await lstat(path); }
+          catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            if (Object.hasOwn(state.files, path)) {
+              delete state.files[path]; await saveFileProgress(state, path);
+            }
+            continue;
+          }
+          if (source.provider === "openclaw" && isOpenClawTrajectoryPath(path)) {
+            const siblings = await readdir(dirname(path));
+            if (siblings.some(name => !isOpenClawTrajectoryPath(name) && lookup(join(dirname(path), name)) &&
+                openClawSourceKey(join(dirname(path), name)) === openClawSourceKey(path))) continue;
+          }
+          candidates.push({ path, provider: source.provider, ...(source.provider === "codex"
+            ? { titleBySessionId: await codexTitleIndex(source.root) } : {}) });
+        }
+        sources = await filterTranscriptFiles(candidates, options);
+      }
       let lastError: { at: string; code: string } | undefined;
       for (const source of sources) {
         try {
@@ -1229,34 +1378,26 @@ async function run(args: string[]): Promise<void> {
         }
         if (options.delayMs > 0) await delay(options.delayMs);
       }
-      await reconcileOpenClawCli(state);
+      const trackedFiles = all ? previousSourceCount : Object.keys(state.files).length;
       const skippedFiles = Object.values(state.files).filter(
         (value) => typeof value === "object" && Boolean(value.lastSkippedReason),
       ).length;
-      await sendHeartbeat({
-        config,
-        state,
-        trackedFiles: sources.length,
-        skippedFiles,
-        ...(lastError ? { lastError } : {}),
-      }).catch(warnRecoverableError);
+      await stateStore.compact(trackedFiles, all);
+      await sendHeartbeat({ config, state, trackedFiles, skippedFiles, ...(lastError ? { lastError } : {}) }).catch(warnRecoverableError);
+      await writeSyncStatus(configPath, { trackedFiles, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: lastError?.code });
     } catch (error) {
       if (error instanceof AuthenticationRevoked) stopping = true;
       throw error;
     }
   });
-  if (options.skipInitialScan) {
-    console.log("Initial and periodic scans skipped; only future filesystem changes will be watched.");
-  } else {
-    await scan();
-  }
   const watcher = await createTranscriptWatcher(config);
-  let timer: ReturnType<typeof setInterval> | null = null;
+  let timer: ReturnType<typeof setInterval> | undefined;
   const shutdown = async () => {
     stopping = true;
-    if (timer) clearInterval(timer);
+    clearInterval(timer);
     await watcher.close();
   };
+  let ready = false;
   const scanInBackground = () => {
     void scan().catch(async (error: unknown) => {
       if (error instanceof AuthenticationRevoked) {
@@ -1267,36 +1408,44 @@ async function run(args: string[]): Promise<void> {
       }
     });
   };
-  watcher.on("add", scanInBackground);
-  watcher.on("change", scanInBackground);
+  const onFile = (path: string) => {
+    const source = lookup(path);
+    if (source?.provider === "antigravity") {
+      if (/^conversation_summaries\.db(?:-wal|-journal)?$/.test(basename(path))) pendingAntigravitySummaries.add(source.root);
+      else pending.add(resolve(path.replace(/-(?:wal|journal)$/, "")).replaceAll("\\", "/"));
+    } else pending.add(resolve(path).replaceAll("\\", "/"));
+    if (ready) scanInBackground();
+  };
+  watcher.on("add", onFile).on("change", onFile).on("unlink", onFile);
   try {
     await new Promise<void>((resolve, reject) => {
       watcher.once("ready", resolve);
       watcher.once("error", reject);
     });
-  } catch (error) {
-    await shutdown();
-    throw error;
-  }
+    ready = true;
+    if (fullScan || pending.size || pendingAntigravitySummaries.size) await scan();
+    else {
+      console.log("Initial and periodic scans skipped; only future filesystem changes will be watched.");
+      await writeSyncStatus(configPath, { trackedFiles: previousSourceCount, skippedFiles: Object.values(state.files).filter(file => typeof file === "object" && file.lastSkippedReason).length, lastSync: latestSuccessfulSyncAt(state) });
+    }
+  } catch (error) { await shutdown(); throw error; }
   watcher.on("error", (error) => console.error(`Transcript watcher failed: ${formatError(error)}`));
-  if (!options.skipInitialScan) timer = setInterval(scanInBackground, config.scanSeconds * 1_000);
+  if (!options.skipInitialScan) timer = setInterval(() => { fullScan = true; scanInBackground(); }, config.scanSeconds * 1_000);
   process.once("SIGINT", () => void shutdown().finally(() => process.exit(0)));
   process.once("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
+  console.log(`Local sync status: ${statusPagePath(configPath)}`);
   console.log(
-    `OpenClaw/Codex sync watching ${[
-      config.openClawRoot,
-      ...config.codexRoots,
-      ...config.claudeCodeRoots,
-      ...config.grokBuildRoots,
-    ].join(", ")}`,
+    `Local sync watching ${[config.openClawRoot, ...config.codexRoots, ...config.claudeCodeRoots, ...config.grokBuildRoots, ...config.antigravityRoots].join(", ")}`,
   );
 }
 
 async function rebuild(args: string[]): Promise<void> {
   const config = await loadConfig();
   const options = parseSyncOptions(args);
-  const state: SyncState = options.resetState ? { files: {} } : await loadState();
+  const saved = await stateStore.load() as SyncState;
+  const state: SyncState = options.resetState ? { files: {} } : saved;
   await reconcileCodexHistoryLineage(config, state).catch(warnRecoverableError);
+  await reconcileHistoryWorkingDirectories(config, state).catch(warnRecoverableError);
   const files = await transcriptFiles(config, options);
   let failed = 0;
   await logVersionHandshake(config.serverUrl);
@@ -1312,7 +1461,12 @@ async function rebuild(args: string[]): Promise<void> {
     }
     if (options.delayMs > 0) await delay(options.delayMs);
   }
-  await reconcileOpenClawCli(state);
+  const removed = await pruneMissingFiles(state.files);
+  if (options.resetState) for (const path of Object.keys(saved.files)) {
+    if (!Object.hasOwn(state.files, path)) removed[path] = null;
+  }
+  if (Object.keys(removed).length) await stateStore.save({ files: removed });
+  await stateStore.compact(Object.keys(state.files).length, true);
   const skippedFiles = Object.values(state.files).filter(
     (value) => typeof value === "object" && Boolean(value.lastSkippedReason),
   ).length;
@@ -1323,6 +1477,7 @@ async function rebuild(args: string[]): Promise<void> {
     skippedFiles,
     ...(failed ? { lastError: { at: new Date().toISOString(), code: "SYNC_FAILED" } } : {}),
   }).catch(warnRecoverableError);
+  await writeSyncStatus(configPath, { trackedFiles: files.length, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: failed ? "SYNC_FAILED" : undefined });
   console.log(
     `Rebuild completed from ${files.length} eligible transcript files${failed ? ` (${failed} failed)` : ""}`,
   );
@@ -1381,16 +1536,22 @@ async function pair(args: string[]): Promise<void> {
       ? [join(homedir(), ".claude"), join(homedir(), ".config", "claude")]
       : []),
   ];
-  const codexRoots = requestedCodexRoots.length ? requestedCodexRoots : previous?.codexRoots ?? [];
-  const claudeCodeRoots = requestedClaudeCodeRoots.length ? requestedClaudeCodeRoots : previous?.claudeCodeRoots ?? [];
+  const codexRoots = requestedCodexRoots.length ? requestedCodexRoots : previous?.codexRoots ?? await presentRoots([join(homedir(), ".codex")]);
+  const claudeCodeRoots = requestedClaudeCodeRoots.length ? requestedClaudeCodeRoots : previous?.claudeCodeRoots ?? await defaultClaudeCodeRoots();
   const requestedGrokBuildRoots = [
     ...optionValues("grok-build-root"),
     ...(args.includes("--with-grok-build") ? [process.env.GROK_HOME ?? join(homedir(), ".grok")] : []),
   ];
-  const grokBuildRoots = requestedGrokBuildRoots.length ? requestedGrokBuildRoots : previous?.grokBuildRoots ?? [];
+  const grokBuildRoots = requestedGrokBuildRoots.length ? requestedGrokBuildRoots : previous?.grokBuildRoots ?? await presentRoots([process.env.GROK_HOME ?? join(homedir(), ".grok")]);
+  const requestedAntigravityRoots = [
+    ...optionValues("antigravity-root"),
+    ...(args.includes("--with-antigravity") ? [join(homedir(), ".gemini", "antigravity")] : []),
+  ];
+  const antigravityRoots = requestedAntigravityRoots.length ? requestedAntigravityRoots : previous?.antigravityRoots ??
+    await presentRoots([process.env.AI_ARCHIVE_ANTIGRAVITY_ROOT ?? join(homedir(), ".gemini", "antigravity")]);
   if (!serverUrl || !code) {
     throw new Error(
-      "Usage: pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex]",
+      "Use a local sync agent pairing code from the Devices page. Usage: pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex]",
     );
   }
   const normalizedUrl = normalizedServerUrl(serverUrl);
@@ -1417,10 +1578,11 @@ async function pair(args: string[]): Promise<void> {
     codexRoots,
     claudeCodeRoots,
     ...(!preserveConfig || requestedGrokBuildRoots.length || "grokBuildRoots" in previousRaw ? { grokBuildRoots } : {}),
+    ...(!preserveConfig || requestedAntigravityRoots.length || "antigravityRoots" in previousRaw ? { antigravityRoots } : {}),
     scanSeconds: previous?.scanSeconds ?? 60,
   };
   ConfigSchema.parse(nextConfig);
-  await saveJson(configPath, nextConfig);
+  await atomicJson(configPath, nextConfig);
   console.log(`Paired device ${payload.deviceId}; config written to ${configPath}`);
 }
 
@@ -1428,8 +1590,10 @@ function printUsage(): void {
   console.log(`知言归藏本地同步 ${SYNC_AGENT_VERSION}
 
 Usage:
-  ai-archive-openclaw-sync pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok]
+  ai-archive-openclaw-sync pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok] [--with-antigravity | --antigravity-root /path/to/.gemini/antigravity]
   ai-archive-openclaw-sync pair --preserve-config --code ABCD1234
+  ai-archive-openclaw-sync ensure-claude-root
+  ai-archive-openclaw-sync status
   ai-archive-openclaw-sync run [--recent-days 14] [--skip-initial-scan]
   ai-archive-openclaw-sync rebuild [--recent-days 14] [--max-files 500]
   ai-archive-openclaw-sync rebuild --recent-days 0 --max-files 0
@@ -1445,6 +1609,10 @@ async function main(): Promise<void> {
     console.log(SYNC_AGENT_VERSION);
   } else if (command === "pair") {
     await pair(args);
+  } else if (command === "ensure-claude-root") {
+    await ensureClaudeCodeRoots();
+  } else if (command === "status") {
+    console.log(statusPagePath(configPath));
   } else if (command === "run") {
     await run(args);
   } else if (command === "rebuild") {

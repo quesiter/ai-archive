@@ -1,3 +1,4 @@
+import { cachedLoad, fetchLoad, loadGeneration } from "./load-cache.js";
 import type { BackgroundTask, TaskStats, PaginationData } from "./api-types.js";
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { providerLabels } from "@ai-archive/contracts/presentation";
@@ -7,37 +8,62 @@ import { ApiError } from "./api.js";
 
 export type { PaginationData, PageEnvelope } from "./api-types.js";
 
-export const WEB_VERSION = "V2.5.2";
+export const WEB_VERSION = "V2.5.8";
 
-export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = []) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const requestIdRef = useRef(0);
-  const reload = useCallback(() => {
-    const requestId = ++requestIdRef.current;
-    setLoading(true);
-    setError("");
-    void loader()
-      .then((value) => {
-        if (requestId === requestIdRef.current) setData(value);
-      })
-      .catch((reason) => {
-        if (requestId === requestIdRef.current) setError(reason instanceof Error ? reason.message : String(reason));
-      })
-      .finally(() => {
-        if (requestId === requestIdRef.current) setLoading(false);
-      });
-  }, dependencies);
+export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string) {
+  const load = useCallback(loader, dependencies);
+  const [result, setResult] = useState<{
+    load: typeof load; data: T | null; ready: boolean; pending: boolean; error: string;
+  } | null>(null);
+  const requestId = useRef(0);
+  const activeGeneration = useRef<number | null>(null);
+  const run = useCallback((force: boolean) => {
+    if (activeGeneration.current === loadGeneration) return;
+    activeGeneration.current = loadGeneration;
+    const id = ++requestId.current;
+    const cached = cachedLoad<T>(cacheKey);
+    setResult(last => last?.load === load ? { ...last, pending: true, error: "" }
+      : { load, data: cached?.value ?? null, ready: Boolean(cached), pending: true, error: "" });
+    void fetchLoad(cacheKey, load, force).then(data => {
+      if (id === requestId.current) setResult({ load, data, ready: true, pending: false, error: "" });
+    }).catch((reason: unknown) => {
+      if (id === requestId.current) setResult(last => ({
+        load, data: last?.data ?? null, ready: last?.ready ?? false, pending: false, error: errorText(reason),
+      }));
+    }).finally(() => { if (id === requestId.current) activeGeneration.current = null; });
+  }, [load, cacheKey]);
   useEffect(() => {
-    reload();
-    return () => { requestIdRef.current += 1; };
-  }, [reload]);
-  return { data, error, loading, reload };
+    run(false);
+    return () => { ++requestId.current; activeGeneration.current = null; };
+  }, [run]);
+  const reload = useCallback(() => run(true), [run]);
+  const current = result?.load === load ? result : null;
+  const cached = cachedLoad<T>(cacheKey);
+  return {
+    data: current ? current.data : cached?.value ?? null,
+    error: current?.error ?? "",
+    loading: current ? !current.ready && current.pending : !cached,
+    refreshing: Boolean(current?.ready && current.pending),
+    reload,
+  };
+}
+
+export function errorText(reason: unknown) {
+  return reason instanceof Error ? reason.message : String(reason);
 }
 
 export function Loading({ label = "加载中…" }: { label?: string }) {
-  return <div className="empty-state">{label}</div>;
+  return <div className="loading-skeleton" aria-busy="true"><span>{label}</span><i aria-hidden="true" /><i aria-hidden="true" /><i aria-hidden="true" /></div>;
+}
+
+type NoticeTone = "success" | "warning" | "error";
+export function useNotice() {
+  const [notice, setNotice] = useState({ text: "", tone: "success" as NoticeTone });
+  return [notice, (text: string, tone: NoticeTone = "success") => setNotice({ text, tone })] as const;
+}
+
+export function Notice({ value }: { value: { text: string; tone: NoticeTone } }) {
+  return value.text ? <div className={`alert ${value.tone}`} role={value.tone === "error" ? "alert" : "status"}>{value.text}</div> : null;
 }
 
 export function ErrorBanner({ message }: { message: string }) {
@@ -47,10 +73,12 @@ export function ErrorBanner({ message }: { message: string }) {
 export function Pagination({
   pagination,
   loading = false,
+  countLabel,
   onOffsetChange,
 }: {
   pagination?: PaginationData | null | undefined;
   loading?: boolean;
+  countLabel?: string | undefined;
   onOffsetChange: (offset: number) => void;
 }) {
   if (!pagination) return null;
@@ -59,7 +87,8 @@ export function Pagination({
   return (
     <div className="conversation-pagination" aria-label="分页">
       <span className="toolbar-count">
-        {loading ? "加载中" : `第 ${start}-${end} 条，共 ${pagination.total} 条`}
+          {loading ? "加载中" : countLabel && !pagination.total ? `共 0 条${countLabel}` :
+            `${countLabel ? countLabel + " " : ""}第 ${start}-${end} 条，共 ${pagination.total} 条`}
       </span>
       <button
         className="secondary small"
@@ -106,7 +135,9 @@ export function Modal({
     if (!dialog) return;
     dialog.showModal();
     // React's autoFocus can run while the dialog is still closed.
-    dialog.querySelector<HTMLElement>("input:enabled, select:enabled, textarea:enabled")?.focus();
+    const firstControl = dialog.querySelector<HTMLElement>("[data-initial-focus]") ??
+      dialog.querySelector<HTMLElement>("input:enabled, select:enabled, textarea:enabled");
+    firstControl?.focus();
 
     // Browsers without closedby need light-dismiss handling. Require both ends of
     // the pointer gesture outside so selecting text cannot dismiss the dialog.
@@ -197,6 +228,9 @@ export function statusLabel(status: unknown): string {
     verifying: "恢复后验证中",
     recovery_required: "需要恢复处理",
     cancelled: "已取消",
+    pending: "待处理",
+    paused: "已暂停",
+    skipped: "已跳过",
     completed: "已完成",
     complete: "完整",
     partial: "部分完成",
@@ -244,6 +278,7 @@ export const sourceLabels: Record<string, string> = {
   codex: "Codex",
   claude_code: "Claude Code",
   grok_build: "Grok Build",
+  antigravity: "Google Antigravity",
   historical_import: "历史导入",
 };
 
@@ -342,7 +377,7 @@ export function deferredAiTaskMessage(stats: TaskStats, now: number): string {
   const countdown = formatRetryCountdown(retryAt.getTime() - now);
   const bufferMinutes = Math.round(Number(stats.retryBufferMs ?? 0) / 60_000);
   const buffer = bufferMinutes > 0 ? `，已包含${bufferMinutes}分钟缓冲` : "";
-  return `${subject}，将在${countdown}后继续该任务（预计 ${retryAt.toLocaleString()}${buffer}）。`;
+  return `${subject}，将在${countdown}后继续该任务（预计 ${formatTaskTime(retryAt)}${buffer}）。`;
 }
 
 export function toFiniteNumber(value: unknown): number {

@@ -25,6 +25,7 @@ export interface ArchivedMessage {
 }
 export interface ArchivedRevision {
   id: string;
+  snapshotHash?: string;
   messageCount: number;
   storedMessageCount?: number;
   sourceContentPending?: boolean;
@@ -64,6 +65,8 @@ export interface ConversationDetailResponse {
   tags: Tag[];
   selectedRevision: ArchivedRevision | null;
   messages: ArchivedMessage[];
+  processRanges?: Array<{ first: number; last: number }>;
+  processTarget?: ArchivedMessage | null;
   messagePagination: PaginationData;
   archiveReview?: ConversationArchiveReviewSummary;
 }
@@ -88,7 +91,7 @@ export interface TimelineItem {
 }
 export interface Device {
   id: string; name: string; kind: string; os?: string | null; clientVersion?: string | null;
-  trackedFiles?: number | null; skippedFiles?: number | null; lastSeenAt: string | null;
+  outboxCount?: number | null; trackedFiles?: number | null; skippedFiles?: number | null; lastSeenAt: string | null;
   lastSuccessfulSyncAt?: string | null; lastErrorCode?: string | null; revokedAt: string | null;
 }
 export interface DeviceComponent {
@@ -96,7 +99,8 @@ export interface DeviceComponent {
   version?: string | null; sizeBytes?: number | null; archiveType?: string; downloadUrl?: string | null;
 }
 export interface AdapterHealth {
-  provider: Provider; adapterVersion: string; lastCaptureAt?: string; averageMessageCount24h?: number;
+  provider: Provider; adapterVersion: string; selectorZeroHits?: number; lastFailureCode?: string | null; outboxCount?: number; lastHeartbeatAt?: string | null;
+  lastCaptureAt?: string | null; averageMessageCount24h?: number;
   rates24h?: { success?: number; partial?: number; failed?: number };
   consecutiveFailures?: number; status: string; [key: string]: unknown;
 }

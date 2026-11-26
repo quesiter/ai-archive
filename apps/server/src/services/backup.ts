@@ -1,16 +1,17 @@
 import { createHash } from "node:crypto";
 import { availableMemory } from "node:process";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { getHeapStatistics } from "node:v8";
 import { createGzip, gunzip, gzip } from "node:zlib";
-import { eq, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { getTableName } from "drizzle-orm/table";
 import { getTableColumns } from "drizzle-orm/utils";
 import { z } from "zod";
+import { WorkingDirectorySchema } from "@ai-archive/contracts";
 import { config } from "../config.js";
-import { db, sqlClient } from "../db.js";
+import { sqlClient } from "../db.js";
 import {
   analysisRuns,
   backgroundTasks,
@@ -29,7 +30,6 @@ import {
   projects,
   redactionRules,
   reports,
-  restoreJobs,
   savedSearches,
   settings,
   tags,
@@ -38,10 +38,9 @@ import { APP_VERSION } from "../version.js";
 import {
   compileCustomRedactionRules,
   redactSensitiveTextForStorage,
+  redactSensitiveTextSequenceForStorage,
   redactSensitiveUrlForStorage,
 } from "./redaction.js";
-import { rebuildConversationSearchChunks } from "./search-chunks.js";
-import { backfillArchiveReadModels } from "./archive-read-models.js";
 import { normalizeProjectName } from "./projects.js";
 
 const gzipAsync = promisify(gzip);
@@ -49,11 +48,11 @@ const gunzipAsync = promisify(gunzip);
 
 export const BACKUP_FORMAT = "ai-conversation-archive.backup.v1";
 const BACKUP_SCHEMA_VERSION = 1;
+export const NDJSON_BACKUP_FORMAT = "ai-conversation-archive.backup.v2";
 const EXPORT_CURSOR_BATCH_SIZE = 100;
-const INSERT_BATCH_SIZE = 300;
 export const MAX_BACKUP_COMPRESSED_BYTES = 512 * 1024 * 1024;
 export const MAX_BACKUP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
-const MAX_BACKUP_ROWS_PER_TABLE = 2_000_000;
+export const MAX_BACKUP_ROWS_PER_TABLE = 2_000_000;
 const BACKUP_MEMORY_RESERVE_BYTES = 32 * 1024 * 1024;
 // JSON decoding, schema validation, reference indexes and restore preparation
 // retain several object graphs. Small JSON rows cost far more than their bytes.
@@ -84,40 +83,38 @@ export function assertBackupReadMemory(bytes: number): void {
   if (bytes > limit) throw backupMemoryError(bytes, limit);
 }
 
-type BackupRow = Record<string, unknown>;
+export type BackupRow = Record<string, unknown>;
 type BackupTables = Record<string, BackupRow[]>;
 type BackupSqlClient = Pick<typeof sqlClient, "unsafe">;
 
 interface TableSpec {
   key: string;
   table: PgTable;
-  dateFields: string[];
 }
 
-const tableSpecs = [
-  { key: "devices", table: devices, dateFields: ["lastSeenAt", "lastScanAt", "lastSuccessfulSyncAt", "lastErrorAt", "revokedAt", "createdAt"] },
-  { key: "conversations", table: conversations, dateFields: ["updatedAt", "deletedAt", "createdAt"] },
-  { key: "recaptureJobs", table: recaptureJobs, dateFields: ["lastRunnerSeenAt", "createdAt", "updatedAt"] },
-  { key: "recaptureItems", table: recaptureItems, dateFields: ["leaseExpiresAt", "startedAt", "completedAt"] },
-  { key: "conversationRevisions", table: conversationRevisions, dateFields: ["capturedAt", "createdAt"] },
-  { key: "messages", table: messages, dateFields: ["sourceCreatedAt", "createdAt"] },
-  { key: "messageSegments", table: messageSegments, dateFields: ["createdAt"] },
-  { key: "captureRuns", table: captureRuns, dateFields: ["capturedAt", "createdAt"] },
-  { key: "projects", table: projects, dateFields: ["updatedAt", "createdAt"] },
-  { key: "conversationProjects", table: conversationProjects, dateFields: ["updatedAt"] },
-  { key: "tags", table: tags, dateFields: ["updatedAt", "createdAt"] },
-  { key: "conversationTags", table: conversationTags, dateFields: ["updatedAt", "createdAt"] },
-  { key: "analysisRuns", table: analysisRuns, dateFields: ["windowStart", "windowEnd", "completedAt", "updatedAt", "createdAt"] },
-  { key: "backgroundTasks", table: backgroundTasks, dateFields: ["completedAt", "updatedAt", "createdAt"] },
-  { key: "reports", table: reports, dateFields: ["periodStart", "periodEnd", "emailSentAt", "createdAt"] },
-  { key: "savedSearches", table: savedSearches, dateFields: ["updatedAt", "createdAt"] },
-  { key: "settings", table: settings, dateFields: ["updatedAt"] },
-  { key: "redactionRules", table: redactionRules, dateFields: ["createdAt"] },
-  { key: "importJobs", table: importJobs, dateFields: ["lastRetryAt", "completedAt", "updatedAt", "createdAt"] },
-  { key: "operationLogs", table: operationLogs, dateFields: ["createdAt"] },
+export const tableSpecs = [
+  { key: "devices", table: devices },
+  { key: "conversations", table: conversations },
+  { key: "recaptureJobs", table: recaptureJobs },
+  { key: "recaptureItems", table: recaptureItems },
+  { key: "conversationRevisions", table: conversationRevisions },
+  { key: "messages", table: messages },
+  { key: "messageSegments", table: messageSegments },
+  { key: "captureRuns", table: captureRuns },
+  { key: "projects", table: projects },
+  { key: "conversationProjects", table: conversationProjects },
+  { key: "tags", table: tags },
+  { key: "conversationTags", table: conversationTags },
+  { key: "analysisRuns", table: analysisRuns },
+  { key: "backgroundTasks", table: backgroundTasks },
+  { key: "reports", table: reports },
+  { key: "savedSearches", table: savedSearches },
+  { key: "settings", table: settings },
+  { key: "redactionRules", table: redactionRules },
+  { key: "importJobs", table: importJobs },
+  { key: "operationLogs", table: operationLogs },
 ] satisfies TableSpec[];
 
-const deleteSpecs = [...tableSpecs].reverse();
 
 const BackupEnvelopeSchema = z.object({
   format: z.literal(BACKUP_FORMAT),
@@ -174,19 +171,13 @@ function appVersion(): string {
   return APP_VERSION;
 }
 
-function masterKeyFingerprint(): string {
+export function masterKeyFingerprint(): string {
   return createHash("sha256").update(config.masterKey).digest("hex").slice(0, 16);
 }
 
-function backupFilename(): string {
+function backupFilename(extension = "json.gz"): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `ai-conversation-archive-backup-${stamp}.json.gz`;
-}
-
-function* chunks<T>(items: readonly T[], size: number): Iterable<T[]> {
-  for (let index = 0; index < items.length; index += size) {
-    yield items.slice(index, index + size);
-  }
+  return `ai-conversation-archive-backup-${stamp}.${extension}`;
 }
 
 async function exportTables(client: BackupSqlClient): Promise<BackupTables> {
@@ -210,14 +201,14 @@ async function exportCounts(client: BackupSqlClient): Promise<Record<string, num
   return Object.fromEntries(entries);
 }
 
-function quoteIdentifier(identifier: string): string {
+export function quoteIdentifier(identifier: string): string {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier)) {
     throw new Error(`Unsafe SQL identifier: ${identifier}`);
   }
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
-function quotedTableName(table: PgTable): string {
+export function quotedTableName(table: PgTable): string {
   return quoteIdentifier(getTableName(table));
 }
 
@@ -233,55 +224,14 @@ function selectRowsSql(table: PgTable): string {
   return `select ${selectList} from ${quotedTableName(table)}`;
 }
 
-async function* streamBackupJson(
-  client: Awaited<ReturnType<typeof sqlClient.reserve>>,
-): AsyncGenerator<string> {
-  let completed = false;
-  try {
-    yield `{"format":${JSON.stringify(BACKUP_FORMAT)}`;
-    yield `,"schemaVersion":${BACKUP_SCHEMA_VERSION}`;
-    yield `,"exportedAt":${JSON.stringify(new Date().toISOString())}`;
-    yield `,"metadata":${JSON.stringify({
-      appVersion: appVersion(),
-      masterKeyFingerprint: masterKeyFingerprint(),
-      snapshotIsolation: "repeatable read",
-    })}`;
-    yield ',"tables":{';
-
-    for (const [tableIndex, spec] of tableSpecs.entries()) {
-      if (tableIndex > 0) yield ",";
-      yield `${JSON.stringify(spec.key)}:[`;
-      let rowIndex = 0;
-      const cursor = client
-        .unsafe(selectRowsSql(spec.table))
-        .cursor(EXPORT_CURSOR_BATCH_SIZE) as AsyncIterable<BackupRow[]>;
-      for await (const batch of cursor) {
-        for (const row of batch) {
-          if (rowIndex > 0) yield ",";
-          yield JSON.stringify(row);
-          rowIndex += 1;
-        }
-      }
-      yield "]";
-    }
-
-    yield "}}";
-    completed = true;
-  } finally {
-    await client.unsafe(completed ? "commit" : "rollback").catch(() => undefined);
-    client.release();
+async function* streamBackupRecords(client: Awaited<ReturnType<typeof sqlClient.reserve>>, counts: Record<string, number>) {
+  yield JSON.stringify({ format: NDJSON_BACKUP_FORMAT, schemaVersion: 2, exportedAt: new Date().toISOString(),
+    metadata: { appVersion: appVersion(), masterKeyFingerprint: masterKeyFingerprint(), snapshotIsolation: "repeatable read" }, counts }) + "\n";
+  for (const spec of tableSpecs) {
+    const cursor = client.unsafe(selectRowsSql(spec.table)).cursor(EXPORT_CURSOR_BATCH_SIZE) as AsyncIterable<BackupRow[]>;
+    for await (const batch of cursor) for (const row of batch) yield JSON.stringify({ table: spec.key, row }) + "\n";
   }
-}
-
-function reviveDates(row: BackupRow, fields: string[]): BackupRow {
-  const revived = { ...row };
-  for (const field of fields) {
-    const value = revived[field];
-    if (typeof value === "string" && value) {
-      revived[field] = new Date(value);
-    }
-  }
-  return revived;
+  yield '{"end":true}\n';
 }
 
 function sanitizeBackupValue(
@@ -300,88 +250,43 @@ function sanitizeBackupValue(
   return value;
 }
 
+const redactedTextFields: Record<string, string[]> = {
+  conversations: ["title"], conversationRevisions: ["completenessReason", "capturedTitle"], messageSegments: ["content"],
+  captureRuns: ["error"], projects: ["name", "description"], conversationProjects: ["suggestedName"],
+  tags: ["name", "normalizedName"], analysisRuns: ["error"], backgroundTasks: ["message", "error"],
+  reports: ["title", "summary", "bodyMarkdown", "emailError"], savedSearches: ["name", "normalizedName"],
+  importJobs: ["error"], operationLogs: ["message"],
+};
+
+export function sanitizeBackupRow(key: string, row: BackupRow, rules: ReturnType<typeof compileCustomRedactionRules>, privateKeyState?: { inside: boolean }) {
+  const next = { ...row };
+  for (const field of redactedTextFields[key] ?? []) {
+    if (typeof next[field] === "string") next[field] = key === "messageSegments" && privateKeyState
+      ? redactSensitiveTextSequenceForStorage([next[field]], rules, privateKeyState).texts[0]
+      : redactSensitiveTextForStorage(next[field], rules).text;
+  }
+  if (key === "conversations" && next.workingDirectory !== undefined) {
+    const directory = next.workingDirectory;
+    next.workingDirectory = typeof directory === "string" && WorkingDirectorySchema.safeParse(directory).success &&
+      redactSensitiveTextForStorage(directory, rules).text === directory ? directory : null;
+  }
+  const urlField = key === "conversations" ? "canonicalUrl" : key === "conversationRevisions" ? "capturedCanonicalUrl"
+    : key === "messageSegments" ? "href" : undefined;
+  if (urlField && typeof next[urlField] === "string") next[urlField] = redactSensitiveUrlForStorage(next[urlField], rules).text;
+  const jsonFields = key === "conversationRevisions" ? ["mergeEvidence"] : key === "savedSearches" ? ["query"] :
+    ["analysisRuns","backgroundTasks","operationLogs","importJobs"].includes(key) ? ["stats","metadata"] : [];
+  for (const field of jsonFields) if (next[field] !== undefined) next[field] = sanitizeBackupValue(next[field], rules);
+  if (key === "conversationRevisions") next.searchText = "";
+  if (key === "messages") next.fingerprint = null;
+  return next;
+}
+
 export function sanitizeRestoredBackupTables(tables: BackupTables): BackupTables {
-  const customRules = compileCustomRedactionRules(
-    (tables.redactionRules ?? []).flatMap((row) =>
-      typeof row.pattern === "string" && typeof row.replacement === "string"
-        ? [{
-            pattern: row.pattern,
-            replacement: row.replacement,
-            enabled: row.enabled !== false,
-          }]
-        : [],
-    ),
-  );
-  const sanitized: BackupTables = { ...tables, conversationRevisions: (tables.conversationRevisions ?? []).map(row => ({ ...row, searchText: "" })) };
-  const textFields: Record<string, string[]> = {
-    conversations: ["title"],
-    conversationRevisions: ["completenessReason", "capturedTitle"],
-    messageSegments: ["content"],
-    captureRuns: ["error"],
-    projects: ["name", "description"],
-    conversationProjects: ["suggestedName"],
-    tags: ["name", "normalizedName"],
-    analysisRuns: ["error"],
-    backgroundTasks: ["message", "error"],
-    reports: ["title", "summary", "bodyMarkdown", "emailError"],
-    savedSearches: ["name", "normalizedName"],
-    importJobs: ["error"],
-    operationLogs: ["message"],
-  };
-  for (const [table, fields] of Object.entries(textFields)) {
-    sanitized[table] = (tables[table] ?? []).map((row) => {
-      const next = { ...row };
-      for (const field of fields) {
-        if (typeof next[field] === "string") {
-          next[field] = redactSensitiveTextForStorage(next[field], customRules).text;
-        }
-      }
-      return next;
-    });
-  }
-  sanitized.conversations = (sanitized.conversations ?? []).map((row) => ({
-    ...row,
-    ...(typeof row.canonicalUrl === "string"
-      ? { canonicalUrl: redactSensitiveUrlForStorage(row.canonicalUrl, customRules).text }
-      : {}),
-  }));
-  sanitized.conversationRevisions = (sanitized.conversationRevisions ?? []).map((row) => ({
-    ...row,
-    searchText: "",
-    ...(row.mergeEvidence !== undefined ? { mergeEvidence: sanitizeBackupValue(row.mergeEvidence, customRules) } : {}),
-    ...(typeof row.capturedCanonicalUrl === "string"
-      ? { capturedCanonicalUrl: redactSensitiveUrlForStorage(row.capturedCanonicalUrl, customRules).text }
-      : {}),
-  }));
-  sanitized.messageSegments = (sanitized.messageSegments ?? []).map((row) => ({
-    ...row,
-    ...(typeof row.href === "string"
-      ? { href: redactSensitiveUrlForStorage(row.href, customRules).text }
-      : {}),
-  }));
-  for (const table of ["analysisRuns", "backgroundTasks", "operationLogs"]) {
-    sanitized[table] = (sanitized[table] ?? []).map((row) => ({
-      ...row,
-      ...(row.stats !== undefined
-        ? { stats: sanitizeBackupValue(row.stats, customRules) }
-        : {}),
-      ...(row.metadata !== undefined
-        ? { metadata: sanitizeBackupValue(row.metadata, customRules) }
-        : {}),
-    }));
-  }
-  sanitized.savedSearches = (sanitized.savedSearches ?? []).map((row) => ({
-    ...row,
-    ...(row.query !== undefined
-      ? { query: sanitizeBackupValue(row.query, customRules) }
-      : {}),
-  }));
-  sanitized.importJobs = (sanitized.importJobs ?? []).map((row) => ({
-    ...row,
-    ...(row.stats !== undefined
-      ? { stats: sanitizeBackupValue(row.stats, customRules) }
-      : {}),
-  }));
+  const rules = compileCustomRedactionRules((tables.redactionRules ?? []).flatMap(row =>
+    typeof row.pattern === "string" && typeof row.replacement === "string"
+      ? [{ pattern: row.pattern, replacement: row.replacement, enabled: row.enabled !== false }] : []));
+  const sanitized = Object.fromEntries(Object.entries(tables).map(([key, rows]) =>
+    [key, rows.map(row => sanitizeBackupRow(key, row, rules))])) as BackupTables;
 
   const originalRevisionById = new Map(
     (tables.conversationRevisions ?? []).flatMap((row) =>
@@ -414,7 +319,7 @@ export function sanitizeRestoredBackupTables(tables: BackupTables): BackupTables
       JSON.stringify(before.mergeEvidence) !== JSON.stringify(row.mergeEvidence)
     );
     if ((typeof row.id === "string" && invalidatedRevisionIds.has(row.id)) || changed) {
-      return { ...row, contentIntegrityHash: null };
+      return { ...row, contentIntegrityHash: null, bodyHashState: null };
     }
     return row;
   });
@@ -483,10 +388,12 @@ export async function createBackupArchiveStream(): Promise<{
     client.release();
     throw error;
   }
-  const stream = Readable.from(streamBackupJson(client), { encoding: "utf8" }).pipe(
-    createGzip(),
-  );
-  return { filename: backupFilename(), stream, counts };
+  const stream = createGzip();
+  // pipeline propagates disconnects/errors back to the cursor and releases its snapshot.
+  void pipeline(Readable.from(streamBackupRecords(client, counts)), stream).then(
+    () => client.unsafe("commit"), () => client.unsafe("rollback"),
+  ).catch(() => undefined).finally(() => client.release());
+  return { filename: backupFilename("ndjson.gz"), stream, counts };
 }
 
 let pendingBackupParse: Promise<void> = Promise.resolve();
@@ -539,8 +446,8 @@ export async function verifyBackupArchive(
   filename: string,
   buffer: Buffer,
 ): Promise<BackupVerificationResult> {
-  const backup = await parseBackupArchive(filename, buffer);
-  return verifyParsedBackupArchive(backup);
+  const { verifyBackupStream } = await import("./backup-stream.js");
+  return verifyBackupStream(filename, Readable.from([buffer]));
 }
 
 export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVerificationResult {
@@ -628,6 +535,28 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
   };
 }
 
+export function prepareBackupRow(key: string, row: BackupRow): BackupRow {
+  if (key === "recaptureJobs") return { ...row,
+    ...(row.status === "running" ? { status: "paused", message: "备份已恢复，请手动继续补采" } : {}), lastRunnerSeenAt: null };
+  if (key === "recaptureItems") return { ...row, ...(row.status === "running" ? { status: "pending", startedAt: null } : {}),
+    leaseToken: null, leaseExpiresAt: null };
+  if (["backgroundTasks", "analysisRuns", "importJobs"].includes(key) && ["queued", "running", "processing"].includes(String(row.status))) {
+    const diagnostic = "备份恢复后，原任务已结束，请重新运行。";
+    return { ...row, status: "failed", completedAt: new Date().toISOString(),
+      error: typeof row.error === "string" && row.error ? diagnostic + "\n" + row.error : diagnostic,
+      ...(key === "backgroundTasks" ? { message: diagnostic } : {}) };
+  }
+  if (key === "conversationRevisions") return { ...row, searchText: "", presentationMessageCount: null,
+    storedMessageCount: null, sourceContentPending: null, archiveReview: null, isAccumulated: row.isAccumulated === true,
+    mergeEvidence: row.mergeEvidence && typeof row.mergeEvidence === "object" && !Array.isArray(row.mergeEvidence)
+      ? row.mergeEvidence : { variants: [], warnings: [] }, metadataCaptured: row.metadataCaptured === true,
+    revisionIdentityHash: typeof row.revisionIdentityHash === "string" ? row.revisionIdentityHash : null,
+    contentIntegrityHash: typeof row.contentIntegrityHash === "string" ? row.contentIntegrityHash : null };
+  if (key === "captureRuns") return { ...row, requestHash: typeof row.requestHash === "string" ? row.requestHash : null,
+    receipt: row.receipt && typeof row.receipt === "object" && !Array.isArray(row.receipt) ? row.receipt : null };
+  return row;
+}
+
 export function prepareRestoredBackupTables(input: BackupTables): {
   tables: BackupTables;
   warnings: string[];
@@ -644,15 +573,9 @@ export function prepareRestoredBackupTables(input: BackupTables): {
   }
   delete tables.knowledgeItems;
   delete tables.knowledge_items;
-  // A restore must never start navigating a paired browser on its own.
-  tables.recaptureJobs = (tables.recaptureJobs ?? []).map((row) => ({ ...row,
-    ...(row.status === "running" ? { status: "paused", message: "备份已恢复，请手动继续补采" } : {}),
-    lastRunnerSeenAt: null,
-  }));
-  tables.recaptureItems = (tables.recaptureItems ?? []).map((row) => ({ ...row,
-    ...(row.status === "running" ? { status: "pending", startedAt: null } : {}),
-    leaseToken: null, leaseExpiresAt: null,
-  }));
+  for (const key of ["recaptureJobs", "recaptureItems", "conversationRevisions", "captureRuns"]) {
+    tables[key] = (tables[key] ?? []).map(row => prepareBackupRow(key, row));
+  }
   const usedProjectNames = new Set<string>();
   tables.projects = (tables.projects ?? []).map((row, index) => {
     const original = normalizeProjectName(typeof row.name === "string" ? row.name : "");
@@ -677,29 +600,7 @@ export function prepareRestoredBackupTables(input: BackupTables): {
       `已忽略 ${obsoleteBackgroundTaskCount} 个旧版项目知识后台任务。`,
     );
   }
-  tables.conversationRevisions = (tables.conversationRevisions ?? []).map((row) => ({
-    ...row,
-    searchText: "",
-    // Display references and counts are derived again after sanitizing a restore.
-    presentationMessageCount: null,
-    storedMessageCount: null,
-    sourceContentPending: null,
-    archiveReview: null,
-    isAccumulated: row.isAccumulated === true,
-    mergeEvidence: row.mergeEvidence && typeof row.mergeEvidence === "object" && !Array.isArray(row.mergeEvidence)
-      ? row.mergeEvidence : { variants: [], warnings: [] },
-    metadataCaptured:
-      typeof row.metadataCaptured === "boolean" ? row.metadataCaptured : false,
-    revisionIdentityHash:
-      typeof row.revisionIdentityHash === "string" ? row.revisionIdentityHash : null,
-    contentIntegrityHash:
-      typeof row.contentIntegrityHash === "string" ? row.contentIntegrityHash : null,
-  }));
-  tables.captureRuns = (tables.captureRuns ?? []).map((row) => ({
-    ...row,
-    requestHash: typeof row.requestHash === "string" ? row.requestHash : null,
-    receipt: row.receipt && typeof row.receipt === "object" && !Array.isArray(row.receipt) ? row.receipt : null,
-  }));
+  tables.backgroundTasks = (tables.backgroundTasks ?? []).map(row => prepareBackupRow("backgroundTasks", row));
   return { tables, warnings };
 }
 
@@ -711,87 +612,6 @@ export async function restoreBackupArchive(
     restoreJobId?: string;
   } = {},
 ): Promise<BackupImportResult> {
-  await options.onPhase?.("validating", 10);
-  const backup = await parseBackupArchive(filename, buffer);
-  return restoreParsedBackupArchive(backup, options);
-}
-
-export async function restoreParsedBackupArchive(
-  backup: ParsedBackupArchive,
-  options: {
-    onPhase?: (phase: BackupPhase, progress: number) => Promise<void>;
-    restoreJobId?: string;
-  } = {},
-): Promise<BackupImportResult> {
-  const prepared = prepareRestoredBackupTables(backup.tables);
-  let tables = prepared.tables;
-  const warnings = prepared.warnings;
-  const requiredTables = ["conversations", "conversationRevisions", "messages", "messageSegments"];
-  const missingRequiredTables = requiredTables.filter(
-    (key) => !Object.prototype.hasOwnProperty.call(tables, key),
-  );
-  if (missingRequiredTables.length) {
-    throw new Error(`Backup is incomplete; missing tables: ${missingRequiredTables.join(", ")}`);
-  }
-  await options.onPhase?.("validated", 25);
-  const backupMasterKey = backup.metadata.masterKeyFingerprint;
-  if (backupMasterKey && backupMasterKey !== masterKeyFingerprint()) {
-    const originalSettings = tables.settings ?? [];
-    const retainedSettings = originalSettings.filter(
-      (row) => row.encrypted !== true,
-    );
-    const skipped = originalSettings.length - retainedSettings.length;
-    tables.settings = retainedSettings;
-    if (skipped) {
-      warnings.push(
-        `备份文件使用了不同的 APP_MASTER_KEY，已跳过 ${skipped} 条加密设置；请在导入后重新填写 API Key/SMTP 密码。`,
-      );
-    }
-  }
-  tables = sanitizeRestoredBackupTables(tables);
-
-  const counts: Record<string, number> = {};
-  await options.onPhase?.("restoring", 35);
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(193481962)`);
-    for (const spec of deleteSpecs) {
-      await tx.delete(spec.table);
-    }
-    for (const spec of tableSpecs) {
-      const rows = tables[spec.key] ?? [];
-      counts[spec.key] = rows.length;
-      for (const batch of chunks(rows, INSERT_BATCH_SIZE)) {
-        if (batch.length) {
-          const revived = batch.map((row) => reviveDates(row, spec.dateFields));
-          await tx.insert(spec.table).values(revived as never);
-        }
-      }
-    }
-    if (options.restoreJobId) {
-      await tx.update(restoreJobs).set({
-        status: "rebuilding_search",
-        progress: 75,
-        phaseMessage: "事实数据已提交，正在重建全文检索分块",
-        counts,
-        warnings,
-        factsCommittedAt: new Date(),
-        completedAt: null,
-        updatedAt: new Date(),
-      }).where(eq(restoreJobs.id, options.restoreJobId));
-    }
-  });
-  await options.onPhase?.("rebuilding_search", 75);
-  const { consolidateArchiveConversations } = await import("./conversation-accumulation.js");
-  await consolidateArchiveConversations();
-  await backfillArchiveReadModels();
-  const searchChunkCount = await rebuildConversationSearchChunks();
-  warnings.push(`已从恢复后的消息重建 ${searchChunkCount} 个全文检索分块。`);
-
-  await options.onPhase?.("verifying", 92);
-  return {
-    ok: true,
-    importedAt: new Date().toISOString(),
-    counts,
-    warnings,
-  };
+  const { restoreBackupStream } = await import("./backup-stream.js");
+  return restoreBackupStream(filename, Readable.from([buffer]), options);
 }

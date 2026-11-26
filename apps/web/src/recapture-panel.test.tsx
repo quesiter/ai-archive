@@ -38,6 +38,14 @@ function setup() {
 afterEach(() => vi.useRealTimers());
 
 describe("recapture polling and actions", () => {
+  it("forwards the confirmed filter and exact result count to the selected device", async () => {
+    const s = setup();
+    await s.controller.start();
+    await s.controller.create(false, [], { filter: { provider: "chatgpt" }, expectedCount: 13 });
+    expect(JSON.parse(String(s.posts()[0]?.[1]?.body))).toEqual({ deviceId: device.id, filter: { provider: "chatgpt" }, expectedCount: 13 });
+    s.controller.dispose();
+  });
+
   it("clears only a recovered progress error and retains the last successful task data during failure", async () => {
     const s = setup();
     await s.controller.start();

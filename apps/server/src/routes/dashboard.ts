@@ -1,11 +1,9 @@
-import { and, asc, count, desc, eq, gte, isNull, sql } from "drizzle-orm";
+import { and, count, desc, gte, isNull, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db.js";
 import { requireWebUser } from "../http.js";
 import {
   captureRuns,
-  conversationProjects,
-  conversationTags,
   conversations,
   devices,
   projects,
@@ -15,7 +13,6 @@ import {
 import { mainConversationFilter } from "../services/conversation-lineage.js";
 import {
   projectConversationMembershipQuery,
-  unclassifiedConversationFilter,
 } from "../services/project-lineage.js";
 
 // Column-mapped selects return Date, while postgres-js raw SQL timestamps are
@@ -380,21 +377,17 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
         .select({
           provider: captureRuns.provider,
           status: captureRuns.status,
+          count: count(),
         })
         .from(captureRuns)
-        .where(gte(captureRuns.createdAt, since)),
+        .where(gte(captureRuns.createdAt, since)).groupBy(captureRuns.provider, captureRuns.status),
       db
         .select()
         .from(reports)
         .orderBy(desc(reports.createdAt))
         .limit(5),
     ]);
-    const statusCounts = Object.fromEntries(
-      ["complete", "partial", "failed"].map((status) => [
-        status,
-        captures24h.filter((capture) => capture.status === status).length,
-      ]),
-    );
+    const statusCounts = { complete: 0, partial: 0, failed: 0 };
     const providerStats = new Map<
       string,
       { provider: string; complete: number; partial: number; failed: number; total: number }
@@ -409,8 +402,9 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
           failed: 0,
           total: 0,
         };
-      current.total += 1;
-      current[capture.status] += 1;
+      statusCounts[capture.status] += capture.count;
+      current.total += capture.count;
+      current[capture.status] += capture.count;
       providerStats.set(capture.provider, current);
     }
     return {

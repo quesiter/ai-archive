@@ -18,10 +18,8 @@ const assignment = (projectId: string, conversationId = "main", at = old) => ({
 describe("dashboard main conversation statistics", () => {
   it("uses the same visible main filter as the conversation list", () => {
     const query = buildDashboardConversationCountQuery().toSQL();
-    expect(query.sql).toContain('"conversations"."deleted_at" is null');
-    expect(query.sql).toContain('"conversations"."parent_external_session_id" is null');
-    expect(query.sql).toContain("parent.deleted_at is null");
-    expect(query.sql).toContain("select 1 from ancestry where cycle");
+    expect(query.sql).toContain('"conversations"."is_main"');
+    expect(query.sql).not.toContain("recursive");
   });
 
   it("treats a parent with classified children as classified", () => {

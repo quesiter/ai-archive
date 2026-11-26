@@ -21,9 +21,10 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 
 function Show-Usage {
   Write-Host @"
-知言归藏 Windows 本地同步（启动器 V2.5.2）
+知言归藏 Windows 本地同步（启动器 V2.5.8）
 
   sync-local-windows.bat              安装或重启后台同步
+  sync-local-windows.bat status      打开本地同步状态页
   sync-local-windows.bat run          前台同步近期记录并持续监听，终端需保持打开
   sync-local-windows.bat pair         重新配对，保留采集目录和同步进度
   sync-local-windows.bat rebuild-only 安全范围单次同步
@@ -36,7 +37,7 @@ function Show-Usage {
 
 $commandName = $Command.Trim().ToLowerInvariant()
 if ($commandName -in @("help", "--help", "-h", "/?")) { Show-Usage; exit 0 }
-if ($commandName -notin @("", "install", "background", "install-background", "uninstall", "uninstall-background", "run", "foreground", "pair", "re-pair", "rebuild-only", "once", "watch-only", "full-rebuild", "rebuild-all")) {
+if ($commandName -notin @("", "install", "background", "install-background", "status", "uninstall", "uninstall-background", "run", "foreground", "pair", "re-pair", "rebuild-only", "once", "watch-only", "full-rebuild", "rebuild-all")) {
   Write-Host "未知命令：$Command"
   Show-Usage
   exit 2
@@ -70,7 +71,8 @@ $serverUrl = Get-EnvDefault "AI_ARCHIVE_SERVER" "https://ai-archive.cuizhaoyang.
 $configPath = Get-EnvDefault "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
 $openClawRoot = Get-EnvDefault "AI_ARCHIVE_OPENCLAW_ROOT" (Join-Path $env:USERPROFILE ".openclaw")
 $codexRoot = Get-EnvDefault "AI_ARCHIVE_CODEX_ROOT" (Join-Path $env:USERPROFILE ".codex")
-$claudeRoot = Get-EnvDefault "AI_ARCHIVE_CLAUDE_CODE_ROOT" (Join-Path $env:USERPROFILE ".claude")
+$claudeHome = Get-EnvDefault "CLAUDE_CONFIG_DIR" (Join-Path $env:USERPROFILE ".claude")
+$claudeRoot = Get-EnvDefault "AI_ARCHIVE_CLAUDE_CODE_ROOT" (Join-Path $claudeHome "projects")
 $grokBuildRoot = Get-EnvDefault "AI_ARCHIVE_GROK_BUILD_ROOT" (Get-EnvDefault "GROK_HOME" (Join-Path $env:USERPROFILE ".grok"))
 if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $env:AI_ARCHIVE_GROK_BUILD_ROOT = $grokBuildRoot }
 $recentDays = Get-EnvDefault "AI_ARCHIVE_SAFE_RECENT_DAYS" "14"
@@ -80,18 +82,41 @@ $maxMessages = Get-EnvDefault "AI_ARCHIVE_SAFE_MAX_MESSAGES" "12000"
 $delayMs = Get-EnvDefault "AI_ARCHIVE_SYNC_DELAY_MS" "750"
 $env:NODE_OPTIONS = "--max-old-space-size=4096 $($env:NODE_OPTIONS)".Trim()
 
+if ($commandName -eq "status") {
+  $statusPage = Join-Path (Split-Path -Parent $configPath) "sync-status.html"
+  if (Test-Path -LiteralPath $statusPage -PathType Leaf) { Invoke-Item -LiteralPath $statusPage }
+  else { Write-Host "首次运行同步代理后将生成本地状态页。" }
+  exit 0
+}
+
 if ($commandName -in @("pair", "re-pair") -and (Test-Path -LiteralPath $configPath)) {
   & (Join-Path $scriptDir "repair-windows-sync-pairing.ps1") -ServerUrl $serverUrl -ConfigPath $configPath
   exit $LASTEXITCODE
 }
 
 if (-not (Test-Path -LiteralPath $configPath)) {
-  $pairCode = Read-Host "请在 Web 设备页生成配对码并输入"
+  $pairCode = Read-Host "请在 Web 设备页选择「本地同步代理」生成配对码并输入"
   if ([string]::IsNullOrWhiteSpace($pairCode)) { throw "Pairing code is required." }
   $pairArgs = @($AgentPath, "pair", "--server", $serverUrl, "--code", $pairCode, "--openclaw-root", $openClawRoot, "--codex-root", $codexRoot)
   if (Test-Path -LiteralPath $claudeRoot) { $pairArgs += @("--claude-code-root", $claudeRoot) }
   if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $pairArgs += @("--grok-build-root", $grokBuildRoot) }
   Invoke-Checked $node.Source $pairArgs
+} else {
+  # Older pairings recorded an empty array when Claude was not installed yet.
+  $existing = Get-Content -LiteralPath $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  if (-not $existing.claudeCodeRoots) {
+    $existing | Add-Member -NotePropertyName claudeCodeRoots -NotePropertyValue @([IO.Path]::GetFullPath($claudeRoot)) -Force
+    $pending = "$configPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+      [IO.File]::WriteAllText($pending, "", (New-Object Text.UTF8Encoding($false)))
+      Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath $configPath)
+      [IO.File]::WriteAllText($pending, ($existing | ConvertTo-Json -Depth 100), (New-Object Text.UTF8Encoding($false)))
+      [IO.File]::Replace($pending, $configPath, [NullString]::Value)
+    } finally {
+      if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending }
+    }
+    Write-Host "已为现有配对补上 Claude Code 会话目录：$claudeRoot"
+  }
 }
 
 $safeArgs = @("--recent-days", $recentDays, "--max-files", $maxFiles, "--max-file-mb", $maxFileMb, "--max-messages", $maxMessages, "--delay-ms", $delayMs)
@@ -112,6 +137,6 @@ switch ($commandName) {
   "rebuild-all" { Invoke-Checked $node.Source @($AgentPath, "full-rebuild", "--delay-ms", $delayMs); exit 0 }
 }
 
-& (Join-Path $scriptDir "install-windows-sync-task.ps1")
+& (Join-Path $scriptDir "install-windows-sync-task.ps1") -AgentPath $AgentPath
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Write-Host "后台同步已安装并启动。"

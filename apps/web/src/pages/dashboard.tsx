@@ -1,3 +1,4 @@
+import { formatTaskTime } from "../shared-ui.js";
 import type { DashboardResponse, DashboardOrganization, DashboardTextStats, ReliabilitySummary } from "../api-types.js";
 import { recentActiveProjects } from "../recent-projects";
 import { Link } from "react-router-dom";
@@ -233,7 +234,7 @@ export function Dashboard() {
             data.recentReports.map((report) => (
               <Link className="report-link" key={report.id} to={`/reports/${report.id}`}>
                 <strong>{report.title}</strong>
-                <span>{new Date(report.createdAt).toLocaleString()}</span>
+                <span>{formatTaskTime(report.createdAt)}</span>
               </Link>
             ))
           ) : (

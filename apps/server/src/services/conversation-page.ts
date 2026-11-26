@@ -1,10 +1,12 @@
+import { currentRevisionId } from "./conversation-list-query.js";
 import { desc, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import { stripInternalConversationMetadata, type CaptureMessage } from "@ai-archive/contracts";
 import { db } from "../db.js";
 import { conversationRevisions, type ArchiveReviewSummary } from "../schema.js";
 import { literalContainsPattern } from "./search-pattern.js";
 
-type PageQuery = { messageLimit: number; messageOffset: number; messageOrdinal?: number | undefined };
+type PageQuery = { messageLimit: number; messageOffset: number; messageOrdinal?: number | undefined; presentationOrdinal?: number | undefined; countBody?: boolean };
+type Reader = Pick<typeof db, "execute">;
 type Entry = {
   ordinal: number; storedOrdinal: number | null; category?: string; observationKind?: string | null;
   physical: Record<string, unknown> | null; variant: CaptureMessage | null;
@@ -70,6 +72,61 @@ function referencedEntries(revisionId: string, entries: SQL): SQL {
     order by entry.ordinal`;
 }
 
+async function loadCodexTranscriptPage(tx: Reader, revision: { id: string; storageKind: string }, total: number, query: PageQuery) {
+  // Codex has no reviewed source projection. Legacy deltas inherit the nearest
+  // physical row for each ordinal, just as when hydrating a message.
+  const physical = revision.storageKind === "delta" ? sql`
+    with recursive ${storageChain(revision.id)}
+    select distinct on (m.ordinal) m.id, m.ordinal, m.role from messages m
+    join storage_chain c on c.id = m.revision_id order by m.ordinal, c.depth
+  ` : sql`select id, ordinal, role from messages where revision_id = ${revision.id}`;
+  // Plain text counts immediately. Only markup/whitespace candidates need the
+  // same envelope stripping as the renderer. Never read folded tool payloads.
+  const candidates = await tx.execute<{ ordinal: number; possible_envelope: string | null }>(sql`
+    select m.ordinal, case when left(s.content, 1) ~ '[<[:space:]]' then s.content end as possible_envelope
+    from (${physical}) m join message_segments s on s.message_id = m.id
+    where m.ordinal >= 0 and m.ordinal < ${total} and m.role not in ('tool','system')
+      and s.type not in ('tool_status','reasoning') and octet_length(s.content) > 0
+    order by m.ordinal`);
+  const body: number[] = [];
+  for (const row of candidates) {
+    if (body.at(-1) !== row.ordinal && (row.possible_envelope === null || stripInternalConversationMetadata(row.possible_envelope))) {
+      body.push(row.ordinal);
+    }
+  }
+  const limit = query.messageLimit;
+  const target = query.messageOrdinal;
+  let offset = query.messageOffset;
+  if (target !== undefined) {
+    // Tools after the 50th body belong to that body's page. Leading tools
+    // belong to page one, including conversations containing only tools.
+    const next = body.findIndex(ordinal => ordinal > target);
+    const preceding = Math.max(0, (next < 0 ? body.length : next) - 1);
+    offset = Math.floor(preceding / limit) * limit;
+  }
+  if (offset >= body.length) offset = Math.floor(Math.max(0, body.length - 1) / limit) * limit;
+  const selected = body.slice(offset, offset + limit);
+  let cursor = offset === 0 ? 0 : body[offset]!;
+  const end = body[offset + limit] ?? total;
+  const processRanges: Array<{ first: number; last: number }> = [];
+  for (const ordinal of selected) {
+    if (cursor < ordinal) processRanges.push({ first: cursor, last: ordinal - 1 });
+    cursor = ordinal + 1;
+  }
+  if (cursor < end) processRanges.push({ first: cursor, last: end - 1 });
+  const processOrdinal = target !== undefined && target < total && !selected.includes(target) ? target : undefined;
+  const ordinals = processOrdinal === undefined ? selected : [...selected, processOrdinal];
+  const entries = sql`select ordinal, ordinal as stored_ordinal, null::int as variant_index,
+    null::text as category, null::text as observation_kind from unnest(${sql.param(ordinals)}::int[]) ordinal`;
+  const rows = ordinals.length ? await tx.execute<Entry>(referencedEntries(revision.id, entries)) : [];
+  const hydrated = rows.filter(row => row.physical).map(row => hydrateEntry(row, revision.id, true));
+  return {
+    messages: hydrated.filter(row => row.ordinal !== processOrdinal), processRanges,
+    processTarget: processOrdinal === undefined ? null : hydrated.find(row => row.ordinal === processOrdinal) ?? null,
+    messagePagination: { total: body.length, limit, offset, hasMore: offset + limit < body.length },
+  };
+}
+
 export async function loadCurrentConversationPage(conversationId: string, query: PageQuery) {
   return db.transaction(async tx => {
     // Large historical evidence belongs to the separately paginated endpoint.
@@ -80,14 +137,17 @@ export async function loadCurrentConversationPage(conversationId: string, query:
       archiveReview: sql<ArchiveReviewSummary | null>`(${conversationRevisions.archiveReview} - 'unresolvedWarnings') ||
         jsonb_build_object('unresolvedWarnings', '[]'::jsonb,
           'unresolvedWarningCount', jsonb_array_length(coalesce(${conversationRevisions.archiveReview} -> 'unresolvedWarnings', '[]'::jsonb)))`,
-    }).from(conversationRevisions).where(eq(conversationRevisions.conversationId, conversationId))
-      .orderBy(desc(conversationRevisions.isAccumulated), desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-        desc(conversationRevisions.capturedAt), desc(conversationRevisions.createdAt), desc(conversationRevisions.id)).limit(1);
+    }).from(conversationRevisions).where(eq(conversationRevisions.id,currentRevisionId(conversationId))).limit(1);
     if (!revision) return null;
     const projected = revision.archiveReview !== null;
     const total = Number(revision.presentationMessageCount ?? revision.messageCount);
+    if (query.countBody && !projected) {
+      return { revision, ...await loadCodexTranscriptPage(tx, revision, total, query) };
+    }
     let offset = query.messageOffset;
-    if (query.messageOrdinal !== undefined) {
+    if (projected && query.presentationOrdinal !== undefined) {
+      offset = Math.floor(query.presentationOrdinal / query.messageLimit) * query.messageLimit;
+    } else if (query.messageOrdinal !== undefined) {
       let targetOrdinal = query.messageOrdinal;
       if (projected) {
         const [target] = await tx.execute<{ ordinal: number }>(sql`
@@ -125,9 +185,7 @@ export async function loadConversationEvidencePage(conversationId: string, input
 }) {
   return db.transaction(async tx => {
     const [revision] = await tx.select({ id: conversationRevisions.id })
-      .from(conversationRevisions).where(eq(conversationRevisions.conversationId, conversationId))
-      .orderBy(desc(conversationRevisions.isAccumulated), desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-        desc(conversationRevisions.capturedAt), desc(conversationRevisions.createdAt), desc(conversationRevisions.id)).limit(1);
+      .from(conversationRevisions).where(eq(conversationRevisions.id,currentRevisionId(conversationId))).limit(1);
     if (!revision) return { items: [], pagination: { total: 0, ...input, hasMore: false }, warnings: [] };
     const order = sql`case category when 'inactive' then 0 when 'resolved' then 1 else 2 end, ordinal`;
     const observationRows = sql`select *, (row_number() over (order by ${order}) - 1)::int as page_ordinal

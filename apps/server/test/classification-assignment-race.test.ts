@@ -23,6 +23,12 @@ vi.mock("../src/db.js", async () => {
   const fields = new Map(Object.entries(getTableColumns(schema.conversationProjects))
     .map(([field, column]) => [column.name, field]));
   return { db: {
+    execute: async () => {
+      const {revision,messages} = await mocks.archive();
+      return [{conversationId:"00000000-0000-4000-8000-000000000010",revisionId:revision.id,
+        title:revision.capturedTitle,provider:"codex",capturedAt:revision.capturedAt,archiveUpdatedAt:revision.capturedAt,
+        samples:messages.map((m:{ordinal:number;role:string;segments:{content:string}[]})=>({ordinal:m.ordinal,role:m.role,content:m.segments[0]!.content}))}];
+    },
     select: () => ({
       from: (table: unknown) => {
         const rows = table === schema.conversations ? [{
@@ -76,7 +82,6 @@ vi.mock("../src/services/settings.js", () => ({
   getBooleanSetting: vi.fn(async () => false),
   getNumberSetting: vi.fn(async (_key: string, fallback: number) => fallback),
 }));
-vi.mock("../src/services/revision-storage.js", () => ({ loadCurrentConversationArchive: mocks.archive }));
 vi.mock("../src/services/redaction.js", () => ({ loadEnabledCustomRedactionRules: async () => [], redactForCloud: async (text: string) => ({ text, replacements: 0 }) }));
 vi.mock("../src/services/llm.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/llm.js")>(),

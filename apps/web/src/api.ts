@@ -1,3 +1,5 @@
+import { invalidateLoads } from "./load-cache.js";
+
 export class ApiError extends Error {
   constructor(
     message: string,
@@ -50,6 +52,7 @@ export async function api<T>(
     if (init.signal?.aborted || (error && typeof error === "object" && "name" in error && error.name === "AbortError")) throw error;
     throw new ApiError("网络连接失败，请检查网络或稍后重试", 0);
   }
+  if (response.status === 401 || (response.ok && !["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase()))) invalidateLoads();
   if (!response.ok) {
     const payload: unknown = await response.json().catch(() => null);
     throw new ApiError(responseError(response.status, response.statusText, payload), response.status,

@@ -1,13 +1,19 @@
 #!/bin/sh
 set -eu
+umask 077
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COMPOSE_FILE=${COMPOSE_FILE:-"$ROOT_DIR/deploy/docker-compose.yml"}
 ENV_FILE=${ENV_FILE:-"$ROOT_DIR/deploy/.env"}
 BACKUP_ROOT=${BACKUP_ROOT:-"/volume1/backup/ai-conversation-archive"}
-STAMP=$(date +%Y-%m-%d_%H%M%S)
 DAY=$(date +%u)
 MONTH_DAY=$(date +%d)
+mode=${BACKUP_MODE:-full}
+case "$mode" in
+  scheduled) if [ "$DAY" = 7 ] || [ "$MONTH_DAY" = 01 ]; then mode=full; else mode=facts; fi ;;
+  full|facts) ;;
+  *) echo "Unknown BACKUP_MODE: $mode" >&2; exit 2 ;;
+esac
 
 docker_cli() {
   if docker info >/dev/null 2>&1; then
@@ -22,24 +28,68 @@ docker_cli() {
   return 127
 }
 
-mkdir -p "$BACKUP_ROOT/daily" "$BACKUP_ROOT/weekly" "$BACKUP_ROOT/monthly"
-
 [ -f "$ENV_FILE" ] || { echo "Compose environment not found: $ENV_FILE" >&2; exit 1; }
+if [ -z "${BACKUP_NAS_OUTBOX+x}" ]; then
+  BACKUP_NAS_OUTBOX=$(sed -n 's/^BACKUP_NAS_OUTBOX=//p' "$ENV_FILE" | tail -n 1 | sed 's/^"//; s/"$//')
+fi
+destination_root=$BACKUP_ROOT
+period=daily
+if [ -n "$BACKUP_NAS_OUTBOX" ]; then
+  destination_root=$BACKUP_NAS_OUTBOX
+  [ -d "$destination_root" ] || { echo "NAS outbox unavailable: $destination_root" >&2; exit 1; }
+  period=${BACKUP_CLASS:-daily}
+  case "$period:$mode" in daily:*|pre-upgrade:full) ;; *) echo "Invalid backup class or mode" >&2; exit 2 ;; esac
+fi
+mkdir -p "$destination_root/$period"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$destination_root/.backup.lock"
+  flock -x 9
+fi
+STAMP=$(date +%Y-%m-%d_%H%M%S)
 
+name="archive_$STAMP.dump"
+set --
+if [ "$mode" = facts ]; then
+  name="archive_${STAMP}-facts.dump"
+  set -- --exclude-table-data=public.conversation_search_chunks \
+    --exclude-table-data=public.conversation_search_documents \
+    --exclude-table-data=public.conversation_search_terms \
+    --exclude-table-data=public.conversation_search_term_buckets
+fi
+LATEST="$destination_root/$period/$name"
+[ ! -e "$LATEST" ] || { echo "Backup already exists: $LATEST" >&2; exit 1; }
+partial=$(mktemp "$destination_root/$period/.archive-XXXXXX")
+archive_partial=
+trap 'rm -f "$partial"; if [ -n "$archive_partial" ]; then rm -f "$archive_partial"; fi' EXIT
 docker_cli compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
   pg_dump -U "${POSTGRES_USER:-archive}" -d "${POSTGRES_DB:-archive}" \
-  --format=custom --no-owner --no-privileges > "$BACKUP_ROOT/daily/archive_$STAMP.dump"
+  --format=custom --no-owner --no-privileges "$@" > "$partial"
 
-LATEST="$BACKUP_ROOT/daily/archive_$STAMP.dump"
-[ "$DAY" = "7" ] && cp "$LATEST" "$BACKUP_ROOT/weekly/archive_$STAMP.dump"
-[ "$MONTH_DAY" = "01" ] && cp "$LATEST" "$BACKUP_ROOT/monthly/archive_$STAMP.dump"
+archive_full() {
+  mkdir -p "$1"
+  if [ -e "$1/$name" ]; then cmp -s "$partial" "$1/$name"; return; fi
+  if ! ln "$partial" "$1/$name" 2>/dev/null; then
+    archive_partial=$(mktemp "$1/.archive-XXXXXX")
+    cp "$partial" "$archive_partial"
+    cmp -s "$partial" "$archive_partial" || return 1
+    mv "$archive_partial" "$1/$name"
+    archive_partial=
+  fi
+}
 
 prune_count() {
-  find "$1" -type f -name '*.dump' | sort -r | awk -v keep="$2" 'NR > keep' |
+  find "$1" -type f -name 'archive_*.dump' | sort -r | awk -v keep="$2" 'NR > keep' |
     while IFS= read -r old_backup; do rm -f "$old_backup"; done
 }
 
-prune_count "$BACKUP_ROOT/daily" 7
-prune_count "$BACKUP_ROOT/weekly" 4
-prune_count "$BACKUP_ROOT/monthly" 12
+if [ "$period" = daily ] && [ "$mode" = full ] && [ "$DAY" = 7 ]; then
+  archive_full "$destination_root/weekly"
+  if [ -z "$BACKUP_NAS_OUTBOX" ]; then prune_count "$destination_root/weekly" 4; fi
+fi
+if [ "$period" = daily ] && [ "$mode" = full ] && [ "$MONTH_DAY" = 01 ]; then
+  archive_full "$destination_root/monthly"
+  if [ -z "$BACKUP_NAS_OUTBOX" ]; then prune_count "$destination_root/monthly" 12; fi
+fi
+mv "$partial" "$LATEST"
+if [ -z "$BACKUP_NAS_OUTBOX" ]; then prune_count "$destination_root/daily" 7; fi
 echo "Backup complete: $LATEST"

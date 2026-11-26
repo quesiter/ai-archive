@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
 if (![22, 24].includes(nodeMajor)) {
@@ -17,6 +18,9 @@ const checks = [
   { id: "launchers", label: "Launcher Regression Tests", args: ["test:launchers"] },
   { id: "audit", label: "Production Dependency Audit", args: ["audit", "--prod"] },
   { id: "build", label: "Production Build", args: ["build"] },
+  { id: "sync-bundle", label: "Packaged Antigravity WAL Sync", args: [
+    "--filter", "@ai-archive/openclaw-sync", "exec", "vitest", "run", "test/transcript-watcher.test.ts", "-t", "Antigravity", "--maxWorkers=1",
+  ], env: { AI_ARCHIVE_TEST_BUNDLE: fileURLToPath(new URL("../apps/openclaw-sync/dist/index.cjs", import.meta.url)) } },
 ];
 
 if (process.env.RELEASE_QUALIFICATION_E2E === "true") {
@@ -36,7 +40,7 @@ for (const check of checks) {
     cwd: process.cwd(),
     encoding: "utf8",
     shell: process.platform === "win32",
-    env: process.env,
+    env: { ...process.env, ...check.env },
   });
   const passed = result.status === 0;
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
@@ -65,11 +69,11 @@ const report = {
   scope: "automated-checks-only",
   productionReady: false,
   manualChecks: [
-    "Fresh PostgreSQL migration 0000 → 0030",
+    "Fresh PostgreSQL migration 0000 → 0035",
     "V2.2 production-shaped database migration to the current release",
     "Windows 10/11 portable package smoke",
     "macOS LaunchAgent package smoke",
-    "Chrome fixtures and eight live adapters",
+    "Chrome fixtures and live site adapters",
     "SMTP delivery against deployment provider",
     "Configured LLM connection and quota behavior",
     "Backup → restore drill on a disposable environment",

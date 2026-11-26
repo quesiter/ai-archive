@@ -29,13 +29,9 @@ export function buildSourceDeviceOptionsQuery(): SQL {
     from ${conversations} join lateral (
       select ${sourceDeviceKeySql()} as device_key,
         btrim(regexp_replace(normalize(${devices.name}, NFKC), '[[:space:]]+', ' ', 'g')) as device_name
-      from ${conversationRevisions}
-      left join ${devices} on ${devices.id} = ${conversationRevisions.sourceDeviceId}
-      where ${conversationRevisions.conversationId} = ${conversations.id}
-      order by ${conversationRevisions.isAccumulated} desc,
-        (${conversationRevisions.completeness} = 'complete') desc,
-        ${conversationRevisions.capturedAt} desc, ${conversationRevisions.createdAt} desc,
-        ${conversationRevisions.id} desc limit 1
+      from conversation_summaries summary join ${conversationRevisions} on ${conversationRevisions.id}=summary.revision_id
+      left join ${devices} on ${devices.id}=${conversationRevisions.sourceDeviceId}
+      where summary.conversation_id=${conversations.id}
     ) current_revision on true
     where ${conversations.deletedAt} is null and ${mainConversationFilter()}
     group by current_revision.device_key order by (current_revision.device_key = 'unrecorded'), name

@@ -1,6 +1,6 @@
 {
   "name": "@ai-archive/extension",
-  "version": "2.5.2",
+  "version": "2.5.8",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
-import { captureRuns, conversationRevisions, conversations } from "../src/schema.js";
 
 const mocks = vi.hoisted(() => ({
   rows: [] as unknown[][],
+  execute: vi.fn(),
   queries: [] as Array<{ table?: unknown; fields?: Record<string, unknown>; where?: unknown }>,
   loadArchive: vi.fn(),
   completeStructured: vi.fn(),
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../src/db.js", async () => {
   const { sql } = await import("drizzle-orm");
-  return { db: { select: (fields?: Record<string, unknown>) => {
+  return { db: { execute:mocks.execute, select: (fields?: Record<string, unknown>) => {
     const entry = { fields } as (typeof mocks.queries)[number];
     mocks.queries.push(entry);
     const query = {
@@ -27,7 +27,7 @@ vi.mock("../src/db.js", async () => {
     return query;
   } } };
 });
-vi.mock("../src/services/revision-storage.js", () => ({ loadCurrentConversationArchive: mocks.loadArchive }));
+
 vi.mock("../src/services/llm.js", async (original) => ({ ...await original<typeof import("../src/services/llm.js")>(), completeStructured: mocks.completeStructured }));
 vi.mock("../src/services/redaction.js", () => ({ redactForCloud: async (text: string) => ({ text }) }));
 
@@ -47,10 +47,18 @@ const message = (content: string, ordinal: number, createdAt: Date, sourceCreate
 });
 const archive = () => ({ revision, messages: [message("Included history", 0, receiptAt), message("End boundary message", 1, windowEnd), message("Future addition with old source time", 2, futureAt)] });
 
+function materialRow(inWindow=false) {
+  const samples = archive().messages.filter(m=>!inWindow || m.createdAt<=windowEnd)
+    .map(m=>({role:m.role,ordinal:m.ordinal,content:m.segments[0]!.content}));
+  return {conversationId:conversation.id,revisionId:revision.id,title:revision.capturedTitle,provider:"chatgpt",
+    capturedAt:futureAt,archiveUpdatedAt:futureAt,projectId:null,projectName:"未归类",tags:[],samples};
+}
+
 beforeEach(() => {
   mocks.rows.length = 0;
   mocks.queries.length = 0;
-  mocks.loadArchive.mockReset().mockResolvedValue(archive());
+  mocks.execute.mockReset();
+  mocks.execute.mockResolvedValue([materialRow()]);
   mocks.completeStructured.mockReset().mockResolvedValue({ currentContextMarkdown: "### 当前目标\n\nChecked context" });
 });
 
@@ -58,40 +66,34 @@ describe("mutable archive analysis materials", () => {
   it("uses the archive snapshot's title, timestamp and body and considers changed receipt arrival time", async () => {
     mocks.rows.push([conversation]);
     const material = await loadConversationMaterial("one");
-    expect(mocks.loadArchive).toHaveBeenCalledWith("one");
+    expect(mocks.execute).toHaveBeenCalledOnce();
     expect(material).toMatchObject({ revisionId: "fixed-archive", title: "Snapshot title", capturedAt: futureAt, archiveUpdatedAt: futureAt });
     expect(material?.text).toContain("Future addition with old source time");
-    const field = mocks.queries.find((query) => query.table === conversations)?.fields?.archiveUpdatedAt;
-    const sql = new PgDialect().sqlToQuery(field as never).sql;
-    expect(sql).toContain('max("capture_runs"."created_at")');
+    const sql = new PgDialect().sqlToQuery(mocks.execute.mock.calls[0]![0]).sql;
+    expect(sql).toContain("select max(cr.created_at)");
     expect(sql).toContain("->>'unchanged'");
-    expect(sql).toContain("<> 'true'");
+    expect(sql).toMatch(/<>\s*'true'/);
   });
 
   it("keeps receipt-window activity after the archive advances and excludes messages first archived later", async () => {
-    mocks.rows.push(
-      [{ conversationId: "one", capturedAt: receiptAt }, { conversationId: "one", capturedAt: windowStart }],
-      [], [conversation], [], [],
-    );
+    mocks.execute.mockResolvedValueOnce([{id:"one",at:receiptAt}]).mockResolvedValueOnce([materialRow(true)]);
     const materials = await loadWindowMaterials(windowStart, windowEnd);
     expect(materials).toHaveLength(1);
     expect(materials[0]).toMatchObject({ revisionId: "fixed-archive", capturedAt: receiptAt.toISOString(), title: "Snapshot title" });
     expect(materials[0]?.content).toContain("Included history");
     expect(materials[0]?.content).toContain("End boundary message");
     expect(materials[0]?.content).not.toContain("Future addition");
-    const query = mocks.queries.find((item) => item.table === captureRuns && item.fields?.capturedAt);
-    const where = new PgDialect().sqlToQuery(query!.where as never);
-    expect(where.params).toContain("complete");
-    expect(where.params).toContain("partial");
-    expect(where.sql).toContain('"capture_runs"."captured_at" >=');
-    expect(where.sql).toContain('"capture_runs"."captured_at" <');
+    const query = new PgDialect().sqlToQuery(mocks.execute.mock.calls[0]![0]);
+    expect(query.sql).toContain("status in ('complete','partial')");
+    expect(query.params).toContain(windowStart.toISOString());
+    expect(query.params).toContain(windowEnd.toISOString());
+    expect(mocks.execute).toHaveBeenCalledTimes(2);
   });
 
   it("retains a historic import without successful receipts through its revision-time fallback", async () => {
-    mocks.rows.push([], [{ conversationId: "one", capturedAt: receiptAt }], [conversation], [], []);
-    expect((await loadWindowMaterials(windowStart, windowEnd))[0]?.capturedAt).toBe(receiptAt.toISOString());
-    const query = mocks.queries.find((item) => item.table === conversationRevisions);
-    expect(new PgDialect().sqlToQuery(query!.where as never).sql).toContain("not exists");
+    mocks.execute.mockResolvedValueOnce([{id:"one",at:receiptAt}]).mockResolvedValueOnce([materialRow(true)]);
+    expect((await loadWindowMaterials(windowStart,windowEnd))[0]?.capturedAt).toBe(receiptAt.toISOString());
+    expect(new PgDialect().sqlToQuery(mocks.execute.mock.calls[0]![0]).sql).toContain("not exists");
   });
 });
 
@@ -121,7 +123,7 @@ describe("project context uses the current archive", () => {
     const output = await generateProjectContext("project", { ai: false });
     expect(output?.markdown).toContain("Initial canonical metadata");
     expect(output?.markdown).not.toContain("Obsolete title");
-    expect(mocks.loadArchive).not.toHaveBeenCalled();
+    expect(mocks.execute).not.toHaveBeenCalled();
     expect(mocks.completeStructured).not.toHaveBeenCalled();
   });
 });

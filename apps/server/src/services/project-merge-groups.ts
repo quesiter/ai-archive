@@ -3,6 +3,7 @@ import {
   type MergeCandidate,
   type MergeCandidateProject,
 } from "./project-merge-candidates.js";
+import { projectDirectoryIdentity, projectDirectoryMatchReason } from "./project-merge-directories.js";
 
 export interface MergeCandidateGroup {
   id: string;
@@ -47,13 +48,19 @@ export function groupProjectMergeCandidates(
     const ordered = candidate.projects.map((project) => ({ ...project, id: project.id.toLowerCase() }))
       .sort((left, right) => left.id.localeCompare(right.id)) as [MergeCandidateProject, MergeCandidateProject];
     if (ordered[0].id === ordered[1].id || ordered.some((project) => project.conversationCount <= 0)) continue;
+    const directoryIdentity = projectDirectoryIdentity(ordered[0], ordered[1]);
+    if (directoryIdentity === "different") continue;
+    const eligible: MergeCandidate = directoryIdentity === "same"
+      ? { ...candidate, score: 100, level: "high", source: "local", reasons: [projectDirectoryMatchReason(ordered[0]), ...candidate.reasons] }
+      : candidate;
     const id = projectPairKey(ordered.map((project) => project.id));
     if (ignored.has(id)) continue;
     const previous = edges.get(id);
-    const preferred = !previous || candidate.score > previous.score ||
-      (candidate.score === previous.score && candidate.source === "ai" && previous.source !== "ai")
-      ? candidate : previous;
-    const reasons = [...new Set([...(previous?.reasons ?? []), ...candidate.reasons])].sort();
+    const preferred = !previous || eligible.score > previous.score ||
+      (eligible.score === previous.score && eligible.source === "ai" && previous.source !== "ai")
+      ? eligible : previous;
+    const reasons = [...new Set([...(previous?.reasons ?? []), ...eligible.reasons])].sort((left, right) =>
+      Number(right.startsWith("来源工作目录相同：")) - Number(left.startsWith("来源工作目录相同：")) || left.localeCompare(right, "zh-CN"));
     edges.set(id, { ...preferred, id, projects: ordered, reasons });
     for (const project of ordered) projects.set(project.id, project);
     const [left, right] = ordered.map((project) => project.id) as [string, string];
@@ -70,7 +77,12 @@ export function groupProjectMergeCandidates(
     if (covered.has(seed.id)) continue;
     const members = seed.projects.map((project) => project.id);
     let pool = new Set([...adjacency.get(members[0]!)!]
-      .filter((id) => adjacency.get(members[1]!)!.has(id)));
+      .filter((id) => adjacency.get(members[1]!)!.has(id))
+      // Keep the confirmed directory cluster reviewable on its own. Unknown
+      // members can still enter a later semantic group, without consuming this
+      // deterministic match and reducing its confidence to the weakest edge.
+      .filter((id) => seed.score !== 100 ||
+        projectDirectoryIdentity(seed.projects[0], projects.get(id)!) === "same"));
 
     while (members.length < MAX_GROUP_SIZE && pool.size) {
       const choices = [...pool].map((id) => {
@@ -118,6 +130,7 @@ export function groupProjectMergeCandidates(
       }),
     });
   }
-  return groups.sort((left, right) => right.projects.length - left.projects.length ||
+  return groups.sort((left, right) => Number(right.score === 100) - Number(left.score === 100) ||
+    right.projects.length - left.projects.length ||
     right.score - left.score || left.id.localeCompare(right.id));
 }

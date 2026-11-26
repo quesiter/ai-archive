@@ -46,6 +46,8 @@ const EnvSchema = z
     IMPORT_INBOX: z.string().default("./data/imports/inbox"),
     IMPORT_PROCESSED: z.string().default("./data/imports/processed"),
     IMPORT_FAILED: z.string().default("./data/imports/failed"),
+    BACKUP_DIR: z.string().default("./data/backups"),
+    EMBEDDING_MODEL: z.string().trim().default(""),
     RESTORE_STAGING: z.string().default("./data/restores"),
     RESTORE_FAILED_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
     IMPORT_PROCESSED_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),

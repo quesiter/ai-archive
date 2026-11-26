@@ -1,3 +1,4 @@
+import { captureOrigins } from "./lib/adapters/definitions";
 import { defineConfig } from "wxt";
 import { readFileSync } from "node:fs";
 
@@ -25,23 +26,6 @@ function hostPermissionPattern(origin: string): string {
   return `${url.protocol}//${host}/*`;
 }
 
-const aiOrigins = [
-  "https://chatgpt.com/*",
-  "https://chat.openai.com/*",
-  "https://gemini.google.com/*",
-  "https://grok.com/*",
-  "https://www.doubao.com/*",
-  "https://doubao.com/*",
-  "https://yuanbao.tencent.com/*",
-  "https://agent.minimax.io/*",
-  "https://agent.minimaxi.com/*",
-  "https://chat.deepseek.com/*",
-  "https://qianwen.com/*",
-  "https://www.qianwen.com/*",
-  "https://www.kimi.com/*",
-  "https://kimi.com/*",
-];
-
 export default defineConfig({
   modules: ["@wxt-dev/module-react"],
   hooks: {
@@ -60,10 +44,10 @@ export default defineConfig({
     version,
     version_name: `V${version}`,
     incognito: "split",
-    permissions: ["storage", "alarms", "tabs"],
+    permissions: ["storage", "alarms", "tabs", "scripting"],
     optional_host_permissions: [
       hostPermissionPattern(archiveServerOrigin),
-      ...aiOrigins,
+      ...captureOrigins,
     ],
     icons: {
       16: "icon/16.png",

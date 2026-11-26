@@ -1,20 +1,55 @@
+import { ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, TextSearch } from "lucide-react";
+import { HighlightText } from "../message-search.js";
+import { useDialogs } from "../dialogs.js";
 import type { Conversation, ProjectOption, Tag, SavedSearch, ProviderCount } from "../api-types.js";
-import { useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
-import { api, jsonBody } from "../api.js";
+import { api, ApiError, jsonBody } from "../api.js";
 import { buildConversationListSearch, countActiveConversationListFilters, filterConversationTags } from "../conversation-list.js";
 import { sourceDeviceFilterLabel, sourceDeviceLabel } from "../source-device.js";
 import { conversationArchiveHref } from "../conversation-archive.js";
 import { ConversationSubagentLink } from "../conversation-lineage.js";
-import { PageEnvelope, useLoad, Loading, ErrorBanner, Pagination, PageHeader, sourceLabels, captureModeLabels, triggerReasonLabels, formatCount, providerCountsFromRows, providerLabelWithCount, downloadResponse } from "../shared-ui.js";
+import { formatTaskTime, instanceTimeZone, errorText, useLoad, Loading, ErrorBanner, PageHeader, sourceLabels, captureModeLabels, triggerReasonLabels, formatCount, providerCountsFromRows, providerLabelWithCount, downloadResponse } from "../shared-ui.js";
 
 export function Conversations() {
+  const dialogs = useDialogs();
+  const listTime = useMemo(() => new Intl.DateTimeFormat("zh-CN", {
+    dateStyle: "short", timeStyle: "short", hour12: false, timeZone: instanceTimeZone,
+  }), [instanceTimeZone]);
   const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => {
+    if (location.state?.focusSearch) document.getElementById("conversation-search")?.focus();
+  }, [location.key, location.state]);
+  useEffect(() => {
+    function move(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.defaultPrevented || event.isComposing ||
+        !["j", "k"].includes(event.key) || document.querySelector("dialog[open]") ||
+        (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])"))) return;
+      const links = Array.from(document.querySelectorAll<HTMLAnchorElement>(".conversation-main-link"));
+      if (!links.length) return;
+      event.preventDefault();
+      const index = links.indexOf(document.activeElement as HTMLAnchorElement);
+      const next = index < 0 ? (event.key === "j" ? 0 : links.length - 1) : Math.min(links.length - 1, Math.max(0, index + (event.key === "j" ? 1 : -1)));
+      links[next]?.focus();
+    }
+    window.addEventListener("keydown", move);
+    return () => window.removeEventListener("keydown", move);
+  }, []);
   const [searchParams, setSearchParams] = useSearchParams();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [tagQuery, setTagQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [matchingCount, setMatchingCount] = useState<number | null>(null);
+  const [batchPanel, setBatchPanel] = useState<"project" | "tags" | "export" | null>(null);
+  const pageCheckRef = useRef<HTMLInputElement>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [selectingAll, setSelectingAll] = useState(false);
+  const selectionRequest = useRef(0);
+  const anchor = useRef<string | null>(null);
+  const selectedCount = matchingCount ?? selectedIds.size;
   const [batchProjectId, setBatchProjectId] = useState("");
   const [batchTagId, setBatchTagId] = useState("");
   const [batchMessage, setBatchMessage] = useState("");
@@ -36,9 +71,12 @@ export function Conversations() {
   const limit = 100;
   const rawOffset = Number(searchParams.get("offset") ?? 0);
   const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  const cursor = searchParams.get("cursor") ?? "";
+  const trail: string[] = Array.isArray(location.state?.cursorTrail) ? location.state.cursorTrail : [];
   const conversationQuery = {
     limit,
     offset,
+    ...(offset ? {} : { paginationMode: "cursor" as const, cursor }),
     q,
     provider,
     source,
@@ -53,19 +91,19 @@ export function Conversations() {
   const conversationSearch = buildConversationListSearch(conversationQuery);
   const state = useLoad(
     () =>
-      api<PageEnvelope<Conversation>>(
+      api<{items: Conversation[]; pagination: { limit: number; hasMore: boolean; nextCursor?: string | null }}>(
         `/api/v1/conversations?${conversationSearch}`,
       ),
-    [conversationSearch],
+    [conversationSearch], `/api/v1/conversations?${conversationSearch}`,
   );
   const providerCountsState = useLoad(
     () => api<ProviderCount[]>("/api/v1/conversations/provider-counts"),
-    [],
+    [], "/api/v1/conversations/provider-counts",
   );
-  const sourceDevicesState = useLoad(() => api<Array<{ key: string; name: string; count: number }>>("/api/v1/conversations/source-devices"), []);
-  const projectsState = useLoad(() => api<ProjectOption[]>("/api/v1/projects/options"), []);
-  const tagsState = useLoad(() => api<Tag[]>("/api/v1/tags"), []);
-  const savedSearchesState = useLoad(() => api<SavedSearch[]>("/api/v1/saved-searches"), []);
+  const sourceDevicesState = useLoad(() => api<Array<{ key: string; name: string; count: number }>>("/api/v1/conversations/source-devices"), [], "/api/v1/conversations/source-devices");
+  const projectsState = useLoad(() => api<ProjectOption[]>("/api/v1/projects/options"), [], "/api/v1/projects/options");
+  const tagsState = useLoad(() => api<Tag[]>("/api/v1/tags"), [], "/api/v1/tags");
+  const savedSearchesState = useLoad(() => api<SavedSearch[]>("/api/v1/saved-searches"), [], "/api/v1/saved-searches");
 
 
   function updateQuery(next: Record<string, string | number>) {
@@ -95,10 +133,15 @@ export function Conversations() {
     if (merged.from) params.set("from", String(merged.from));
     if (merged.to) params.set("to", String(merged.to));
     if (Number(merged.offset) > 0) params.set("offset", String(merged.offset));
+    setSelectedSavedSearchId("");
     setSearchParams(params);
   }
 
   const conversations = state.data?.items ?? [];
+  const pageSelected = conversations.length > 0 && (matchingCount !== null || conversations.every(item => selectedIds.has(item.id)));
+  useEffect(() => {
+    if (pageCheckRef.current) pageCheckRef.current.indeterminate = !pageSelected && selectedIds.size > 0;
+  }, [pageSelected, selectedIds, state.data, state.loading, state.error]);
   const providerCounts = providerCountsFromRows(providerCountsState.data);
   const providerTotal = Object.values(providerCounts).reduce(
     (sum, value) => sum + value,
@@ -114,14 +157,15 @@ export function Conversations() {
   const activeFilterCount = countActiveConversationListFilters(conversationQuery);
 
   function resetFilters() {
+    setSelectedSavedSearchId("");
     setSearchParams(new URLSearchParams());
   }
 
   async function saveCurrentSearch() {
-    const name = window.prompt("为当前搜索条件命名");
+    const name = await dialogs.prompt("为当前搜索条件命名");
     if (!name?.trim()) return;
     const query = Object.fromEntries(
-      [...searchParams.entries()].filter(([key]) => key !== "offset"),
+      [...searchParams.entries()].filter(([key]) => !["offset", "cursor"].includes(key)),
     );
     try {
       await api("/api/v1/saved-searches", {
@@ -130,90 +174,138 @@ export function Conversations() {
       });
       savedSearchesState.reload();
     } catch (reason) {
-      setBatchMessage(reason instanceof Error ? reason.message : String(reason));
+      setBatchError(errorText(reason));
     }
   }
 
   async function deleteSavedSearch() {
     if (!selectedSavedSearchId) return;
     const saved = savedSearchesState.data?.find((item) => item.id === selectedSavedSearchId);
-    if (!window.confirm(`删除常用视图“${saved?.name ?? "未命名"}”？`)) return;
+    if (!await dialogs.confirm(`删除常用视图“${saved?.name ?? "未命名"}”？`, "删除视图", true)) return;
     try {
       await api(`/api/v1/saved-searches/${selectedSavedSearchId}`, { method: "DELETE" });
       setSelectedSavedSearchId("");
       savedSearchesState.reload();
     } catch (reason) {
-      setBatchMessage(reason instanceof Error ? reason.message : String(reason));
+      setBatchError(errorText(reason));
     }
   }
 
-  function toggleSelected(id: string) {
-    setSelectedIds((current) => {
-      const next = new Set(current);
-      next.has(id) ? next.delete(id) : next.add(id);
-      return next;
+  const filter = Object.fromEntries([...new URLSearchParams(conversationSearch)]
+    .filter(([key]) => !["limit", "offset", "cursor", "paginationMode"].includes(key)));
+  const selection = matchingCount === null ? { conversationIds: [...selectedIds] } : { filter, expectedCount: matchingCount };
+  function clearSelection() {
+    ++selectionRequest.current;
+    setSelectingAll(false);
+    setBatchPanel(null);
+    setMatchingCount(null);
+    setSelectedIds(new Set());
+    anchor.current = null;
+  }
+  useEffect(() => {
+    clearSelection();
+    setBatchMessage("");
+    setBatchError("");
+    return () => { ++selectionRequest.current; };
+  }, [conversationSearch]);
+  async function selectAll() {
+    const request = ++selectionRequest.current;
+    setSelectingAll(true);
+    setBatchError("");
+    try {
+      const { count } = await api<{count: number}>("/api/v1/conversations/batch/count", { method: "POST", ...jsonBody({ filter }) });
+      if (request === selectionRequest.current) { setMatchingCount(count > 0 ? count : null); setSelectedIds(new Set()); }
+    } catch (reason) {
+      if (request === selectionRequest.current) setBatchError(errorText(reason));
+    } finally {
+      if (request === selectionRequest.current) setSelectingAll(false);
+    }
+  }
+
+  function toggleSelected(id: string, shift: boolean) {
+    if (matchingCount !== null) return;
+    const fromIndex = conversations.findIndex(item => item.id === anchor.current);
+    const toIndex = conversations.findIndex(item => item.id === id);
+    const ids = shift && fromIndex >= 0
+      ? conversations.slice(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex) + 1).map(item => item.id) : [id];
+    anchor.current = id;
+    setSelectedIds(current => {
+      const result = new Set(current);
+      for (const entry of ids) { if (current.has(id)) result.delete(entry); else result.add(entry); }
+      return result;
     });
   }
 
-  async function batchProject() {
-    if (!selectedIds.size) return;
-    setBatchError(""); setBatchMessage("");
-    await api("/api/v1/conversations/batch/project", {
-      method: "POST",
-      ...jsonBody({ conversationIds: [...selectedIds], projectId: batchProjectId || null }),
-    });
-    setBatchMessage(`已更新 ${selectedIds.size} 个会话的项目`);
-    state.reload();
+  function goPage(forward: boolean) {
+    if (offset) { updateQuery({ offset: Math.max(0, offset + (forward ? limit : -limit)) }); return; }
+    const next = forward ? state.data?.pagination.nextCursor : trail.at(-1);
+    const params = new URLSearchParams(searchParams);
+    if (next) params.set("cursor", next); else params.delete("cursor");
+    setSearchParams(params, { state: { cursorTrail: forward ? [...trail, cursor] : trail.slice(0, -1) } });
   }
 
-  async function batchTags(operation: "add" | "remove") {
-    if (!selectedIds.size || !batchTagId) return;
-    setBatchError(""); setBatchMessage("");
-    await api("/api/v1/conversations/batch/tags", {
-      method: "POST",
-      ...jsonBody({ conversationIds: [...selectedIds], tagIds: [batchTagId], operation }),
-    });
-    setBatchMessage(`已${operation === "add" ? "添加" : "移除"}标签`);
-    state.reload();
+  async function batchChange(kind: "project" | "tags" | "delete", details: Record<string, unknown>, action: string) {
+    if (!selectedCount || batchBusy) return;
+    const scope = matchingCount === null ? "选中的会话" : "符合当前筛选的会话";
+    if (!await dialogs.confirm(`将对 ${selectedCount} 个${scope}执行“${action}”。${kind === "delete" ? "移入回收站后可在 30 天内恢复。" : ""}`, action, kind === "delete")) return;
+    setBatchBusy(true); setBatchError(""); setBatchMessage("");
+    try {
+      await api(`/api/v1/conversations/batch/${kind}`, { method: "POST", ...jsonBody({ ...selection, ...details }) });
+      setBatchMessage(`已对 ${selectedCount} 个会话执行“${action}”`);
+      clearSelection(); state.reload();
+    } catch (reason) {
+      if (matchingCount !== null && reason instanceof ApiError && reason.status === 409) clearSelection();
+      setBatchError(errorText(reason));
+    } finally { setBatchBusy(false); }
   }
 
   async function batchExport(format: "csv" | "md" | "xlsx") {
-    if (!selectedIds.size || batchExportFormat) return;
-    const conversationIds = [...selectedIds];
-    setBatchExportFormat(format);
-    setBatchError("");
-    setBatchMessage(`正在生成 ${conversationIds.length} 个会话的 ${format.toUpperCase()} 文件，内容较多时请稍候…`);
+    if (!selectedCount || batchExportFormat) return;
+    if (!await dialogs.confirm(`导出所选的 ${selectedCount} 个会话为 ${format.toUpperCase()} 文件？`, "导出")) return;
+    setBatchExportFormat(format); setBatchError("");
+    setBatchMessage(`正在生成 ${selectedCount} 个会话的 ${format.toUpperCase()} 文件…`);
     try {
-      await downloadResponse(
-        `/api/v1/conversations/batch/export?format=${format}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ conversationIds }),
-        },
-        `已选会话-${conversationIds.length}.${format}`,
-      );
-      setBatchMessage(`${format.toUpperCase()} 文件已生成并发起下载，请查看浏览器下载列表。`);
-    } catch (reason) {
-      setBatchMessage("");
-      setBatchError(`导出失败：${reason instanceof Error ? reason.message : String(reason)}`);
-    } finally {
-      setBatchExportFormat(null);
-    }
+      await downloadResponse(`/api/v1/conversations/batch/export?format=${format}`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(selection) },
+        `已选会话-${selectedCount}.${format}`);
+      setBatchMessage(`${format.toUpperCase()} 文件已生成，请查看浏览器下载列表。`);
+    } catch (reason) { setBatchMessage(""); setBatchError(errorText(reason)); }
+    finally { setBatchExportFormat(null); }
+  }
+
+  const extraFilters = activeFilterCount - Number(Boolean(provider)) - Number(Boolean(q));
+  function pager(compact = false) {
+    if (!cursor && !offset && !state.data?.pagination.hasMore) return null;
+    return (
+      <div className={compact ? "conversation-pagination pager-compact" : "conversation-pagination"} role="group" aria-label="会话翻页">
+        <button className="page-step" title={cursor && !trail.length ? "首页" : "上一页"} disabled={state.loading || (!cursor && !offset)} onClick={() => goPage(false)}>
+          <ChevronLeft aria-hidden="true" /><span>{cursor && !trail.length ? "首页" : "上一页"}</span>
+        </button>
+        <button className="page-step" title="下一页" disabled={state.loading || !state.data?.pagination.hasMore} onClick={() => goPage(true)}>
+          <span>下一页</span><ChevronRight aria-hidden="true" />
+        </button>
+      </div>
+    );
   }
 
   return (
-    <>
-      <PageHeader title="会话" subtitle="主列表展示主会话，子代理收纳在所属会话中" actions={<div className="button-group"><Link className="button-link secondary small" to="/recapture">批量补采</Link><button className="secondary small" disabled={state.loading} onClick={() => { state.reload(); providerCountsState.reload(); sourceDevicesState.reload(); }}>刷新</button></div>} />
+    <div className="conversation-page">
+      <PageHeader title="会话" subtitle={providerCountsState.data
+        ? `共 ${formatCount(providerTotal)} 个主会话 · 子代理归入所属会话`
+        : "子代理归入所属会话"} actions={<div className="button-group">
+        <Link className="list-header-action" to={`/search?${new URLSearchParams(q ? { q } : {})}`}><TextSearch aria-hidden="true" />消息检索与问答</Link>
+        <button className="list-header-action" disabled={state.loading} onClick={() => { state.reload(); providerCountsState.reload(); sourceDevicesState.reload(); }}><RefreshCw aria-hidden="true" />刷新</button>
+      </div>} />
+      <div className="conversation-workspace">
       <section className="conversation-filter-panel" aria-label="会话筛选">
-        <div className="conversation-filter-grid">
+        <div className="conversation-filter-bar">
           <form className="conversation-filter-search" role="search" aria-label="搜索全部会话" onSubmit={(event) => {
             event.preventDefault();
             const form = new FormData(event.currentTarget);
             updateQuery({ q: String(form.get("q") ?? "").trim(), offset: 0 });
           }}>
-            <label className="conversation-filter-field" htmlFor="conversation-search">
-              <span>关键词</span>
+            <label className="query-input" htmlFor="conversation-search">
+              <Search aria-hidden="true" /><span className="visually-hidden">关键词</span>
               <input
                 key={q}
                 id="conversation-search"
@@ -221,7 +313,7 @@ export function Conversations() {
                 type="search"
                 enterKeyHint="search"
                 aria-label="搜索全部会话"
-                placeholder="搜索标题、内容或 Session…"
+                placeholder="搜索标题、正文或会话 ID"
                 defaultValue={q}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)) {
@@ -232,13 +324,13 @@ export function Conversations() {
             </label>
             <button type="submit">搜索</button>
           </form>
-          <label className="conversation-filter-field">
-            <span>平台</span>
+          <label className="conversation-platform">
+            <span className="visually-hidden">平台</span>
             <select
               value={provider}
               onChange={(event) => updateQuery({ provider: event.target.value, offset: 0 })}
             >
-              <option value="">全部平台（{formatCount(providerTotal)}）</option>
+              <option value="">全部平台</option>
               {Object.entries(providerLabels).map(([key]) => (
                 <option key={key} value={key}>
                   {providerLabelWithCount(key, providerCounts)}
@@ -246,6 +338,13 @@ export function Conversations() {
               ))}
             </select>
           </label>
+          <button className="filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="conversation-extra-filters" onClick={() => setFiltersOpen(open => !open)}>
+            <SlidersHorizontal aria-hidden="true" />筛选{extraFilters > 0 && <span>（{extraFilters}）</span>}
+          </button>
+          {pager(true)}
+        </div>
+        <div id="conversation-extra-filters" hidden={!filtersOpen}>
+        <div className="conversation-filter-grid">
           <label className="conversation-filter-field">
             <span>来源</span>
             <select
@@ -415,87 +514,85 @@ export function Conversations() {
               {(savedSearchesState.data ?? []).map((saved) => <option key={saved.id} value={saved.id}>{saved.name}</option>)}
             </select>
             <button className="secondary small" type="button" onClick={() => void saveCurrentSearch()}>保存当前搜索</button>
-            <button className="ghost small" disabled={!selectedSavedSearchId} type="button" onClick={() => void deleteSavedSearch()}>删除视图</button>
-            <span className="conversation-filter-summary">
-              {activeFilterCount ? `已启用 ${activeFilterCount} 项筛选` : "当前显示主会话"}
-            </span>
-            <button
-              type="button"
-              className="secondary small conversation-filter-reset"
-              disabled={!activeFilterCount}
-              onClick={resetFilters}
-            >
-              重置筛选
-            </button>
-            <Pagination
-              loading={state.loading}
-              pagination={state.data?.pagination}
-              onOffsetChange={(nextOffset) => updateQuery({ offset: nextOffset })}
-            />
+            {selectedSavedSearchId && <button className="ghost small" type="button" onClick={() => void deleteSavedSearch()}>删除视图</button>}
           </div>
         </div>
+        </div>
+        {activeFilterCount > 0 && <div className="active-filter-summary">
+          <span>已启用 {activeFilterCount} 项筛选</span><button className="ghost small" onClick={resetFilters}>重置筛选</button>
+        </div>}
       </section>
+      {batchMessage && <p className="conversation-batch-status" role="status">{batchMessage}</p>}
+      <ErrorBanner message={batchError} />
       {state.loading ? (
         <Loading />
       ) : state.error ? (
         <ErrorBanner message={state.error} />
       ) : conversations.length ? (
-        <section className="panel conversation-list-panel">
-          <div className="toolbar conversation-batch-toolbar" aria-label="会话批量操作">
-            <div className="conversation-batch-group">
-            <strong>{selectedIds.size} 个会话已选中</strong>
-            <button className="secondary small" onClick={() => setSelectedIds(new Set(conversations.map((item) => String(item.id))))}>选择本页</button>
-            <button className="secondary small" disabled={!selectedIds.size} onClick={() => setSelectedIds(new Set())}>清空</button>
-            <button className="secondary small" disabled={!selectedIds.size} onClick={() => navigate("/recapture", { state: { conversationIds: [...selectedIds] } })}>补采已选会话</button>
+        <section className="conversation-list-panel" aria-label="会话列表">
+          {selectedCount > 0 && <div className="conversation-batch-toolbar" role="group" aria-label="会话批量操作">
+            <div className="conversation-batch-group selection-summary">
+              <strong aria-live="polite">已选 {formatCount(selectedCount)} 个会话</strong>
+              {matchingCount === null && <button className="ghost small" disabled={batchBusy || selectingAll} onClick={() => void selectAll()}>{selectingAll ? "正在统计…" : "选择全部匹配结果"}</button>}
+              <button className="ghost small" disabled={batchBusy} onClick={() => { clearSelection(); pageCheckRef.current?.focus(); }}>取消选择</button>
             </div>
             <div className="conversation-batch-group">
-            <select aria-label="批量设置项目" value={batchProjectId} onChange={(event) => setBatchProjectId(event.target.value)}>
-              <option value="">待归类</option>
-              {(projectsState.data ?? []).filter((project) => !project.archived).map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
-            </select>
-            <button className="secondary small" disabled={!selectedIds.size} onClick={() => void batchProject().catch((reason) => setBatchError(String(reason)))}>设置项目</button>
+              {([["project", "设置项目"], ["tags", "编辑标签"], ["export", "导出"]] as const).map(([panel, label]) =>
+                <button key={panel} type="button" className="secondary small" disabled={batchBusy} aria-expanded={batchPanel === panel}
+                  aria-controls={batchPanel === panel ? "batch-action-options" : undefined} onClick={() => setBatchPanel(batchPanel === panel ? null : panel)}>{label}</button>)}
+              <button className="secondary small" disabled={batchBusy} onClick={() => navigate("/recapture", { state: selection })}>补采已选会话</button>
+              <button className="batch-delete small" disabled={batchBusy} onClick={() => void batchChange("delete", {}, "移入回收站")}>移入回收站</button>
             </div>
-            <div className="conversation-batch-group">
-            <select aria-label="批量操作标签" aria-describedby="batch-tag-help" value={batchTagId} onChange={(event) => setBatchTagId(event.target.value)}>
-              <option value="">选择标签</option>
-              {tags.map((tag) => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-            </select>
-            <button className="secondary small" title={!selectedIds.size ? "请先勾选会话" : !batchTagId ? "请先选择要添加的标签" : "为已选会话添加此标签"} disabled={!selectedIds.size || !batchTagId} onClick={() => void batchTags("add").catch((reason) => setBatchError(String(reason)))}>添加标签</button>
-            <button className="secondary small" title={!selectedIds.size ? "请先勾选会话" : !batchTagId ? "请先选择要移除的标签" : "从已选会话移除此标签"} disabled={!selectedIds.size || !batchTagId} onClick={() => void batchTags("remove").catch((reason) => setBatchError(String(reason)))}>移除标签</button>
-            </div>
-            <div className="conversation-batch-group" role="group" aria-label="导出已选会话" aria-busy={batchExportFormat !== null}>
-            {(["csv", "md", "xlsx"] as const).map((format) => <button className="secondary small" key={format} title={!selectedIds.size ? "请先勾选会话" : `导出已选会话为 ${format.toUpperCase()}`} disabled={!selectedIds.size || batchExportFormat !== null} onClick={() => void batchExport(format)}>{batchExportFormat === format ? `正在生成 ${format.toUpperCase()}…` : `导出 ${format.toUpperCase()}`}</button>)}
-            </div>
-            <p id="batch-tag-help" className="conversation-batch-help">{!selectedIds.size ? "先勾选会话，再设置项目、操作标签或导出。" : !batchTagId ? "添加或移除标签前，请先在下拉框选择标签。导出无需选择标签。" : "添加或移除只针对已选标签；导出包含已勾选的会话。"}</p>
-          </div>
-          {batchMessage && <p className="conversation-batch-status" role="status">{batchMessage}</p>}
-          <ErrorBanner message={batchError} />
-          <div className="conversation-list-header">
-            <span>会话</span>
-            <span>项目与标签</span>
-            <span>采集</span>
-            <span>状态</span>
-            <span>更新时间</span>
-          </div>
-          <div className="conversation-compact-list">
+            {batchPanel && <div className="conversation-batch-group batch-action-options" id="batch-action-options">
+              {batchPanel === "project" && <>
+                <select aria-label="批量设置项目" value={batchProjectId} onChange={event => setBatchProjectId(event.target.value)}>
+                  <option value="">待归类</option>{(projectsState.data ?? []).filter(project => !project.archived).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
+                </select>
+                <button className="small" disabled={batchBusy} onClick={() => void batchChange("project", { projectId: batchProjectId || null }, `设置项目为${projectsState.data?.find(project => project.id === batchProjectId)?.name ?? "待归类"}`)}>应用项目</button>
+              </>}
+              {batchPanel === "tags" && <>
+                <select aria-label="批量操作标签" value={batchTagId} onChange={event => setBatchTagId(event.target.value)}>
+                  <option value="">选择标签</option>{tags.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
+                </select>
+                {(["add", "remove"] as const).map(operation => {
+                  const verb = operation === "add" ? "添加标签" : "移除标签";
+                  return <button key={operation} className="secondary small" disabled={batchBusy || !batchTagId}
+                    onClick={() => void batchChange("tags", { tagIds: [batchTagId], operation }, `${verb}“${tags.find(tag => tag.id === batchTagId)?.name}”`)}>{verb}</button>;
+                })}
+              </>}
+              {batchPanel === "export" && (["csv", "md", "xlsx"] as const).map(format => <button className="secondary small" key={format}
+                disabled={batchBusy || batchExportFormat !== null} onClick={() => void batchExport(format)}>
+                {batchExportFormat === format ? `正在生成 ${format.toUpperCase()}…` : `导出 ${format.toUpperCase()}`}</button>)}
+            </div>}
+          </div>}
+          <table className="archive-list-table" role="table">
+            <caption className="visually-hidden">会话列表</caption>
+            <colgroup><col className="col-title" /><col className="col-project" /><col className="col-capture" /><col className="col-status" /><col className="col-updated" /></colgroup>
+            <thead role="rowgroup"><tr role="row">
+              <th scope="col" role="columnheader"><div className="list-first-heading">
+                <input type="checkbox" aria-label="选择本页会话" checked={pageSelected}
+                  ref={pageCheckRef}
+                  disabled={batchBusy || selectingAll}
+                  onChange={() => { clearSelection(); if (!pageSelected) setSelectedIds(new Set(conversations.map(item => item.id))); }} />
+                <span className="desktop-heading">会话</span><span className="mobile-heading">选择本页</span>
+              </div></th>
+              <th scope="col" role="columnheader">项目与标签</th>
+              <th scope="col" role="columnheader">采集</th>
+              <th scope="col" role="columnheader">状态</th>
+              <th scope="col" role="columnheader">更新时间</th>
+            </tr></thead>
+            <tbody role="rowgroup">
             {conversations.map((conversation) => {
               const confidence =
                 typeof conversation.projectConfidence === "number"
                   ? `${Math.round(conversation.projectConfidence * 100)}%`
                   : "";
-              const classification = conversation.projectName
-                ? `${conversation.projectName}${
-                    conversation.projectLocked
-                      ? " · 人工"
-                      : confidence
-                        ? ` · AI ${confidence}`
-                        : " · AI"
-                  }`
-                : conversation.suggestedProjectName
-                  ? `建议：${conversation.suggestedProjectName}${
-                      confidence ? ` · ${confidence}` : ""
-                    }`
-                  : "待归类";
+              const projectName = conversation.projectName ?? conversation.suggestedProjectName;
+              const attribution = conversation.projectName
+                ? (conversation.projectLocked ? "人工" : `AI${confidence ? ` ${confidence}` : ""}`)
+                : conversation.suggestedProjectName ? `建议${confidence ? ` ${confidence}` : ""}` : "";
+              const tagNames = conversation.tags?.map(tag => tag.name).join(" · ");
+              const updatedAt = new Date(conversation.updatedAt);
               const revision = conversation.latestRevision;
               const searchHit = conversation.searchHit;
               const completeness =
@@ -504,60 +601,53 @@ export function Conversations() {
                   string
                 >)[String(revision?.completeness)] ?? "未归档";
               return (
-                <div
-                  className="conversation-compact-row"
-                  key={conversation.id}
-                >
-                  <div className="conversation-compact-main">
-                    <input
-                      aria-label={`选择 ${conversation.title || conversation.externalSessionId}`}
-                      checked={selectedIds.has(String(conversation.id))}
-                      onChange={() => toggleSelected(String(conversation.id))}
-                      type="checkbox"
-                    />
-                    <span className="provider-badge">
-                      {providerLabels[conversation.provider as Provider]}
-                    </span>
-                    <div>
+                <tr role="row" className="conversation-compact-row" key={conversation.id} data-selected={matchingCount !== null || selectedIds.has(conversation.id) || undefined}>
+                  <td role="cell" className="record-title-cell"><div className="conversation-compact-main">
+                    <input aria-label={`选择 ${conversation.title || conversation.externalSessionId}`}
+                      checked={matchingCount !== null || selectedIds.has(conversation.id)}
+                      disabled={batchBusy || selectingAll || matchingCount !== null}
+                      onChange={event => toggleSelected(conversation.id, Boolean((event.nativeEvent as MouseEvent).shiftKey))}
+                      type="checkbox" />
+                    <div className="record-title-content">
                       <div className="conversation-title-row">
-                        <Link
-                          className="conversation-main-link"
-                          to={conversationArchiveHref(conversation.id, searchHit, q)}
-                        >
-                          <strong>{conversation.title || conversation.externalSessionId}</strong>
-                        </Link>
+                        <Link className="conversation-main-link" title={conversation.title || conversation.externalSessionId}
+                          to={conversationArchiveHref(conversation.id, searchHit, q)}><strong>{conversation.title || conversation.externalSessionId}</strong></Link>
                         <ConversationSubagentLink conversationId={conversation.id} childCount={conversation.childCount ?? 0} />
                       </div>
-                      <code>{conversation.externalSessionId}</code>
-                      {searchHit?.excerpt && <span className="search-hit"><b>{searchHit.reason}：</b>{searchHit.excerpt}</span>}
-                      {Array.isArray(conversation.tags) && conversation.tags.length > 0 && (
-                        <span className="conversation-tag-line">
-                          {conversation.tags.map((tag) => tag.name).join(" · ")}
-                        </span>
-                      )}
+                      <div className="record-meta">
+                        <span className="record-platform" data-provider={conversation.provider}>{providerLabels[conversation.provider as Provider] ?? conversation.provider}</span>
+                        <span>{formatCount(revision?.messageCount ?? 0)} 条消息</span>
+                      </div>
+                      {q && conversation.title && conversation.externalSessionId.toLowerCase().includes(q.toLowerCase()) && <code className="record-id">{conversation.externalSessionId}</code>}
+                      {searchHit?.excerpt && <span className="search-hit"><b>{searchHit.reason}：</b><HighlightText text={searchHit.excerpt} query={q} /></span>}
+                      {q && <Link className="all-message-hits" to={`/conversations/${conversation.id}?${new URLSearchParams({ reader: "find", find: q })}`}>查看会话内全部命中</Link>}
                     </div>
-                  </div>
-                  <span className="conversation-project-label">{classification}</span>
-                  <div className="conversation-capture-cell">
+                  </div></td>
+                  <td role="cell" className="record-project-cell">
+                    <span className="record-project" title={projectName ?? undefined}>{projectName || "待归类"}</span>
+                    <div className="record-project-meta">{attribution && <span className="record-attribution">{attribution}</span>}
+                      {tagNames && <span className="record-tags" title={tagNames}>{tagNames}</span>}
+                    </div>
+                  </td>
+                  <td role="cell" className="record-capture-cell">
                     <span>{captureModeLabels[String(revision?.captureMode)] ?? "未记录"}</span>
-                    <small>{triggerReasonLabels[String(revision?.triggerReason)] ?? "自动采集"}</small>
-                    <small>{sourceDeviceLabel(revision)}</small>
-                  </div>
-                  <div className="conversation-status-cell">
-                    <span className={`pill ${revision?.completeness}`}>
-                      {completeness}
-                    </span>
-                    <span>累计 {revision?.messageCount ?? 0} 条</span>
-                  </div>
-                  <time>{new Date(conversation.updatedAt).toLocaleString()}</time>
-                </div>
+                    <small title={`${sourceDeviceLabel(revision)} · ${triggerReasonLabels[String(revision?.triggerReason)] ?? "自动采集"}`}>
+                      {sourceDeviceLabel(revision)} · {triggerReasonLabels[String(revision?.triggerReason)] ?? "自动采集"}
+                    </small>
+                  </td>
+                  <td role="cell" className="record-status-cell"><span className={`record-status ${revision?.sourceContentPending ? "partial" : revision?.completeness ?? ""}`}>{completeness}</span></td>
+                  <td role="cell" className="record-time-cell"><time dateTime={conversation.updatedAt} title={formatTaskTime(conversation.updatedAt)}>{Number.isFinite(updatedAt.getTime()) ? listTime.format(updatedAt) : "—"}</time></td>
+                </tr>
               );
             })}
-          </div>
+            </tbody>
+          </table>
+          <footer className="list-pagination"><span>本页 {formatCount(conversations.length)} 个会话</span>{pager()}</footer>
         </section>
       ) : (
-        <p className="empty-state">没有匹配的会话</p>
+        <div className="empty-state"><p>没有匹配的会话</p>{activeFilterCount ? <button className="secondary" onClick={resetFilters}>清除筛选</button> : <Link className="button-link" to="/devices">连接采集设备</Link>}</div>
       )}
-    </>
+      </div>
+    </div>
   );
 }

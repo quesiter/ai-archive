@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { normalizedProjectDirectories, projectDirectoryIdentity, projectDirectoryMatchReason } from "./project-merge-directories.js";
 
 export interface MergeCandidateProject {
   id: string;
@@ -7,6 +8,7 @@ export interface MergeCandidateProject {
   conversationCount: number;
   conversations: Array<{ id: string; title: string }>;
   tags: string[];
+  workingDirectories?: string[];
 }
 
 export interface MergeCandidate {
@@ -141,6 +143,7 @@ export function projectCatalogFingerprint(projects: MergeCandidateProject[]): st
     name: project.name,
     description: project.description,
     conversationCount: project.conversationCount,
+    workingDirectories: normalizedProjectDirectories(project),
     tags: [...new Set(project.tags)].sort(),
     conversations: project.conversations.map((item) => ({ id: item.id, title: item.title }))
       .sort((a, b) => a.id.localeCompare(b.id) || a.title.localeCompare(b.title)),
@@ -157,6 +160,7 @@ function indexedPotentialPairs(prepared: Array<{
   descriptionTerms: Set<string>;
   exactDescriptionKey: string;
   substantiveTitles: Map<string, string>;
+  directoryKey: string;
 }>): Set<number> {
   const size = prepared.length;
   const pairs = new Set<number>();
@@ -177,6 +181,7 @@ function indexedPotentialPairs(prepared: Array<{
   addExactGroups((row) => row.core.length >= 4 ? [row.core] : []);
   addExactGroups((row) => row.exactDescriptionKey ? [row.exactDescriptionKey] : []);
   addExactGroups((row) => row.substantiveTitles.keys());
+  addExactGroups((row) => row.directoryKey ? [row.directoryKey] : []);
 
   function addSharedTerms(termsFor: (row: typeof prepared[number]) => Set<string>, minimum: number): void {
     const index = new Map<string, number[]>();
@@ -218,19 +223,23 @@ export function findProjectMergeCandidates(
 ): MergeCandidate[] {
   const ordered = [...new Map(projects.map((project) => [project.id.toLocaleLowerCase("en-US"), project])).values()]
     .sort((a, b) => a.id.toLocaleLowerCase("en-US").localeCompare(b.id.toLocaleLowerCase("en-US")));
-  const prepared = ordered.map((project) => ({
-    project,
-    core: compact(nameCore(project.name)),
-    nameTerms: terms(nameCore(project.name)),
-    descriptionTerms: terms(project.description),
-    exactDescriptionKey: compact(project.description).length >= 12
-      ? compact(project.description) : "",
-    substantiveDescription: substantive(project.description),
-    titleTerms: terms(project.conversations.map((item) => item.title).join("\n")),
-    substantiveTitles: new Map(project.conversations
-      .filter((item) => compact(item.title).length >= 8 && substantive(item.title))
-      .map((item) => [compact(item.title), item.title])),
-  }));
+  const prepared = ordered.map((project) => {
+    const directories = normalizedProjectDirectories(project);
+    return {
+      project,
+      directoryKey: directories.length ? JSON.stringify(directories) : "",
+      core: compact(nameCore(project.name)),
+      nameTerms: terms(nameCore(project.name)),
+      descriptionTerms: terms(project.description),
+      exactDescriptionKey: compact(project.description).length >= 12
+        ? compact(project.description) : "",
+      substantiveDescription: substantive(project.description),
+      titleTerms: terms(project.conversations.map((item) => item.title).join("\n")),
+      substantiveTitles: new Map(project.conversations
+        .filter((item) => compact(item.title).length >= 8 && substantive(item.title))
+        .map((item) => [compact(item.title), item.title])),
+    };
+  });
   const candidates: MergeCandidate[] = [];
   for (const encodedPair of indexedPotentialPairs(prepared)) {
     const a = Math.floor(encodedPair / prepared.length);
@@ -239,6 +248,8 @@ export function findProjectMergeCandidates(
     const right = prepared[b]!;
     const id = projectPairKey([left.project.id, right.project.id]);
     if (ignoredPairs.has(id)) continue;
+    const directoryIdentity = projectDirectoryIdentity(left.project, right.project);
+    if (directoryIdentity === "different") continue;
     const reasons: string[] = [];
     let score = 0;
     const nameOverlap = overlap(left.nameTerms, right.nameTerms);
@@ -271,7 +282,10 @@ export function findProjectMergeCandidates(
       score = Math.max(score, 77) + (score ? 3 : 0);
       reasons.push("最近会话中的具体主题重合，并与项目名称或说明相互印证。");
     }
-    if (score < 75 || conflictingIdentity(left.project, right.project)) continue;
+    if (directoryIdentity === "same") {
+      reasons.unshift(projectDirectoryMatchReason(left.project));
+      score = 100;
+    } else if (score < 75 || conflictingIdentity(left.project, right.project)) continue;
     const rightTags = new Set(right.project.tags.map(normalize));
     const sharedTags = [...new Map(left.project.tags
       .filter((tag) => rightTags.has(normalize(tag)))
@@ -289,7 +303,7 @@ export function findProjectMergeCandidates(
       level: score >= 88 ? "high" : "medium",
       reasons,
       sharedTags,
-      score: Math.min(score, 99),
+      score: directoryIdentity === "same" ? 100 : Math.min(score, 99),
       source: "local",
     });
   }

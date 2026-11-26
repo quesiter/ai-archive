@@ -4,8 +4,9 @@ import {
   type CapturePayloadV1,
 } from "@ai-archive/contracts";
 import { defineBackground } from "wxt/utils/define-background";
+import { startSitePermissions, syncSitePermissions } from "../lib/site-permissions";
 import { startBatchBackground } from "../lib/batch-background";
-import { startDeviceHeartbeat } from "../lib/device-heartbeat";
+import { startDeviceHeartbeat, recordAdapterCheck } from "../lib/device-heartbeat";
 import type {
   CaptureUiState,
   ExtensionMessage,
@@ -14,7 +15,8 @@ import type {
 import {
   dueRecords,
   enqueue,
-  listRecords,
+  listOutboxSummaries,
+  uploadBody,
   markAuthRevoked,
   markFailed,
   outboxCount,
@@ -104,15 +106,6 @@ async function setStatus(state: CaptureUiState): Promise<void> {
   });
 }
 
-async function gzipJson(value: unknown): Promise<Blob> {
-  const source = new Blob([JSON.stringify(value)]).stream();
-  if (typeof CompressionStream === "undefined") {
-    return new Blob([JSON.stringify(value)], { type: "application/json" });
-  }
-  const compressed = source.pipeThrough(new CompressionStream("gzip"));
-  return new Response(compressed).blob();
-}
-
 interface FlushResult {
   sent: number;
   remaining: number;
@@ -170,7 +163,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         message: captureMode === "append" ? "正在上传增量采集" : "正在上传完整快照",
         updatedAt: new Date().toISOString(),
       });
-      const body = await gzipJson(record.payload);
+      const body = await uploadBody(record);
       const gzip = body.type !== "application/json";
       const response = await fetch(`${serverUrl}/api/v1/captures`, {
         method: "POST",
@@ -181,6 +174,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
           "Idempotency-Key": record.id,
         },
         body,
+        signal: AbortSignal.timeout(90_000),
       });
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as {
@@ -263,6 +257,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      await recordAdapterCheck(record.payload.provider, error instanceof UploadHttpError ? `HTTP_${error.status}` : "UPLOAD_FAILED").catch(() => {});
       await markFailed(
         record.id,
         message,
@@ -274,12 +269,31 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         provider: record.payload.provider,
         sessionId: record.payload.sessionId,
         captureMode: isDeltaPayload(record.payload) ? "append" : "full",
-        message,
+        message: error instanceof UploadHttpError ? ({
+          400: "服务器未接受这次采集，请检查扩展版本。",
+          403: "服务器拒绝了设备访问，请检查设备授权。",
+          413: "这次采集超出服务器允许的上传大小。",
+          429: "上传请求过于频繁，将稍后重试。",
+        } as Record<number,string>)[error.status] ?? "归档服务暂时无法完成上传，将稍后重试。"
+          : "暂时无法连接归档服务，将稍后重试。",
         updatedAt: new Date().toISOString(),
       });
     }
   }
   return { sent, remaining: await outboxCount(), ...(lastResult ? { lastResult } : {}) };
+}
+
+async function retryQueue(): Promise<FlushResult> {
+  await retryAllRecords();
+  const count = await outboxCount();
+  let sent = 0;
+  let remaining = count;
+  for (let offset = 0; offset < count && remaining > 0; offset += 10) {
+    const batch = await flushOutbox();
+    sent += batch.sent;
+    remaining = batch.remaining;
+  }
+  return { sent, remaining };
 }
 
 export default defineBackground(() => {
@@ -297,8 +311,12 @@ export default defineBackground(() => {
       return undefined;
     }
     const message = rawMessage as ExtensionMessage;
+    if (message.type === "syncSitePermissions") return syncSitePermissions();
     if (message.type === "enqueueCapture") {
       return (async () => {
+        if (sender.tab && sender.url && !await browser.permissions.contains({ origins: [`${new URL(sender.url).origin}/*`] })) {
+          throw new Error("本站采集权限已撤销");
+        }
         const payload = CapturePayloadV1Schema.parse(message.payload);
         const captureId = await enqueue(payload, message.batch);
         captureOutcomes.delete(captureId);
@@ -313,19 +331,18 @@ export default defineBackground(() => {
         return { ...await flushOutbox(false, captureId), captureId };
       })();
     }
+    if (message.type === "adapterCheck") return recordAdapterCheck(message.provider, message.matched ? "matched" : "zero");
+    if (message.type === "getOutboxCount") return outboxCount();
     if (message.type === "captureState") {
       return setStatus(message.state).then(() => ({ ok: true }));
     }
-    if (message.type === "flushOutbox") return flushOutbox(true);
-    if (message.type === "getOutbox") return listRecords();
+    if (message.type === "flushOutbox" || message.type === "retryAllOutbox") return retryQueue();
+    if (message.type === "getOutbox") return listOutboxSummaries();
     if (message.type === "retryOutboxItem") {
-      return retryRecord(message.id).then(() => flushOutbox(true));
+      return retryRecord(message.id).then(() => flushOutbox(false, message.id));
     }
     if (message.type === "removeOutboxItem") {
       return remove(message.id).then(() => ({ ok: true }));
-    }
-    if (message.type === "retryAllOutbox") {
-      return retryAllRecords().then(() => flushOutbox(true));
     }
     if (message.type === "pairDevice") {
       return (async () => {
@@ -362,6 +379,7 @@ export default defineBackground(() => {
     return undefined;
   });
 
+  startSitePermissions();
   startBatchBackground();
   startDeviceHeartbeat();
   void (async () => {

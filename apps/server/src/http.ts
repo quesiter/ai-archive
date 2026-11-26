@@ -1,4 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
+import { db } from "./db.js";
+import { sql } from "drizzle-orm";
+import { sha256 } from "./services/crypto.js";
 import { config } from "./config.js";
 import { authenticateDevice, authenticateWebSession, WEB_SESSION_MAX_AGE } from "./services/auth.js";
 
@@ -10,6 +13,15 @@ export function setWebSessionCookie(reply: FastifyReply, token: string, expiresA
   });
 }
 const SAFE_WEB_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+const READ_ONLY_ARCHIVE_ROUTES = new Set([
+  "/api/v1/conversations",
+  "/api/v1/conversations/:id",
+  "/api/v1/conversations/:id/evidence",
+  "/api/v1/search/messages",
+  "/api/v1/reports",
+  "/api/v1/reports/:id",
+]);
 
 export function bearerToken(request: FastifyRequest): string | undefined {
   const header = request.headers.authorization;
@@ -66,6 +78,21 @@ export async function requireWebUser(
   request: FastifyRequest,
   reply: FastifyReply,
 ): Promise<{ id: string; username: string } | null> {
+  const accessToken = bearerToken(request);
+  if (accessToken?.startsWith("archive_ro_")) {
+    if (request.method !== "GET" || !READ_ONLY_ARCHIVE_ROUTES.has(request.routeOptions.url ?? "")) {
+      await reply.code(403).send({ error: "此令牌仅可读取归档会话、消息搜索和报告" });
+      return null;
+    }
+    const [owner] = await db.execute<{
+      id: string;
+      username: string;
+    }>(sql`select u.id,u.username from archive_access_tokens t
+      join users u on u.id=t.user_id where t.token_hash=${sha256(accessToken)}`);
+    if (owner) return owner;
+    await reply.code(401).send({ error: "只读令牌无效" });
+    return null;
+  }
   const token = request.cookies[SESSION_COOKIE];
   const user = await authenticateWebSession(token, (expiresAt) => {
     if (token) setWebSessionCookie(reply, token, expiresAt);

@@ -19,7 +19,7 @@ describe("logical source device filtering",()=>{
   const query=new PgDialect().sqlToQuery(buildSourceDeviceOptionsQuery());
   expect(query.sql).toContain("group by current_revision.device_key");
   expect(query.sql).toContain("join lateral");
-  expect(query.sql).toContain("limit 1");
+  expect(query.sql).toContain("summary.revision_id");
   expect(query.sql).not.toContain("row_number");
   expect(query.sql).toContain('left join "devices"');
   expect(query.sql).toContain("normalize(");
@@ -29,9 +29,8 @@ describe("logical source device filtering",()=>{
   const query=new PgDialect().sqlToQuery(currentConversationRevisionFilter({sourceDevice:value})!);
   expect(query.sql).toContain("current_revision.source_device_key = ");
   expect(query.sql).toContain("left join devices device");
-  expect(query.sql).toContain('revision.conversation_id = "conversations"."id"');
-  expect(query.sql).toContain("revision.is_accumulated desc");
-  expect(query.sql).toContain("limit 1");
+  expect(query.sql).toContain('summary.conversation_id = "conversations"."id"');
+  expect(query.sql).toContain("revision.id = summary.revision_id");
   expect(query.sql).not.toContain("row_number");
   expect(query.params).toContain(sourceDeviceQueryKey(value));
  });

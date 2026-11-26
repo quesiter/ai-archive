@@ -456,13 +456,12 @@ export interface LightweightConversationFingerprint {
 
 function likelyVirtualizedViewport(
   adapter: AdapterRuntime,
-  messages: ExtractedMessage[],
+  first: HTMLElement | undefined,
 ): boolean {
-  const first = messages[0];
   if (!first) return false;
   const root = adapter.getConversationRoot();
-  if (!root || !root.contains(first.element)) return false;
-  const container = elementScrollContainer(first.element);
+  if (!root || !root.contains(first)) return false;
+  const container = elementScrollContainer(first);
   return container.scrollHeight > container.clientHeight + 80;
 }
 
@@ -471,18 +470,18 @@ export async function lightweightConversationFingerprint(
 ): Promise<LightweightConversationFingerprint | null> {
   const sessionId = adapter.getSessionId();
   if (!sessionId) return null;
-  const messages = adapter.extractVisibleMessages();
-  const last = messages.at(-1);
+  const elements = adapter.findMessageElements();
+  const last = elements.length ? adapter.extractVisibleMessages(elements.slice(-1), elements.length - 1)[0] : undefined;
   return {
     provider: adapter.definition.provider,
     sessionId,
     adapterVersion: adapter.definition.version,
-    messageCount: messages.length,
+    messageCount: elements.length,
     ...(last?.externalMessageId ? { lastMessageId: last.externalMessageId } : {}),
     ...(last ? { lastMessageRole: last.role } : {}),
     ...(last ? { lastMessageTextHash: await messageTextFingerprint(last) } : {}),
     streaming: adapter.isStreaming(),
-    virtualized: likelyVirtualizedViewport(adapter, messages),
+    virtualized: likelyVirtualizedViewport(adapter, elements[0]),
   };
 }
 

@@ -12,6 +12,8 @@ import { config } from "./config.js";
 import { sqlClient } from "./db.js";
 import { activityRoutes } from "./routes/activity.js";
 import { authRoutes } from "./routes/auth.js";
+import { archiveSearchRoutes } from "./routes/search.js";
+import { maintenanceRoutes } from "./routes/maintenance.js";
 import { backupRoutes } from "./routes/backups.js";
 import { captureRoutes } from "./routes/captures.js";
 import { recaptureRoutes } from "./routes/recapture.js";
@@ -68,7 +70,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     skipOnError: false,
   });
   await app.register(multipart, {
-    limits: { fileSize: 2 * 1024 * 1024 * 1024, files: 1 },
+    limits: { fileSize: 512 * 1024 * 1024, files: 1 },
   });
 
   app.addHook("onRequest", async (request, reply) => {
@@ -123,6 +125,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       });
     }
     const allowedDuringRestore =
+      (request.method === "GET" && request.routeOptions.url === "/api/v1/tasks") ||
       request.url.startsWith("/api/v1/auth/") ||
       request.url.startsWith("/api/v1/backups/restores") ||
       request.url.startsWith("/api/v1/system/status");
@@ -212,6 +215,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   await systemStatusRoutes(app);
   await importRoutes(app);
   await backupRoutes(app);
+  await maintenanceRoutes(app);
+  await archiveSearchRoutes(app);
   await reportRoutes(app);
   await reliabilityRoutes(app);
   await savedSearchRoutes(app);

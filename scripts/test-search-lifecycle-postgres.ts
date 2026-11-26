@@ -32,25 +32,35 @@ async function main() {
         segments:[{type:"text",content:ordinal === 299 ? "归档项目 秘甲乙丙" : `历史词条 ${ordinal}`}]}))};
     const receipt = await ingestCapture(source,null);
     assert.equal(await hits("项目"),1); assert.equal(await hits("归档项目"),1);
-    const [tuple] = await sql`select ctid::text as tuple from conversation_search_terms where conversation_id=${receipt.conversationId} and term='历史'`;
+    const {requestSearchRebuild} = await import("../apps/server/src/services/search-rebuild.js");
+    const {rebuildConversationSearchChunks} = await import("../apps/server/src/services/search-chunks.js");
+    const {completeBackgroundTask} = await import("../apps/server/src/services/background-tasks.js");
+    const [first, duplicate] = await Promise.all([requestSearchRebuild(), requestSearchRebuild()]);
+    assert.equal(first.id, duplicate.id);
+    const counts = await Promise.all([rebuildConversationSearchChunks(first.id), rebuildConversationSearchChunks(first.id)]);
+    assert.deepEqual(counts, [300, 300]);
+    assert.equal(await rebuildConversationSearchChunks(first.id), 300);
+    await completeBackgroundTask(first.id, {message:"Rebuild verified"});
+    console.log("PASS concurrent requests reuse one job and concurrent workers resume its committed cursor");
+    const [tuple] = await sql`select ctid::text as tuple from conversation_search_term_buckets where conversation_id=${receipt.conversationId} and terms @> array['历史']`;
     const appended: CaptureSnapshotV1 = {...source,capturedAt:"2026-11-01T01:00:00Z",messages:[...source.messages,
       {ordinal:300,externalMessageId:"new",role:"assistant",segments:[{type:"text",content:"追加优化"}]}]};
     trace.length = 0;
     await ingestCapture(appended,null);
-    const postings = trace.filter(row=>row.query.includes("insert into conversation_search_terms"));
+    const postings = trace.filter(row=>row.query.includes("insert into conversation_search_term_buckets"));
     assert.equal(postings.length,1); assert.ok(!postings[0]!.query.includes("removed"));
     assert.ok(!JSON.stringify(postings[0]!.params).includes("历史"));
-    assert.deepEqual((await sql`select ctid::text as tuple from conversation_search_terms where conversation_id=${receipt.conversationId} and term='历史'`)[0],tuple);
+    assert.deepEqual((await sql`select ctid::text as tuple from conversation_search_term_buckets where conversation_id=${receipt.conversationId} and terms @> array['历史']`)[0],tuple);
     assert.equal(await hits("追加优化"),1);
     console.log("PASS append sends only new terms and preserves old posting tuples");
 
     const backup = await createBackupArchive();
     const parsed = await parseBackupArchive(backup.filename,backup.buffer);
-    assert.ok(!["conversationSearchChunks","conversationSearchDocuments","conversationSearchTerms"].some(key=>key in parsed.tables),"Derived search data must not enter business backups");
-    const before = await sql`select term,conversation_id from conversation_search_terms order by term collate "C",conversation_id`;
+    assert.ok(!["conversationSearchChunks","conversationSearchDocuments","conversationSearchTerms","conversationSearchTermBuckets"].some(key=>key in parsed.tables),"Derived search data must not enter business backups");
+    const before = await sql`select conversation_id,bucket,terms from conversation_search_term_buckets order by conversation_id,bucket`;
     const restored = await restoreBackupArchive(backup.filename,backup.buffer);
     assert.equal(restored.ok,true);
-    assert.deepEqual(await sql`select term,conversation_id from conversation_search_terms order by term collate "C",conversation_id`,before);
+    assert.deepEqual(await sql`select conversation_id,bucket,terms from conversation_search_term_buckets order by conversation_id,bucket`,before);
     assert.equal(await hits("归档项目"),1); assert.equal(await hits("追加优化"),1);
     console.log("PASS backup restore rebuilds identical terms and phrase hits from authoritative chunks");
 
@@ -64,7 +74,7 @@ async function main() {
     console.log("PASS storage redaction rebuilds terms without retaining removed words");
 
     await sql`delete from conversations where id=${receipt.conversationId}`;
-    assert.equal((await sql`select count(*)::int as count from conversation_search_terms`)[0]!.count,0);
+    assert.equal((await sql`select count(*)::int as count from conversation_search_term_buckets`)[0]!.count,0);
     console.log("PASS permanent deletion cascades search metadata and postings");
     const columns = await sql`select column_name from information_schema.columns where table_name='conversation_search_documents'`;
     assert.ok(!columns.some(row=>row.column_name === "content" || row.column_name === "short_cjk_terms"));

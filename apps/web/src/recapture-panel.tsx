@@ -1,12 +1,15 @@
+import { formatTaskTime, instanceTimeZone } from "./shared-ui.js";
+import { useDialogs } from "./dialogs.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { RecaptureJob, RecaptureItemStatus } from "@ai-archive/contracts";
 import { api, ApiError, jsonBody } from "./api.js";
-import { setVisibleInterval } from "./visible-poll.js";
+import { useTaskRefresh } from "./task-tray.js";
 
 const labels: Record<RecaptureItemStatus, string> = { pending: "待处理", running: "正在采集", complete: "已完整", partial: "仍不完整", failed: "失败", skipped: "已跳过" };
 const jobLabels: Record<RecaptureJob["status"], string> = { running: "执行中", paused: "已暂停", completed: "已完成", cancelled: "已终止" };
 interface Device { id: string; name: string; kind: string; revokedAt: string | null; lastSeenAt: string | null; clientVersion?: string | null }
+type FilterSelection = { filter: Record<string, string>; expectedCount: number };
 type RecaptureAction = "pause" | "resume" | "skip_current" | "cancel" | "retry_failed" | "retry_partial" | "retry_skipped";
 const actionLabels: Record<RecaptureAction, string> = { pause: "暂停任务", resume: "继续任务", skip_current: "跳过当前条并继续", cancel: "终止任务", retry_failed: "重试失败条目", retry_partial: "重试不完整条目", retry_skipped: "重试已跳过条目" };
 
@@ -168,9 +171,9 @@ export function createRecaptureController({ onChange, request = api, now = Date.
     poll: () => state.busy ? Promise.resolve(false) : loadJobs(),
     refresh: () => state.busy ? Promise.resolve([]) : Promise.all([loadJobs(true), loadDevices()]),
     selectDevice: (deviceId: string) => update({ deviceId }),
-    create: (all: boolean, selectedIds: string[]) => mutate("新建补采任务", async signal => {
+    create: (all: boolean, selectedIds: string[], selection?: FilterSelection) => mutate("新建补采任务", async signal => {
       const result = await request<{ count: number; excluded: number }>("/api/v1/recapture/jobs", { method: "POST", signal,
-        ...jsonBody({ deviceId: state.deviceId, ...(all ? { allIncomplete: true } : { conversationIds: selectedIds }) }) });
+        ...jsonBody({ deviceId: state.deviceId, ...(all ? { allIncomplete: true } : selection ?? { conversationIds: selectedIds }) }) });
       return `操作已提交：已加入 ${result.count} 条 ChatGPT 会话${result.excluded ? `，另 ${result.excluded} 条不符合补采条件` : ""}。`;
     }),
     action: (jobId: string, action: RecaptureAction) => mutate(actionLabels[action], async signal => {
@@ -190,28 +193,44 @@ export function createRecaptureController({ onChange, request = api, now = Date.
 }
 
 export function RecapturePage() {
+  const dialogs = useDialogs();
   const location = useLocation();
   const selectedIds = Array.isArray(location.state?.conversationIds)
     ? [...new Set<string>(location.state.conversationIds.filter((id: unknown): id is string => typeof id === "string"))]
     : [];
+  const scope = location.state as Partial<FilterSelection> | null;
+  const selection = scope?.filter && typeof scope.expectedCount === "number" && scope.expectedCount > 0
+    ? { filter: scope.filter, expectedCount: scope.expectedCount } : undefined;
+  const selectedCount = selection?.expectedCount ?? selectedIds.length;
   const [state, setState] = useState<RecaptureState>(initialState);
   const controller = useRef<ReturnType<typeof createRecaptureController> | null>(null);
   useEffect(() => {
     const next = createRecaptureController({ onChange: setState });
     controller.current = next;
     void next.start();
-    const timer = setVisibleInterval(() => void next.poll(), 5_000);
-    return () => { clearInterval(timer); next.dispose(); controller.current = null; };
+    return () => { next.dispose(); controller.current = null; };
   }, []);
-  return <RecaptureView state={state} selectedIds={selectedIds}
+  useTaskRefresh("recapture", () => void controller.current?.poll());
+  async function create(all: boolean) {
+    const device = state.devices.find(item => item.id === state.deviceId)?.name ?? "所选设备";
+    const source = all ? "归档中的全部 ChatGPT 不完整会话" : `选中的 ${selectedCount} 个会话`;
+    if (await dialogs.confirm(`将从${source}中筛出符合条件的会话，在“${device}”上逐条补采。每次最多处理 500 个。`, "开始补采")) {
+      await controller.current?.create(all, selectedIds, selection);
+    }
+  }
+  async function act(jobId: string, action: RecaptureAction) {
+    if (action === "cancel" && !await dialogs.confirm("终止此任务的剩余补采？已采集的内容会保留。", "终止任务", true)) return;
+    await controller.current?.action(jobId, action);
+  }
+  return <RecaptureView state={state} selectedIds={selectedIds} selectedCount={selectedCount}
     onRefresh={() => void controller.current?.refresh()}
     onSelectDevice={deviceId => controller.current?.selectDevice(deviceId)}
-    onCreate={all => void controller.current?.create(all, selectedIds)}
-    onAction={(jobId, action) => void controller.current?.action(jobId, action)} />;
+    onCreate={all => void create(all)}
+    onAction={(jobId, action) => void act(jobId, action)} />;
 }
 
-export function RecaptureView({ state, selectedIds, onRefresh, onSelectDevice, onCreate, onAction }: {
-  state: RecaptureState; selectedIds: string[];
+export function RecaptureView({ state, selectedIds, selectedCount = selectedIds.length, onRefresh, onSelectDevice, onCreate, onAction }: {
+  state: RecaptureState; selectedIds: string[]; selectedCount?: number;
   onRefresh: () => void; onSelectDevice: (deviceId: string) => void; onCreate: (all: boolean) => void;
   onAction: (jobId: string, action: RecaptureAction) => void;
 }) {
@@ -263,9 +282,9 @@ export function RecaptureView({ state, selectedIds, onRefresh, onSelectDevice, o
       <div className="toolbar">
         <label>执行设备 <select aria-label="补采执行设备" value={deviceId} disabled={busy || state.devicesLoading} onChange={event => onSelectDevice(event.target.value)}>
           {!devices.length && <option value="">请先配对 Chrome 扩展</option>}
-          {devices.map(device => <option key={device.id} value={device.id}>{device.name}{device.lastSeenAt ? ` · 最近连接 ${new Date(device.lastSeenAt).toLocaleString()}` : " · 尚未连接"}</option>)}
+          {devices.map(device => <option key={device.id} value={device.id}>{device.name}{device.lastSeenAt ? ` · 最近连接 ${formatTaskTime(device.lastSeenAt)}` : " · 尚未连接"}</option>)}
         </select></label>
-        {selectedIds.length > 0 && <button className="secondary small" disabled={busy || loading || state.devicesLoading || !deviceId || active} onClick={() => onCreate(false)}>补采已选会话（{selectedIds.length}）</button>}
+        {selectedCount > 0 && <button className="secondary small" disabled={busy || loading || state.devicesLoading || !deviceId || active} onClick={() => onCreate(false)}>补采已选会话（{selectedCount}）</button>}
         <button className="small" disabled={busy || loading || state.devicesLoading || !deviceId || active} onClick={() => onCreate(true)}>补采全部 ChatGPT 不完整会话</button>
       </div>
       <p className="muted">每次使用一个专用标签页，逐条采集并更新原归档。一次最多 500 条；“全部”不受会话列表筛选条件限制。也可在<Link to="/conversations">会话页</Link>勾选后进入本页补采。</p>
@@ -276,7 +295,7 @@ export function RecaptureView({ state, selectedIds, onRefresh, onSelectDevice, o
     {message && <p role="status">{message}</p>}
     {state.devicesError && <p className="alert error" role="alert" data-error-source="devices">{state.devicesError}</p>}
     {state.actionError && <p className="alert error" role="alert" data-error-source="action">{state.actionError}</p>}
-    {state.jobsError && <p className="alert error" role="alert" data-error-source="jobs">{state.jobsError}{state.lastUpdatedAt !== null && <> 正在显示 {new Date(state.lastUpdatedAt).toLocaleTimeString()} 的任务进度。</>}{state.autoRefreshBlocked ? " 请根据上方原因处理后点击刷新。" : " 页面会自动重试，也可手动刷新。"}</p>}
+    {state.jobsError && <p className="alert error" role="alert" data-error-source="jobs">{state.jobsError}{state.lastUpdatedAt !== null && <> 正在显示 {new Date(state.lastUpdatedAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })} 的任务进度。</>}{state.autoRefreshBlocked ? " 请根据上方原因处理后点击刷新。" : " 页面会自动重试，也可手动刷新。"}</p>}
     <section className="panel recapture-panel" aria-label="当前补采任务">
       <div className="section-title-row"><h2>当前任务{currentJobs.length > 0 ? `（${currentJobs.length}）` : ""}</h2></div>
       {loading ? <p className="muted">正在加载任务…</p> : currentJobs.length ? currentJobs.map(renderJob) : <p className="muted">{state.jobsError && !jobs.length ? "任务进度暂不可用，请刷新重试。" : "暂无进行中的任务。"}</p>}

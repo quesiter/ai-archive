@@ -1,3 +1,4 @@
+import { useDialogs } from "../dialogs.js";
 import type { Tag } from "../api-types.js";
 import { FormEvent, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -19,7 +20,8 @@ export function normalizedTagLabel(value: unknown): string {
 }
 
 export function Tags() {
-  const state = useLoad(() => api<Tag[]>("/api/v1/tags"), []);
+  const dialogs = useDialogs();
+  const state = useLoad(() => api<Tag[]>("/api/v1/tags"), [], "/api/v1/tags");
   const [query, setQuery] = useState("");
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
@@ -85,7 +87,7 @@ export function Tags() {
   }
 
   async function renameTag(tag: Tag) {
-    const name = window.prompt("新标签名称", String(tag.name ?? ""));
+    const name = await dialogs.prompt("新标签名称", String(tag.name ?? ""));
     if (!name?.trim()) return;
     try {
       await api(`/api/v1/tags/${tag.id}`, {
@@ -110,6 +112,7 @@ export function Tags() {
       setMessageTone("error");
       return;
     }
+    if (!await dialogs.confirm(`将“${tag.name}”的关联迁移到“${target.name}”并删除源标签，合并后无法撤销。`, "合并标签", true)) return;
     try {
       await api(`/api/v1/tags/${tag.id}/merge`, {
         method: "POST",
@@ -126,7 +129,7 @@ export function Tags() {
   }
 
   async function deleteTag(tag: Tag) {
-    if (!window.confirm(`删除标签“${tag.name}”？只会删除标签关联，不会删除会话。`)) return;
+    if (!await dialogs.confirm(`删除标签“${tag.name}”？只会删除标签关联，不会删除会话。`, "删除标签", true)) return;
     try {
       await api(`/api/v1/tags/${tag.id}`, { method: "DELETE" });
       setSelectedTagId("");
@@ -183,7 +186,7 @@ export function Tags() {
           />
           <span>{normalizedQuery ? `找到 ${tags.length} 个` : `展示全部 ${tags.length} 个`}</span>
         </div>
-        {message && <div className={`alert ${messageTone}`}>{message}</div>}
+        {message && <div role={messageTone === "error" ? "alert" : "status"} className={`alert ${messageTone}`}>{message}</div>}
         {state.loading ? <Loading label="加载标签中…" /> : state.error ? <ErrorBanner message={state.error} /> : tags.length ? (
           <div className="tag-cloud" aria-label="标签词云">
             {tags.map((tag) => {

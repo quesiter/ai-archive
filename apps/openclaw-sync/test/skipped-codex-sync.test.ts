@@ -90,7 +90,7 @@ async function fixture(captureStatus = 200) {
       "--import", loader, cliPath, "rebuild", "--recent-days", "0", "--max-files", "0", "--delay-ms", "0",
     ], {
       cwd: directory,
-      env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, PATH: directory },
+      env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
       timeout: 20_000,
     }),
   };

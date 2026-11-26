@@ -189,8 +189,8 @@ describe("bounded lineage SQL", () => {
 
   it("chooses the current accumulated archive and samples bounded message rows instead of reading full root history", () => {
     const query = dialect.sqlToQuery(classificationLineageExcerptQuery([parentId, rootId]));
-    expect(query.sql).toContain("revision.is_accumulated desc");
-    expect(query.sql).toContain("revision.completeness = 'complete'");
+    expect(query.sql).toContain("revision.id=summary.revision_id");
+    expect(query.sql).toContain("conversation_summaries summary");
     expect(query.sql).toContain("message.ordinal limit 6");
     expect(query.sql).toContain("message.ordinal desc limit 2");
     expect(query.sql).toContain("message.role = 'assistant'");

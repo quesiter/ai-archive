@@ -1,11 +1,18 @@
+import {
+  Activity, ArchiveRestore, CalendarClock, ChartColumn, ClipboardList,
+  Ellipsis, Folder, House, Inbox, ListTodo, LogOut, MessagesSquare, MonitorSmartphone,
+  Search, Settings as SettingsIcon, Tags as TagsIcon, Trash2, type LucideIcon,
+} from "lucide-react";
 import { lazy, Suspense } from "react";
 import { FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { NavLink, Navigate, Route, Routes, useNavigate } from "react-router-dom";
+import { NavLink, Navigate, Route, Routes, useNavigate, useLocation } from "react-router-dom";
 import { api, ApiError, jsonBody } from "./api.js";
-import { WEB_VERSION, useLoad, Loading, ErrorBanner, setInstanceTimeZone } from "./shared-ui.js";
+import { TaskProvider } from "./task-tray.js";
+import { Modal, WEB_VERSION, useLoad, Loading, ErrorBanner, setInstanceTimeZone } from "./shared-ui.js";
 
 const Dashboard = lazy(() => import("./pages/dashboard.js").then(module => ({ default: module.Dashboard })));
 const Logs = lazy(() => import("./pages/logs.js").then(module => ({ default: module.Logs })));
+const ArchiveSearch = lazy(() => import("./message-search.js").then(module => ({ default: module.ArchiveSearch })));
 const Conversations = lazy(() => import("./pages/conversations.js").then(module => ({ default: module.Conversations })));
 const ConversationDetail = lazy(() => import("./pages/conversation-detail.js").then(module => ({ default: module.ConversationDetail })));
 const Projects = lazy(() => import("./pages/projects.js").then(module => ({ default: module.Projects })));
@@ -91,7 +98,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
       <div className="auth-layout">
         <section className="auth-brand-panel">
           <div className="auth-brand-heading">
-            <img className="auth-brand-logo" src="/brand/logo.png" alt="" />
+            <img className="auth-brand-logo" src="/brand/logo-192.webp" width="104" height="104" alt="" />
             <span className="auth-brand-kicker">个人 AI 知识归档</span>
           </div>
           <div className="auth-brand-copy">
@@ -118,7 +125,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
             {initialized ? (
               <>
                 {bootstrapResult && (
-                  <div className="alert success">
+                  <div className="alert success" role="status">
                     <strong>请立即加入验证器：</strong>
                     <code className="breakable">{bootstrapResult.secret}</code>
                     <details><summary>OTP URI</summary><code className="breakable">{bootstrapResult.otpauthUrl}</code></details>
@@ -146,52 +153,96 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   );
 }
 
-const navigation = [
-  ["/", "总览", "⌂"],
-  ["/conversations", "会话", "◫"],
-  ["/recapture", "批量补采", "⇄"],
-  ["/activity", "活动", "↻"],
-  ["/projects", "项目", "◇"],
-  ["/tags", "标签", "#"],
-  ["/reports", "报告", "▤"],
-  ["/imports", "导入", "⇧"],
-  ["/devices", "设备", "⌘"],
-  ["/logs", "日志", "☰"],
-  ["/trash", "回收站", "⌫"],
-  ["/settings", "设置", "⚙"],
-] as const;
+const navigation: Array<{ group: string; links: Array<[string, string, LucideIcon]> }> = [
+  { group: "工作区", links: [
+    ["/", "总览", House], ["/conversations", "会话", MessagesSquare], ["/search", "检索问答", Search],
+    ["/projects", "项目", Folder], ["/tags", "标签", TagsIcon], ["/reports", "报告", ChartColumn],
+  ] },
+  { group: "采集", links: [
+    ["/recapture", "批量补采", ArchiveRestore], ["/imports", "导入", Inbox], ["/devices", "设备", MonitorSmartphone],
+  ] },
+  { group: "管理", links: [
+    ["/activity", "活动", Activity], ["/logs", "日志", ClipboardList], ["/trash", "回收站", Trash2], ["/settings", "设置", SettingsIcon],
+  ] },
+];
 
 function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
-  return (
+  const [panel, setPanel] = useState<"commands" | "tasks" | "menu" | null>(null);
+  const [query, setQuery] = useState("");
+  const navigate = useNavigate();
+  const location = useLocation();
+  useEffect(() => { setPanel(null); setQuery(""); }, [location.key]);
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat || event.altKey ||
+          document.querySelector("dialog[open]")) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault(); setQuery(""); setPanel("commands"); return;
+      }
+      if (event.metaKey || event.ctrlKey || event.shiftKey ||
+          (event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"))) return;
+      if (event.key === "/") {
+        event.preventDefault();
+        const input = document.querySelector<HTMLInputElement>("main input[type=search]");
+        if (input) input.focus();
+        else navigate("/conversations", { state: { focusSearch: true } });
+      }
+    }
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, [navigate]);
+
+  const commands = navigation.flatMap(group => group.links)
+    .filter(([path, label]) => label.includes(query.trim()) || path.slice(1).includes(query.toLowerCase().trim()));
+  function menu() {
+    return <nav aria-label="主菜单">{navigation.map(group =>
+      <div className="nav-group" key={group.group}><strong>{group.group}</strong>
+        {group.links.map(([to, label, Icon]) => (
+          <NavLink key={to} to={to} end={to === "/"} title={label} onClick={() => setPanel(null)}>
+            <Icon aria-hidden="true" /><span>{label}</span>
+          </NavLink>
+        ))}
+      </div>)}</nav>;
+  }
+  function commandsButton() {
+    return <button className="sidebar-jump" title="快速跳转" aria-keyshortcuts="Control+k Meta+k" onClick={() => { setQuery(""); setPanel("commands"); }}><Search aria-hidden="true" /><span>快速跳转</span><kbd>Ctrl K</kbd></button>;
+  }
+  return <TaskProvider open={panel === "tasks"} close={() => setPanel(null)}>
     <div className="app-shell">
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <aside className="sidebar">
-        <div className="sidebar-brand">
-          <img className="sidebar-brand-mark" src="/brand/logo.png" alt="" />
-          <div className="sidebar-brand-copy">
-            <strong>知言归藏</strong>
-            <small>汇智能之言，成项目之知。</small>
-          </div>
-        </div>
-        <nav aria-label="主菜单">
-          {navigation.map(([to, label, icon]) => (
-            <NavLink key={to} to={to} end={to === "/"} aria-label={label}>
-              <span aria-hidden="true">{icon}</span>{label}
-            </NavLink>
-          ))}
-        </nav>
+        <div className="sidebar-brand"><img className="sidebar-brand-mark" src="/brand/logo-64.webp" alt="" width="38" height="38" />
+          <div className="sidebar-brand-copy"><strong>知言归藏</strong><small>个人 AI 会话归档</small></div></div>
+        {commandsButton()}
+        {menu()}
         <div className="sidebar-meta">
-          <div className="sidebar-version" aria-label={`系统版本 ${WEB_VERSION}`}>
-            <span>系统版本</span>
-            <strong>{WEB_VERSION}</strong>
-          </div>
-          <NavLink className="sidebar-changelog-link" to="/changelog">更新记录</NavLink>
+          <button className="ghost" title="后台任务" onClick={() => setPanel("tasks")}><ListTodo aria-hidden="true" /><span>后台任务</span></button>
+          <NavLink className="sidebar-changelog-link" to="/changelog" title={`更新记录 · ${WEB_VERSION}`}><CalendarClock aria-hidden="true" /><span>更新记录 · {WEB_VERSION}</span></NavLink>
+          <button className="ghost" title="退出登录" onClick={onLogout}><LogOut aria-hidden="true" /><span>退出登录</span></button>
         </div>
-        <button className="ghost" onClick={onLogout}>退出登录</button>
       </aside>
       <main className="content" id="main-content" tabIndex={-1}>{children}</main>
+      <nav className="mobile-tabs" aria-label="移动导航">
+        <NavLink to="/" end><House aria-hidden="true" />总览</NavLink>
+        <NavLink to="/conversations"><MessagesSquare aria-hidden="true" />会话</NavLink>
+        <NavLink to="/projects"><Folder aria-hidden="true" />项目</NavLink>
+        <button onClick={() => setPanel("tasks")}><ListTodo aria-hidden="true" />任务</button>
+        <button onClick={() => setPanel("menu")}><Ellipsis aria-hidden="true" />更多</button>
+      </nav>
+      {panel === "menu" && <Modal title="导航" onClose={() => setPanel(null)}>
+        <div className="drawer-nav">{menu()}{commandsButton()}<NavLink to="/changelog">更新记录</NavLink>
+          <button className="ghost" onClick={onLogout}>退出登录</button></div>
+      </Modal>}
+      {panel === "commands" && <Modal title="快速跳转" onClose={() => setPanel(null)}>
+        <form className="stack" onSubmit={event => { event.preventDefault(); const first = commands[0]; if (first) { setPanel(null); navigate(first[0]); } }}>
+          <label htmlFor="command-query">查找页面<input type="search" id="command-query" data-initial-focus value={query} onChange={event => setQuery(event.target.value)} /></label>
+          <nav aria-label="匹配页面" className="command-links">{commands.map(([path, label]) =>
+            <NavLink key={path} to={path} onClick={() => setPanel(null)}>{label}</NavLink>)}</nav>
+          {!commands.length && <p className="muted">没有匹配的页面</p>}
+        </form>
+      </Modal>}
     </div>
-  );
+  </TaskProvider>;
 }
 
 export default function App() {
@@ -239,6 +290,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Dashboard />} />
         <Route path="/conversations" element={<Conversations />} />
+        <Route path="/search" element={<ArchiveSearch />} />
         <Route path="/recapture" element={<RecapturePage />} />
         <Route path="/conversations/:id" element={<ConversationDetail />} />
         <Route path="/activity" element={<ActivityPage />} />

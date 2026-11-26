@@ -96,8 +96,7 @@ export async function createRecaptureJob(deviceId: string, conversationIds?: str
     const [active] = await tx`select id from recapture_jobs where device_id=${deviceId} and status in ('running','paused')`;
     if (active) fail("该设备已有补采队列，请先完成或取消现有队列");
     const selected = await tx`select c.id,c.external_session_id,c.title from conversations c
-      join lateral (select completeness from conversation_revisions r where r.conversation_id=c.id
-        order by r.is_accumulated desc,r.captured_at desc,r.created_at desc limit 1) r on true
+      join conversation_summaries s on s.conversation_id=c.id join conversation_revisions r on r.id=s.revision_id
       where c.provider='chatgpt' and c.deleted_at is null and r.completeness='partial'
         and c.external_session_id ~ '^[a-zA-Z0-9_-]{8,128}$'
         ${conversationIds ? tx`and c.id in ${tx(conversationIds)}` : tx``}
@@ -181,8 +180,8 @@ export async function nextRecaptureTask(deviceId: string, leaseToken?: string): 
       await tx`update recapture_items i set status='skipped',message='会话已删除或已经完整归档',completed_at=now()
         where i.job_id=${job.id} and i.status='pending' and (
           not exists(select 1 from conversations c where c.id=i.conversation_id and c.deleted_at is null)
-          or (select r.completeness from conversation_revisions r where r.conversation_id=i.conversation_id
-              order by r.is_accumulated desc,r.captured_at desc,r.created_at desc limit 1)='complete')`;
+          or (select r.completeness from conversation_summaries s join conversation_revisions r on r.id=s.revision_id
+              where s.conversation_id=i.conversation_id)='complete')`;
       const safety = await recaptureSafety(tx, job.id);
       const waitMs = recaptureCooldownMs(safety.completed_count, safety.last_completed_at, safety.now_at);
       if (safety.pending_count > 0 && waitMs > 0) {

@@ -172,10 +172,7 @@ export function buildProjectTimelineConversationQuery(
     id: conversationRevisions.id,
     capturedAt: conversationRevisions.capturedAt,
   }).from(conversationRevisions)
-    .where(eq(conversationRevisions.conversationId, conversations.id))
-    .orderBy(desc(conversationRevisions.isAccumulated),
-      desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-      desc(conversationRevisions.capturedAt), desc(conversationRevisions.createdAt), desc(conversationRevisions.id))
+    .where(eq(conversationRevisions.id,sql`(select revision_id from conversation_summaries where conversation_id=${conversations.id})`))
     .limit(1).as("current_revision");
   return executor.select({
     id: conversations.id,
@@ -333,8 +330,17 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/v1/projects/options", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
-    return db.select({ id: projects.id, name: projects.name, archived: projects.archived })
-      .from(projects).orderBy(asc(projects.name));
+    const statistics = liveProjectStatistics();
+    return db
+      .select({
+        id: projects.id,
+        name: projects.name,
+        archived: projects.archived,
+        conversationCount: sql<number>`coalesce(${statistics.conversationCount}, 0)::int`,
+      })
+      .from(projects)
+      .leftJoin(statistics, sql`"project_conversation_stats"."project_id" = ${projects.id}`)
+      .orderBy(asc(projects.name));
   });
 
   app.get("/api/v1/projects/overview", async (request, reply) => {

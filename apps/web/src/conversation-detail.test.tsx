@@ -49,4 +49,34 @@ describe("paged archive presentation", () => {
     const html = render();
     expect(html).toContain('<details id="message-100" class="tool-details hidden-process"');
   });
+
+  it("counts only bodies in the pager and keeps a long process range collapsed without rendering its individual messages", () => {
+    fixture.detail = detail();
+    fixture.detail.messages = fixture.detail.messages.slice(0, 2);
+    fixture.detail.messagePagination = { total: 52, offset: 50, limit: 50, hasMore: false };
+    fixture.detail.processRanges = [{ first: 102, last: 41000 }];
+    const html = render();
+    expect(html).toContain("正文 第 51-52 条，共 52 条");
+    expect(html).toContain("消息 #102–#41000");
+    expect(html).not.toContain('id="message-103"');
+    expect(html.match(/<article id="message-/g)).toHaveLength(2);
+    fixture.detail.messagePagination = { total: 0, offset: 0, limit: 50, hasMore: false };
+    fixture.detail.messages = [];
+    expect(render()).toContain("共 0 条正文");
+  });
+
+  it("folds each adjacent Codex run once while retaining individual stored anchors and the page total", () => {
+    fixture.detail = detail();
+    for (const i of [0, 1, 2, 4, 5]) fixture.detail.messages[i]!.role = i === 1 ? "system" : "tool";
+    fixture.detail.messages[1]!.storedOrdinal = 99;
+    const html = render();
+    expect(html.match(/class="tool-details tool-chain"/g)).toHaveLength(2);
+    expect(html).toContain("Codex 工具链 · 3 条");
+    expect(html).toContain("消息 #100–#102");
+    expect(html).toContain('id="message-99"');
+    expect(html).toContain("消息 #104–#105");
+    expect(html).toContain("第 101-150 条，共 2500 条");
+    fixture.detail.conversation.provider = "openclaw";
+    expect(render()).not.toContain('class="tool-details tool-chain"');
+  });
 });

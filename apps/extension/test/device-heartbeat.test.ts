@@ -1,6 +1,8 @@
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../lib/packaged-origin", () => ({ packagedServerOrigin: () => "https://archive.example" }));
+import { adapterDefinitions } from "../lib/adapters/definitions";
+vi.mock("../lib/outbox", () => ({ outboxCount: async () => 7 }));
 import { startDeviceHeartbeat } from "../lib/device-heartbeat";
 
 let auth: Record<string, unknown>;
@@ -25,7 +27,11 @@ it("reports the actual manifest version without inferring it from a site adapter
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url,options]=fetchMock.mock.calls[0]!;
   expect(url).toBe("https://archive.example/api/v1/devices/heartbeat");
-  expect(JSON.parse(options.body)).toEqual({ clientVersion: "V2.4.88", os: "Chrome/win", trackedFiles: 0, skippedFiles: 0 });
+  const body = JSON.parse(options.body);
+  expect(body).toMatchObject({ clientVersion: "V2.4.88", os: "Chrome/win", trackedFiles: 0, skippedFiles: 0, outboxCount: 7 });
+  expect(body.adapters).toEqual(adapterDefinitions.map(({ provider, version }) => ({
+    provider, adapterVersion: version, lastCheckedAt: null, selectorZeroHits: 0, lastFailureCode: null,
+  })));
   expect(options.headers.Authorization).toBe("Bearer test-device-token");
   expect(create).toHaveBeenCalledWith("device-version-heartbeat", { periodInMinutes: 5 });
 });

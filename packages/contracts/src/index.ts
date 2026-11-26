@@ -1,10 +1,19 @@
 import { z } from "zod";
-import { providers } from "./presentation.js";
+import { providers, webProviders } from "./presentation.js";
 export { providers, providerLabels, stripInternalConversationMetadata } from "./presentation.js";
 export type { RecaptureItemStatus, RecaptureItem, RecaptureJob, RecaptureTask, RecaptureNext, RecaptureReport } from "./recapture.js";
 
 export const ProviderSchema = z.enum(providers);
 export type Provider = z.infer<typeof ProviderSchema>;
+export const AdapterHeartbeatSchema = z.object({
+  provider: z.enum(webProviders),
+  adapterVersion: z.string().min(1).max(64),
+  selectorZeroHits: z.number().int().nonnegative().max(1_000_000),
+  lastFailureCode: z.string().regex(/^[A-Z0-9_]{1,64}$/).nullable(),
+  lastCheckedAt: z.string().datetime({ offset: true }).nullable(),
+});
+export type AdapterHeartbeat = z.infer<typeof AdapterHeartbeatSchema>;
+
 
 export const MessageRoleSchema = z.enum([
   "user",
@@ -33,6 +42,13 @@ const HttpUrlSchema = z
 // Database UUIDs retain the canonical hex format accepted by PostgreSQL and
 // Zod 3; z.guid() also accepts older identifiers without RFC version bits.
 const DatabaseUuidSchema = z.guid();
+
+/** Source session metadata only: a local absolute path, never an inferred topic. */
+export const WorkingDirectorySchema = z.string().min(1).max(8_192)
+  .regex(/^[^\u0000-\u001F\u007F]+$/, "Working directory cannot contain control characters")
+  .trim().min(1)
+  .refine((value) => value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) ||
+    /^\\\\[^\\/]+[\\/][^\\/]+/.test(value), "Working directory must be an absolute path");
 
 export const MessageSegmentSchema = z.object({
   type: SegmentTypeSchema,
@@ -107,8 +123,10 @@ export const CaptureSnapshotV1Schema = z
     provider: ProviderSchema,
     sessionId: z.string().min(1).max(1_024),
     parentSessionId: z.string().min(1).max(1_024).optional(),
+    workingDirectory: WorkingDirectorySchema.optional(),
     branchFingerprint: z.string().min(8).max(256),
     title: z.string().max(2_048).optional(),
+    titleSource: z.literal("first_user_message").optional(),
     canonicalUrl: HttpUrlSchema.optional(),
     sourceKind: z.literal("chatgpt_current_branch").optional(),
     adapterVersion: z.string().min(1).max(64),
@@ -179,6 +197,7 @@ export const CaptureDeltaV1Schema = z
     provider: ProviderSchema,
     sessionId: z.string().min(1).max(1_024),
     parentSessionId: z.string().min(1).max(1_024).optional(),
+    workingDirectory: WorkingDirectorySchema.optional(),
     branchFingerprint: z.string().min(8).max(256),
     title: z.string().max(2_048).optional(),
     canonicalUrl: HttpUrlSchema.optional(),
@@ -197,11 +216,11 @@ export const CaptureDeltaV1Schema = z
     if (delta.parentSessionId === delta.sessionId) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["parentSessionId"], message: "a conversation cannot be its own parent" });
     }
-    if (!delta.appendedMessages.length && !delta.tokenUsage && !delta.parentSessionId) {
+    if (!delta.appendedMessages.length && !delta.tokenUsage && !delta.parentSessionId && !delta.workingDirectory) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["appendedMessages"],
-        message: "append captures require new messages, token usage, or a parent session",
+        message: "append captures require new messages, token usage, a parent session, or a working directory",
       });
     }
     if (!delta.baseLastMessageId && !delta.baseLastMessageTextHash) {
@@ -287,6 +306,15 @@ export function flattenMessageText(message: CaptureMessage): string {
       segment.href ? `${segment.content} (${segment.href})` : segment.content,
     )
     .join("\n");
+}
+
+/** A short display name for an untitled Claude transcript, from user-authored text only. */
+export function claudePromptExcerpt(text: string): string | undefined {
+  const line = text.trimStart().split(/\r?\n/, 1)[0]?.trim();
+  if (!line || /^<(?:system-reminder|local-command-[\w-]+|command-[\w-]+|ide_[\w-]+|task-notification|teammate-message|tool_result|environment_context)\b/i.test(line)
+      || /^This session is being continued from a previous conversation\b/.test(line)) return undefined;
+  const chars = Array.from(line.slice(0, 2048).replace(/\s+/gu, " "));
+  return chars.length <= 80 ? chars.join("") : chars.slice(0, 79).join("").trimEnd() + "…";
 }
 
 export function analysisMessageText(message: CaptureMessage): string {

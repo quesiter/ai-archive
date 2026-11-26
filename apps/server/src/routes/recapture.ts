@@ -1,10 +1,13 @@
+import { sql } from "drizzle-orm";
+import { db } from "../db.js";
+import { checkedSelection, FilterSchema } from "../services/conversation-selection.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { requireDevice, requireWebUser } from "../http.js";
 import { changeRecaptureJob, createRecaptureJob, listRecaptureJobs, nextRecaptureTask, reportRecaptureTask } from "../services/recapture.js";
 
-const CreateSchema = z.object({ deviceId: z.guid(), conversationIds: z.array(z.guid()).min(1).max(500).optional(), allIncomplete: z.literal(true).optional() })
-  .refine(value => Boolean(value.conversationIds) !== Boolean(value.allIncomplete), "Specify selected conversations or all incomplete");
+const CreateSchema = z.object({ deviceId: z.guid(), conversationIds: z.array(z.guid()).min(1).max(500).optional(), filter: FilterSchema.strict().optional(),expectedCount:z.number().int().nonnegative().optional(),allIncomplete: z.literal(true).optional() })
+  .refine(value => [value.conversationIds,value.filter,value.allIncomplete].filter(Boolean).length === 1, "Specify selected conversations or all incomplete");
 const ReportSchema = z.object({ jobId: z.guid(), itemId: z.guid(), leaseToken: z.guid(),
   captureId: z.string().min(1).max(200).optional(), outcome: z.enum(["failed", "attention", "skipped"]).optional(), message: z.string().max(500).optional() })
   .refine(value => Boolean(value.captureId) !== Boolean(value.outcome), "Specify a capture receipt or failure");
@@ -17,6 +20,18 @@ export async function recaptureRoutes(app: FastifyInstance) {
   app.post("/api/v1/recapture/jobs", async (request, reply) => {
     if (!await requireWebUser(request, reply)) return;
     const body = CreateSchema.parse(request.body);
+    if (body.filter) {
+      const ids = await db.transaction(async tx => {
+        const target = await checkedSelection(tx,body);
+        const rows = await tx.execute<{id:string}>(sql`select c.id from (${target.ids}) selected join conversations c on c.id=selected.id
+          join conversation_summaries s on s.conversation_id=c.id join conversation_revisions r on r.id=s.revision_id
+          where c.provider='chatgpt' and r.completeness='partial' and c.external_session_id ~ '^[a-zA-Z0-9_-]{8,128}$' limit 501`);
+        return rows.map(r=>r.id);
+      }, {accessMode:"read only",isolationLevel:"repeatable read"});
+      if (!ids.length || ids.length>500) return reply.code(400).send({error:ids.length?"一次最多补采 500 条":"没有可补采的会话"});
+      const job = await createRecaptureJob(body.deviceId,ids);
+      return {...job,excluded:body.expectedCount!-job.count};
+    }
     return createRecaptureJob(body.deviceId, body.conversationIds ? [...new Set(body.conversationIds)] : undefined);
   });
   app.post("/api/v1/recapture/jobs/:id", async (request, reply) => {

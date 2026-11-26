@@ -82,6 +82,22 @@ describe("redactForCloud", () => {
     expect(result.replacements).toBe(3);
   });
 
+  it("redacts an entire long token across scanner windows and keeps the following text", async () => {
+    const { redactSensitiveTextForStorage } = await import("../src/services/redaction.js");
+    const fields = ["A".repeat(9_000), "b".repeat(16_384), "c".repeat(37)];
+    const result = redactSensitiveTextForStorage("before " + fields.join(".") + " after");
+    expect(result).toEqual({ text: "before [TOKEN] after", replacements: 1 });
+  });
+
+  it("carries a fragmented private key over separate storage batches", async () => {
+    const { redactSensitiveTextSequenceForStorage } = await import("../src/services/redaction.js");
+    const state = { inside: false };
+    expect(redactSensitiveTextSequenceForStorage(["-----BEGIN PRIVATE KEY-----"], [], state).texts).toEqual(["[PRIVATE_KEY]"]);
+    expect(redactSensitiveTextSequenceForStorage(["fixture", "-----END PRIVATE KEY----- after"], [], state).texts)
+      .toEqual(["[PRIVATE_KEY]", "[PRIVATE_KEY] after"]);
+    expect(state.inside).toBe(false);
+  });
+
   it("keeps every one-click security rule compatible with the safe regex policy", async () => {
     const { SECURITY_RULE_PACK, validateCustomRedactionPattern } = await import(
       "../src/services/redaction.js"

@@ -1,4 +1,4 @@
-import { asc, count, eq, gt, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import {
   captureRuns,
@@ -24,11 +24,13 @@ import {
   type CompiledCustomRedactionRule,
   loadEnabledCustomRedactionRules,
   redactSensitiveTextForStorage,
+  redactSensitiveTextSequenceForStorage,
   redactSensitiveUrlForStorage,
 } from "./redaction.js";
 import { normalizeProjectName } from "./projects.js";
 import { normalizeTagName } from "./tags.js";
 import { backfillArchiveReadModels } from "./archive-read-models.js";
+import { backfillMessageFingerprints } from "./message-fingerprints.js";
 import { rebuildConversationSearchChunks } from "./search-chunks.js";
 
 const BATCH_SIZE = 200;
@@ -101,6 +103,61 @@ async function updateProgress(
   );
 }
 
+type RedactionTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function redactRevisionSegments(tx: RedactionTransaction, revisionId: string,
+  rules: readonly CompiledCustomRedactionRule[], progress: CleanupProgress) {
+  let cursor = -1;
+  let changed = false;
+  while (true) {
+    const page = await tx.select({ id: messages.id, ordinal: messages.ordinal }).from(messages)
+      .where(and(eq(messages.revisionId, revisionId), gt(messages.ordinal, cursor)))
+      .orderBy(asc(messages.ordinal)).limit(32);
+    if (!page.length) break;
+    const segments = await tx.select({ id: messageSegments.id, messageId: messageSegments.messageId,
+      content: messageSegments.content, href: messageSegments.href }).from(messageSegments)
+      .where(inArray(messageSegments.messageId, page.map(message => message.id)))
+      .orderBy(asc(messageSegments.messageId), asc(messageSegments.ordinal));
+    const groups = new Map<string, typeof segments>();
+    for (const segment of segments) {
+      const group = groups.get(segment.messageId);
+      if (group) group.push(segment);
+      else groups.set(segment.messageId, [segment]);
+    }
+    const updates: Array<{id: string; content: string; href: string | null}> = [];
+    const changedMessages: string[] = [];
+    for (const [messageId, group] of groups) {
+      const redacted = redactSensitiveTextSequenceForStorage(group.map(segment => segment.content), rules);
+      progress.replacements += redacted.replacements;
+      let messageChanged = false;
+      group.forEach((segment, index) => {
+        const content = redacted.texts[index]!;
+        const href = segment.href ? redactSensitiveUrlForStorage(segment.href, rules) : { text: null, replacements: 0 };
+        progress.processed++;
+        progress.replacements += href.replacements;
+        if (content !== segment.content || href.text !== segment.href) {
+          updates.push({ id: segment.id, content, href: href.text });
+          messageChanged = true;
+        }
+      });
+      if (messageChanged) changedMessages.push(messageId);
+    }
+    for (let offset = 0; offset < updates.length; offset += BATCH_SIZE) {
+      const batch = updates.slice(offset, offset + BATCH_SIZE);
+      await tx.execute(sql`update message_segments s set content = v.content, href = v.href
+        from unnest(${sql.param(batch.map(row => row.id))}::uuid[], ${sql.param(batch.map(row => row.content))}::text[],
+          ${sql.param(batch.map(row => row.href))}::text[]) as v(id, content, href) where s.id = v.id`);
+    }
+    if (changedMessages.length) {
+      await tx.update(messages).set({ fingerprint: null }).where(inArray(messages.id, changedMessages));
+      progress.redactedRows += updates.length;
+      changed = true;
+    }
+    cursor = page.at(-1)!.ordinal;
+  }
+  return changed;
+}
+
 export async function redactStoredArchive(taskId: string): Promise<CleanupProgress> {
   const rules = await loadEnabledCustomRedactionRules();
   const totals = await Promise.all([
@@ -123,182 +180,50 @@ export async function redactStoredArchive(taskId: string): Promise<CleanupProgre
   try {
     let cursor = NIL_UUID;
     while (true) {
-      const rows = await db
-        .select({
-          id: messageSegments.id,
-          revisionId: messages.revisionId,
-          content: messageSegments.content,
-          href: messageSegments.href,
-        })
-        .from(messageSegments)
-        .innerJoin(messages, eq(messages.id, messageSegments.messageId))
-        .where(gt(messageSegments.id, cursor))
-        .orderBy(asc(messageSegments.id))
-        .limit(BATCH_SIZE);
-      if (!rows.length) break;
-      for (const row of rows) {
-        const content = redactSensitiveTextForStorage(row.content, rules);
-        const href = row.href
-          ? redactSensitiveUrlForStorage(row.href, rules)
-          : { text: null, replacements: 0 };
-        const replacements = content.replacements + href.replacements;
-        if (replacements > 0) {
-          await db
-            .update(messageSegments)
-            .set({ content: content.text, href: href.text })
-            .where(eq(messageSegments.id, row.id));
-          await db
-            .update(conversationRevisions)
-            .set({ contentIntegrityHash: null, presentationMessageCount: null })
-            .where(eq(conversationRevisions.id, row.revisionId));
-        }
-        progress.processed += 1;
-        progress.redactedRows += replacements > 0 ? 1 : 0;
-        progress.replacements += replacements;
+      const conversationsBatch = await db.select({ id: conversations.id, provider: conversations.provider,
+        sessionId: conversations.externalSessionId }).from(conversations)
+        .where(gt(conversations.id, cursor)).orderBy(asc(conversations.id)).limit(BATCH_SIZE);
+      if (!conversationsBatch.length) break;
+      for (const candidate of conversationsBatch) {
+        await db.transaction(async tx => {
+          await tx.execute(sql`select pg_advisory_xact_lock_shared(847231955)`);
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`conversation:${candidate.provider}:${candidate.sessionId}`}, 0))`);
+          const [conversation] = await tx.select().from(conversations).where(eq(conversations.id, candidate.id)).limit(1);
+          if (!conversation) return;
+          const revisions = await tx.select().from(conversationRevisions)
+            .where(eq(conversationRevisions.conversationId, candidate.id));
+          for (const revision of revisions) {
+            const bodyChanged = await redactRevisionSegments(tx, revision.id, rules, progress);
+            const evidence = redactJsonValue(revision.mergeEvidence, rules);
+            const reason = redactOptionalText(revision.completenessReason, rules);
+            const title = redactOptionalText(revision.capturedTitle, rules);
+            const url = revision.capturedCanonicalUrl ? redactSensitiveUrlForStorage(revision.capturedCanonicalUrl, rules) :
+              { text: null, replacements: 0 };
+            const replacements = evidence.replacements + reason.replacements + title.replacements + url.replacements;
+            if (bodyChanged || replacements) {
+              await tx.update(conversationRevisions).set({ contentIntegrityHash: null, bodyHashState: null,
+                presentationMessageCount: null, mergeEvidence: evidence.value as typeof revision.mergeEvidence,
+                completenessReason: reason.value, capturedTitle: title.value, capturedCanonicalUrl: url.text })
+                .where(eq(conversationRevisions.id, revision.id));
+            }
+            progress.processed++;
+            progress.redactedRows += Number(replacements > 0);
+            progress.replacements += replacements;
+          }
+          const title = redactOptionalText(conversation.title, rules);
+          const directory = redactOptionalText(conversation.workingDirectory, rules);
+          const url = conversation.canonicalUrl ? redactSensitiveUrlForStorage(conversation.canonicalUrl, rules) :
+            { text: null, replacements: 0 };
+          const replacements = title.replacements + directory.replacements + url.replacements;
+          if (replacements) await tx.update(conversations).set({ title: title.value, canonicalUrl: url.text,
+            workingDirectory: directory.value === conversation.workingDirectory ? directory.value : null }).where(eq(conversations.id, candidate.id));
+          progress.processed++;
+          progress.redactedRows += Number(replacements > 0);
+          progress.replacements += replacements;
+        });
       }
-      cursor = rows.at(-1)!.id;
-      await updateProgress(taskId, "消息正文", progress, total);
-    }
-
-    const fragmentedPrivateKeyRows = await db.execute(sql`
-      with starts as (
-        select message_id, ordinal as start_ordinal
-        from message_segments
-        where content ~ '-----BEGIN (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'
-      ), blocks as (
-        select
-          starts.message_id,
-          starts.start_ordinal,
-          coalesce(
-            (
-              select min(ending.ordinal)
-              from message_segments ending
-              where ending.message_id = starts.message_id
-                and ending.ordinal >= starts.start_ordinal
-                and ending.content ~ '-----END (RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----'
-            ),
-            (
-              select max(tail_segment.ordinal)
-              from message_segments tail_segment
-              where tail_segment.message_id = starts.message_id
-            )
-          ) as end_ordinal
-        from starts
-      )
-      update message_segments target
-      set content = '[PRIVATE_KEY]', href = null
-      from blocks
-      where target.message_id = blocks.message_id
-        and target.ordinal between blocks.start_ordinal and blocks.end_ordinal
-        and (target.content <> '[PRIVATE_KEY]' or target.href is not null)
-      returning target.id, target.message_id
-    `);
-    const fragmentedCount = fragmentedPrivateKeyRows.length;
-    if (fragmentedCount > 0) {
-      const affectedMessageIds = [
-        ...new Set(
-          fragmentedPrivateKeyRows.flatMap((row) =>
-            typeof row.message_id === "string" ? [row.message_id] : [],
-          ),
-        ),
-      ];
-      for (const messageId of affectedMessageIds) {
-        const [message] = await db
-          .select({ revisionId: messages.revisionId })
-          .from(messages)
-          .where(eq(messages.id, messageId))
-          .limit(1);
-        if (message) {
-          await db
-            .update(conversationRevisions)
-            .set({ contentIntegrityHash: null, presentationMessageCount: null })
-            .where(eq(conversationRevisions.id, message.revisionId));
-        }
-      }
-      progress.redactedRows += fragmentedCount;
-      progress.replacements += fragmentedCount;
-      await updateProgress(taskId, "跨片段私钥", progress, total);
-    }
-
-    cursor = NIL_UUID;
-    while (true) {
-      const rows = await db
-        .select({
-          id: conversationRevisions.id,
-          mergeEvidence: conversationRevisions.mergeEvidence,
-          completenessReason: conversationRevisions.completenessReason,
-          capturedTitle: conversationRevisions.capturedTitle,
-          capturedCanonicalUrl: conversationRevisions.capturedCanonicalUrl,
-        })
-        .from(conversationRevisions)
-        .where(gt(conversationRevisions.id, cursor))
-        .orderBy(asc(conversationRevisions.id))
-        .limit(BATCH_SIZE);
-      if (!rows.length) break;
-      for (const row of rows) {
-        const mergeEvidence = redactJsonValue(row.mergeEvidence, rules);
-        const reason = redactOptionalText(row.completenessReason, rules);
-        const capturedTitle = redactOptionalText(row.capturedTitle, rules);
-        const capturedUrl = row.capturedCanonicalUrl
-          ? redactSensitiveUrlForStorage(row.capturedCanonicalUrl, rules)
-          : { text: null, replacements: 0 };
-        const replacements = mergeEvidence.replacements + reason.replacements + capturedTitle.replacements + capturedUrl.replacements;
-        if (replacements > 0) {
-          await db
-            .update(conversationRevisions)
-            .set({
-              presentationMessageCount: null,
-              mergeEvidence: mergeEvidence.value as typeof row.mergeEvidence,
-              completenessReason: reason.value,
-              capturedTitle: capturedTitle.value,
-              capturedCanonicalUrl: capturedUrl.text,
-              ...(
-                mergeEvidence.replacements + reason.replacements + capturedTitle.replacements + capturedUrl.replacements > 0
-                  ? { contentIntegrityHash: null }
-                  : {}
-              ),
-            })
-            .where(eq(conversationRevisions.id, row.id));
-        }
-        progress.processed += 1;
-        progress.redactedRows += replacements > 0 ? 1 : 0;
-        progress.replacements += replacements;
-      }
-      cursor = rows.at(-1)!.id;
-      await updateProgress(taskId, "搜索索引", progress, total);
-    }
-
-    cursor = NIL_UUID;
-    while (true) {
-      const rows = await db
-        .select({
-          id: conversations.id,
-          title: conversations.title,
-          canonicalUrl: conversations.canonicalUrl,
-        })
-        .from(conversations)
-        .where(gt(conversations.id, cursor))
-        .orderBy(asc(conversations.id))
-        .limit(BATCH_SIZE);
-      if (!rows.length) break;
-      for (const row of rows) {
-        const title = redactOptionalText(row.title, rules);
-        const url = row.canonicalUrl
-          ? redactSensitiveUrlForStorage(row.canonicalUrl, rules)
-          : { text: null, replacements: 0 };
-        const replacements = title.replacements + url.replacements;
-        if (replacements > 0) {
-          await db
-            .update(conversations)
-            .set({ title: title.value, canonicalUrl: url.text })
-            .where(eq(conversations.id, row.id));
-        }
-        progress.processed += 1;
-        progress.redactedRows += replacements > 0 ? 1 : 0;
-        progress.replacements += replacements;
-      }
-      cursor = rows.at(-1)!.id;
-      await updateProgress(taskId, "会话信息", progress, total);
+      cursor = conversationsBatch.at(-1)!.id;
+      await updateProgress(taskId, "会话与消息正文", progress, total);
     }
 
     const [projectRows, tagRows, savedRows] = await Promise.all([
@@ -468,6 +393,7 @@ export async function redactStoredArchive(taskId: string): Promise<CleanupProgre
       await updateProgress(taskId, "操作日志", progress, total);
     }
 
+    await backfillMessageFingerprints();
     await backfillArchiveReadModels();
     await rebuildConversationSearchChunks();
     await completeBackgroundTask(taskId, {

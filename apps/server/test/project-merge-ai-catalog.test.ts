@@ -45,6 +45,27 @@ describe("compact AI project catalog", () => {
     expect(input.projects[0].description).not.toContain("\ufffd");
   });
 
+  it("preserves complete source directory identity without sending native paths to the model", () => {
+    const catalog = [
+      project(1, { workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
+      project(2, { workingDirectories: ["f:/ai_ide/remote_codex/"] }),
+      project(3, { workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+      project(4),
+    ];
+    const { user } = buildProjectMergeAiCatalog(catalog);
+    const supplied = JSON.parse(user).projects;
+    expect(supplied[0].workingDirectoryIds).toEqual(supplied[1].workingDirectoryIds);
+    expect(supplied[0].workingDirectoryIds).not.toEqual(supplied[2].workingDirectoryIds);
+    expect(supplied[3].workingDirectoryIds).toBeUndefined();
+    expect(user).not.toMatch(/AI_IDE|ai_ide|Remote_codex|remote_codex|chrome_ai/);
+    const minimum = JSON.stringify({ projects: supplied.map((item: { id: string; name: string; workingDirectoryIds?: string[] }) => ({
+      id: item.id, name: item.name, ...(item.workingDirectoryIds ? { workingDirectoryIds: item.workingDirectoryIds } : {}),
+    })), keepSeparatePairs: [] });
+    const compressed = JSON.parse(buildProjectMergeAiCatalog(catalog, new Set(), minimum.length).user);
+    expect(compressed.projects.map((item: { workingDirectoryIds?: string[] }) => item.workingDirectoryIds))
+      .toEqual(supplied.map((item: { workingDirectoryIds?: string[] }) => item.workingDirectoryIds));
+  });
+
   it("uses a title as context for projects with no description", () => {
     const catalog = [project(1, { description: "" })];
     const input = JSON.parse(buildProjectMergeAiCatalog(catalog).user);

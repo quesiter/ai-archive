@@ -31,3 +31,28 @@ describe("persistent authentication cookie", () => {
     } finally { await app.close(); }
   });
 });
+
+
+describe("read-only archive tokens", () => {
+  it("limits tokens to archive reads even when a browser session is also present", async () => {
+    const app = Fastify();
+    await app.register(cookie);
+    const {db} = await import("../src/db.js");
+    const lookup = vi.spyOn(db, "execute").mockResolvedValue([{id:"owner",username:"reader"}] as never);
+    for (const url of ["/api/v1/conversations","/api/v1/tasks","/api/v1/access-tokens"]) {
+      app.get(url, async (request,reply) => requireWebUser(request,reply));
+    }
+    app.post("/api/v1/search/rebuild", async (request,reply) => requireWebUser(request,reply));
+    const headers = { authorization:"Bearer archive_ro_sample", cookie:"archive_session=valid" };
+    try {
+      expect((await app.inject({url:"/api/v1/conversations",headers})).json()).toEqual({id:"owner",username:"reader"});
+      for (const url of ["/api/v1/tasks","/api/v1/access-tokens"]) {
+        expect((await app.inject({url,headers})).statusCode).toBe(403);
+      }
+      expect((await app.inject({url:"/api/v1/search/rebuild",method:"POST",headers})).statusCode).toBe(403);
+      expect(lookup).toHaveBeenCalledOnce();
+      lookup.mockResolvedValue([] as never);
+      expect((await app.inject({url:"/api/v1/conversations",headers})).statusCode).toBe(401);
+    } finally { lookup.mockRestore(); await app.close(); }
+  });
+});

@@ -1,0 +1,46 @@
+import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
+import { api } from "./api.js";
+import type { BackgroundTask } from "./api-types.js";
+import { ErrorBanner, Loading, Modal, formatTaskTime, statusLabel, taskPercent, useLoad } from "./shared-ui.js";
+import { setVisibleInterval } from "./visible-poll.js";
+
+interface Task extends BackgroundTask { kind: string }
+const tasks = createContext<readonly Task[]>([]);
+const names: Record<string, string> = {
+  classification_rebuild: "项目与标签整理", storage_redaction: "历史脱敏", archive_integrity: "归档完整性检查",
+  search_rebuild: "检索重建", recapture: "网页补采", restore: "备份恢复", import: "文件导入",
+  weekly: "周报", monthly: "月报",
+};
+
+export function useTaskRefresh(kind: string, reload: () => void) {
+  const items = useContext(tasks);
+  const signature = items.filter(task => task.kind === kind)
+    .map(task => [task.id, task.status, task.processedCount, task.updatedAt].join("/")).join("|");
+  const previous = useRef(signature);
+  useEffect(() => {
+    if (signature === previous.current) return;
+    previous.current = signature;
+    reload();
+  }, [signature, reload]);
+}
+
+export function TaskProvider({ open, close, children }: { open: boolean; close: () => void; children: ReactNode }) {
+  const state = useLoad(() => api<{items: Task[]}>("/api/v1/tasks", { priority: "low" }), []);
+  useEffect(() => {
+    const timer = setVisibleInterval(state.reload, 5000);
+    return () => window.clearInterval(timer);
+  }, [state.reload]);
+  const items = state.data?.items ?? [];
+  return <tasks.Provider value={items}>{children}
+    {open && <Modal title="后台任务" onClose={close}>
+      <ErrorBanner message={state.error} />
+      {state.loading ? <Loading /> : items.length ? <ul className="task-tray-list">{items.map(task =>
+        <li key={task.kind + task.id}><div><strong>{names[task.kind] ?? task.kind}</strong><span>{statusLabel(task.status)}</span></div>
+          <p>{task.error || task.message}</p>
+          {Number(task.totalCount) > 0 && <div><progress max={100} value={taskPercent(task)} aria-label="任务进度" /><small>{task.processedCount ?? 0} / {task.totalCount}</small></div>}
+          <time>{formatTaskTime(task.updatedAt ?? task.createdAt)}</time>
+        </li>)}</ul> : !state.error && <p className="empty-state">暂无后台任务。发起整理、补采或恢复后可在这里查看进度。</p>}
+      <button className="secondary" onClick={state.reload} disabled={state.refreshing}>刷新任务</button>
+    </Modal>}
+  </tasks.Provider>;
+}

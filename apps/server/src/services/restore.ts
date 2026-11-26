@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readFile, stat, unlink } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { access, mkdir, stat, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
 import { and, desc, eq, inArray, isNull, lt, or } from "drizzle-orm";
 import { config } from "../config.js";
 import { db } from "../db.js";
 import { restoreJobs } from "../schema.js";
 import { checkArchiveIntegrity } from "./archive-integrity.js";
-import { assertBackupReadMemory, parseBackupArchive, restoreParsedBackupArchive, verifyParsedBackupArchive, type BackupPhase } from "./backup.js";
+import type { BackupPhase } from "./backup.js";
+import { restoreBackupStream, rebuildRestoredArchive } from "./backup-stream.js";
 import { safeStoredError, writeOperationLog } from "./operation-log.js";
-import { rebuildConversationSearchChunks } from "./search-chunks.js";
-import { consolidateArchiveConversations } from "./conversation-accumulation.js";
-import { backfillArchiveReadModels } from "./archive-read-models.js";
 
 export const ACTIVE_RESTORE_STATUSES = [
   "restoring",
@@ -312,9 +311,7 @@ async function resumePostCommitRestore(job: RestoreJob): Promise<void> {
     completedAt: null,
     updatedAt: new Date(),
   }).where(eq(restoreJobs.id, job.id));
-  await consolidateArchiveConversations();
-  await backfillArchiveReadModels();
-  const searchChunkCount = await rebuildConversationSearchChunks();
+  const searchChunkCount = await rebuildRestoredArchive();
   const rebuildWarning = `已从恢复后的消息重建 ${searchChunkCount} 个全文检索分块。`;
   const warnings = [...new Set([...(job.warnings ?? []), rebuildWarning])];
   await verifyRestoredArchive(job, job.counts ?? {}, warnings);
@@ -345,42 +342,20 @@ export async function processRestoreJob(id: string): Promise<void> {
       return;
     }
 
-    await db.update(restoreJobs).set({
-      status: "validating",
-      progress: 5,
-      phaseMessage: phaseMessages.validating,
-      startedAt: new Date(),
-      factsCommittedAt: null,
-      completedAt: null,
-      error: null,
-      updatedAt: new Date(),
-    }).where(eq(restoreJobs.id, id));
-    assertBackupReadMemory((await stat(job.stagedPath)).size);
-    const buffer = await readFile(job.stagedPath);
-    const backup = await parseBackupArchive(job.filename, buffer);
-    const verification = verifyParsedBackupArchive(backup);
-    if (!verification.ok) {
-      throw new Error(`Backup verification failed: ${verification.errors.join("; ")}`);
-    }
-    const current = await getRestoreJob(id);
-    if (current?.status === "cancelled") return;
-    const result = await restoreParsedBackupArchive(backup, {
+    const [claimed] = await db.update(restoreJobs).set({
+      status: "validating", progress: 5, phaseMessage: phaseMessages.validating,
+      startedAt: new Date(), completedAt: null, error: null, updatedAt: new Date(),
+    }).where(and(eq(restoreJobs.id, id), eq(restoreJobs.status, "queued"), isNull(restoreJobs.factsCommittedAt)))
+      .returning({ id: restoreJobs.id });
+    if (!claimed) return;
+    const result = await restoreBackupStream(job.filename, createReadStream(job.stagedPath), {
       restoreJobId: id,
       onPhase: async (phase, progress) => {
-        if (phase === "restoring") {
-          const latest = await getRestoreJob(id);
-          if (latest?.status === "cancelled") {
-            throw Object.assign(new Error("Restore was cancelled before data replacement"), {
-              code: "RESTORE_CANCELLED",
-            });
-          }
-        }
-        await db.update(restoreJobs).set({
-          status: phase,
-          progress,
-          phaseMessage: phaseMessages[phase],
-          updatedAt: new Date(),
-        }).where(eq(restoreJobs.id, id));
+        const [active] = await db.update(restoreJobs).set({
+          status: phase, progress, phaseMessage: phaseMessages[phase], updatedAt: new Date(),
+        }).where(and(eq(restoreJobs.id, id), inArray(restoreJobs.status,
+          ["validating", "validated", "restoring", "rebuilding_search", "verifying"]))).returning({ id: restoreJobs.id });
+        if (!active) throw new Error("Restore was cancelled before data replacement");
       },
     });
     await verifyRestoredArchive(job, result.counts, result.warnings);

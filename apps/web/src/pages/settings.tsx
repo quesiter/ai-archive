@@ -1,9 +1,13 @@
+import { instanceTimeZone } from "../shared-ui.js";
+import { BackupSchedule, ReadOnlyTokens } from "../settings-maintenance.js";
+import { useTaskRefresh } from "../task-tray.js";
+import { useDialogs } from "../dialogs.js";
 import type { AuthSession, TotpSetup, SettingsResponse, RedactionRule, RedactionPreview, BackupVerification, RestoreJob, BackgroundTask, SystemStatusResponse } from "../api-types.js";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { setVisibleInterval } from "../visible-poll";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, jsonBody } from "../api.js";
-import { useLoad, Loading, ErrorBanner, PageHeader, isActiveStatus, statusLabel, statusClass, storageRedactionMessage, taskPercent, formatTaskTime } from "../shared-ui.js";
+import { Notice, useNotice, errorText, useLoad, Loading, ErrorBanner, PageHeader, isActiveStatus, statusLabel, statusClass, storageRedactionMessage, taskPercent, formatTaskTime } from "../shared-ui.js";
 
 export const settingsSections = [
   { id: "account", label: "账号与安全", hint: "密码、TOTP 与登录会话", icon: "◎" },
@@ -15,14 +19,21 @@ export const settingsSections = [
   { id: "system", label: "系统状态", hint: "项目资源与 PostgreSQL", icon: "⌁" },
 ] as const;
 
+function SettingsPane({ active, children }: { active: boolean; children: React.ReactNode }) {
+  const [visited, setVisited] = useState(active);
+  useEffect(() => { if (active) setVisited(true); }, [active]);
+  return active || visited ? <div className="settings-pane" hidden={!active}>{children}</div> : null;
+}
+
 export type SettingsSection = (typeof settingsSections)[number]["id"];
 
 export function AccountSecurity() {
+  const dialogs = useDialogs();
   const sessionsState = useLoad(
     () => api<{ items: AuthSession[] }>("/api/v1/auth/sessions"),
     [],
   );
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useNotice();
   const [totpResult, setTotpResult] = useState<TotpSetup | null>(null);
 
   async function changePassword(event: FormEvent<HTMLFormElement>) {
@@ -30,7 +41,7 @@ export function AccountSecurity() {
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
     if (form.get("newPassword") !== form.get("confirmPassword")) {
-      setMessage("两次输入的新密码不一致");
+      setMessage("两次输入的新密码不一致", "error");
       return;
     }
     try {
@@ -45,14 +56,14 @@ export function AccountSecurity() {
       formElement.reset();
       setMessage("密码已修改");
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
   async function resetTotp(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!window.confirm("将生成一份待确认的新密钥；确认新验证码前，旧验证器仍然有效。继续？")) return;
     const form = new FormData(event.currentTarget);
+    if (!await dialogs.confirm("将生成一份待确认的新密钥；确认新验证码前，旧验证器仍然有效。继续？")) return;
     try {
       const result = await api<TotpSetup>("/api/v1/auth/totp/reset", {
         method: "POST",
@@ -61,7 +72,7 @@ export function AccountSecurity() {
       setTotpResult(result);
       setMessage("新密钥已生成。请先加入验证器，再输入新验证码完成切换；在此之前旧验证器继续有效。");
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
@@ -76,7 +87,7 @@ export function AccountSecurity() {
       setTotpResult(null);
       setMessage("新 TOTP 已确认并启用，旧验证器代码现已失效。");
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
@@ -86,7 +97,18 @@ export function AccountSecurity() {
       setTotpResult(null);
       setMessage("待确认的新 TOTP 已取消，旧验证器保持有效。");
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
+    }
+  }
+
+  async function revokeOthers() {
+    if (!await dialogs.confirm("其他浏览器将被登出，需要重新输入密码和动态验证码。", "注销其他会话", true)) return;
+    try {
+      await api("/api/v1/auth/sessions/revoke-others", { method: "POST" });
+      sessionsState.reload();
+      setMessage("已注销其他登录会话");
+    } catch (reason) {
+      setMessage(errorText(reason), "error");
     }
   }
 
@@ -96,7 +118,7 @@ export function AccountSecurity() {
   }
 
   return <div className="stack">
-    {message && <div className="alert success">{message}</div>}
+    <Notice value={message} />
     <section className="panel">
       <h2 id="change-password-title">修改密码</h2>
       <form className="form-grid" aria-labelledby="change-password-title" onSubmit={changePassword}>
@@ -128,7 +150,7 @@ export function AccountSecurity() {
         </form>
       </div>}
     </section>
-    <section className="panel"><div className="section-title-row"><div><h2>登录会话</h2><p className="panel-subtitle">可远程注销其他浏览器。</p></div><button className="danger small" onClick={() => void api("/api/v1/auth/sessions/revoke-others", {method:"POST"}).then(() => sessionsState.reload())}>注销其他会话</button></div>{sessionsState.loading ? <Loading /> : (sessionsState.data?.items ?? []).map((session) => <div className="device-row" key={session.id}><div><strong>{session.current ? "当前会话" : "其他浏览器会话"}</strong><span>登录于 {new Date(session.createdAt).toLocaleString()} · 到期 {new Date(session.expiresAt).toLocaleString()}</span></div>{!session.current && <button className="danger small" onClick={() => void revokeSession(session.id)}>注销</button>}</div>)}</section>
+    <section className="panel"><div className="section-title-row"><div><h2>登录会话</h2><p className="panel-subtitle">可远程注销其他浏览器。</p></div><button className="danger small" onClick={() => void revokeOthers()}>注销其他会话</button></div>{sessionsState.loading ? <Loading /> : (sessionsState.data?.items ?? []).map((session) => <div className="device-row" key={session.id}><div><strong>{session.current ? "当前会话" : "其他浏览器会话"}</strong><span>登录于 {formatTaskTime(session.createdAt)} · 到期 {formatTaskTime(session.expiresAt)}</span></div>{!session.current && <button className="danger small" onClick={() => void revokeSession(session.id).catch(reason => setMessage(errorText(reason), "error"))}>注销</button>}</div>)}</section>
   </div>;
 }
 
@@ -178,20 +200,17 @@ export function ResourceGauge({
 }
 
 export function SystemStatus() {
+  const dialogs = useDialogs();
   const state = useLoad(() => api<SystemStatusResponse>("/api/v1/system/status"), []);
   const integrityState = useLoad(() => api<{ task: BackgroundTask | null }>("/api/v1/reliability/integrity"), []);
-  const [maintenanceMessage, setMaintenanceMessage] = useState("");
+  const [maintenanceMessage, setMaintenanceMessage] = useNotice();
   const [maintenanceBusy, setMaintenanceBusy] = useState(false);
   const integrityActive = isActiveStatus(integrityState.data?.task?.status);
   useEffect(() => {
     const timer = setVisibleInterval(() => state.reload(), 10_000);
     return () => window.clearInterval(timer);
   }, [state.reload]);
-  useEffect(() => {
-    if (!integrityActive) return;
-    const timer = setVisibleInterval(() => integrityState.reload(), 2500);
-    return () => window.clearInterval(timer);
-  }, [integrityActive, integrityState.reload]);
+  useTaskRefresh("archive_integrity", integrityState.reload);
 
   async function runIntegrity() {
     setMaintenanceBusy(true);
@@ -201,21 +220,21 @@ export function SystemStatus() {
       integrityState.reload();
       setMaintenanceMessage("已开始检查 Revision 链、哈希、消息与检索分块。");
     } catch (reason) {
-      setMaintenanceMessage(reason instanceof Error ? reason.message : String(reason));
+      setMaintenanceMessage(errorText(reason), "error");
     } finally {
       setMaintenanceBusy(false);
     }
   }
 
   async function rebuildSearch() {
-    if (!window.confirm("将根据当前归档重新生成全文检索分块。归档事实数据不会改变，确认继续？")) return;
+    if (!await dialogs.confirm("将根据当前归档重新生成全文检索分块。归档事实数据不会改变，确认继续？")) return;
     setMaintenanceBusy(true);
-    setMaintenanceMessage("正在重建全文检索分块…");
+    setMaintenanceMessage("正在重建全文检索分块…", "warning");
     try {
-      const result = await api<{ chunkCount: number }>("/api/v1/search/rebuild", { method: "POST" });
-      setMaintenanceMessage(`全文检索重建完成，共生成 ${result.chunkCount ?? 0} 个分块。`);
+      await api<{ task: BackgroundTask }>("/api/v1/search/rebuild", { method: "POST" });
+      setMaintenanceMessage("全文检索已进入后台队列，可在任务托盘查看进度。");
     } catch (reason) {
-      setMaintenanceMessage(reason instanceof Error ? reason.message : String(reason));
+      setMaintenanceMessage(errorText(reason), "error");
     } finally {
       setMaintenanceBusy(false);
     }
@@ -238,7 +257,7 @@ export function SystemStatus() {
       <ErrorBanner message={state.error} />
       <section className="panel">
         <div className="section-title-row"><div><h2>归档维护</h2><p className="panel-subtitle">完整性检查验证 Revision 链、快照哈希、消息/分段引用与搜索分块；搜索索引可从事实归档随时重建。</p></div><div className="button-group"><button disabled={maintenanceBusy || integrityActive} onClick={() => void runIntegrity()}>{integrityActive ? "检查中" : "运行完整性检查"}</button><button className="secondary" disabled={maintenanceBusy || integrityActive} onClick={() => void rebuildSearch()}>重建全文检索</button></div></div>
-        {maintenanceMessage && <div className="alert warning">{maintenanceMessage}</div>}
+        <Notice value={maintenanceMessage} />
         {integrityState.error && <ErrorBanner message={integrityState.error} />}
         {integrityState.data?.task && <div className="run-row"><div><strong>最近完整性检查 · {statusLabel(integrityState.data.task.status)}</strong><span>{integrityState.data.task.message} · {formatTaskTime(integrityState.data.task.updatedAt)}</span></div><div className="run-progress"><div className="progress-bar"><span style={{width:`${taskPercent(integrityState.data.task)}%`}} /></div><small>{integrityState.data.task.error || `${integrityState.data.task.processedCount ?? 0} / ${integrityState.data.task.totalCount ?? 0}`}</small></div><span className={`pill ${statusClass(integrityState.data.task.status)}`}>{statusLabel(integrityState.data.task.status)}</span></div>}
       </section>
@@ -274,7 +293,7 @@ export function SystemStatus() {
             <div className={`system-alert ${alert.level}`} key={`${alert.metric}-${alert.message}`}>
               <strong>{alert.level === "critical" ? "CRITICAL" : "WARNING"} · {alert.metric}</strong>
               <span>{alert.message}</span>
-              <small>检查于 {new Date(data?.collectedAt ?? "").toLocaleString()}</small>
+              <small>检查于 {formatTaskTime(data?.collectedAt ?? "")}</small>
             </div>
           ))}
         </section>
@@ -292,7 +311,7 @@ export function SystemStatus() {
                   应用已运行 {formatDuration(services.app?.uptimeSeconds)} · 汇总本项目 app、worker、PostgreSQL 和监测容器
                 </p>
               </div>
-              <span className="status-sampled-at">采样 {new Date(host.collectedAt).toLocaleTimeString()}</span>
+              <span className="status-sampled-at">采样 {new Date(host.collectedAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })}</span>
             </div>
             <div className="resource-gauge-grid">
               <ResourceGauge label="CPU" percent={host.cpuPercent} detail="本项目占宿主机总 CPU 算力" />
@@ -306,14 +325,14 @@ export function SystemStatus() {
               <div className="system-trend-axis" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
               <div className="system-trend-chart" aria-label="项目 CPU 与项目内存最近趋势">
                 {history.map((sample) => (
-                  <div className="system-trend-sample" key={String(sample.collectedAt)} title={`${new Date(sample.collectedAt).toLocaleTimeString()} · CPU ${Number(sample.cpuPercent).toFixed(1)}% · 内存 ${Number(sample.memoryPercent).toFixed(1)}%`}>
+                  <div className="system-trend-sample" key={String(sample.collectedAt)} title={`${new Date(sample.collectedAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })} · CPU ${Number(sample.cpuPercent).toFixed(1)}% · 内存 ${Number(sample.memoryPercent).toFixed(1)}%`}>
                     <span className="cpu" style={{ height: `${Math.min(100, Math.max(0, Number(sample.cpuPercent) || 0))}%` }} />
                     <span className="memory" style={{ height: `${Math.min(100, Math.max(0, Number(sample.memoryPercent) || 0))}%` }} />
                   </div>
                 ))}
               </div>
               </div>
-              {history.length ? <div className="system-trend-times"><span>{new Date(history[0]!.collectedAt).toLocaleTimeString()}</span><span>{new Date(history[history.length - 1]!.collectedAt).toLocaleTimeString()}</span></div> : <p className="panel-subtitle">正在等待趋势采样数据</p>}
+              {history.length ? <div className="system-trend-times"><span>{new Date(history[0]!.collectedAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })}</span><span>{new Date(history[history.length - 1]!.collectedAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })}</span></div> : <p className="panel-subtitle">正在等待趋势采样数据</p>}
             </div>
           </section>
         </>
@@ -366,8 +385,8 @@ export function SystemStatus() {
             <div><span>连接数</span><strong>{database.connections} / {database.maxConnections}</strong></div>
             <div><span>活跃连接</span><strong>{database.activeConnections}</strong></div>
             <div><span>最长查询</span><strong>{Number(database.longestQuerySeconds).toFixed(1)} 秒</strong></div>
-            <div><span>最近 Web 备份</span><strong>{database.lastBackupAt ? new Date(database.lastBackupAt).toLocaleString() : "暂无记录"}</strong></div>
-            <div><span>最近备份失败</span><strong>{database.lastBackupFailureAt ? new Date(database.lastBackupFailureAt).toLocaleString() : "暂无"}</strong></div>
+            <div><span>最近 Web 备份</span><strong>{database.lastBackupAt ? formatTaskTime(database.lastBackupAt) : "暂无记录"}</strong></div>
+            <div><span>最近备份失败</span><strong>{database.lastBackupFailureAt ? formatTaskTime(database.lastBackupFailureAt) : "暂无"}</strong></div>
           </div>
         </section>
       )}
@@ -376,6 +395,7 @@ export function SystemStatus() {
 }
 
 export function Settings() {
+  const dialogs = useDialogs();
   const [searchParams] = useSearchParams();
   const requestedSection = searchParams.get("section") as SettingsSection | null;
   const activeSection: SettingsSection = settingsSections.some((item) => item.id === requestedSection)
@@ -390,16 +410,17 @@ export function Settings() {
     () => api<{ items: RestoreJob[]; failedRetentionDays?: number }>("/api/v1/backups/restores"),
     [],
   );
+  const [draft, setDraft] = useState<Record<string, string>>({});
   const formRef = useRef<HTMLFormElement>(null);
-  const [message, setMessage] = useState("");
-  const [llmTestMessage, setLlmTestMessage] = useState("");
+  const [message, setMessage] = useNotice();
+  const [llmTestMessage, setLlmTestMessage] = useNotice();
   const [testingLlm, setTestingLlm] = useState(false);
-  const [emailTestMessage, setEmailTestMessage] = useState("");
+  const [emailTestMessage, setEmailTestMessage] = useNotice();
   const [testingEmail, setTestingEmail] = useState(false);
-  const [backupMessage, setBackupMessage] = useState("");
+  const [backupMessage, setBackupMessage] = useNotice();
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupVerification, setBackupVerification] = useState<BackupVerification | null>(null);
-  const [redactionMessage, setRedactionMessage] = useState("");
+  const [redactionMessage, setRedactionMessage] = useNotice();
   const [redactionBusy, setRedactionBusy] = useState(false);
   const [redactionPreview, setRedactionPreview] = useState<RedactionPreview | null>(null);
   const cleanupTask = cleanupState.data?.task;
@@ -407,17 +428,8 @@ export function Settings() {
   const securityPackEnabled = state.data?.securityPack?.fullyEnabled === true;
   const activeRestores = (restoresState.data?.items ?? []).filter((job) => ["queued", "validating", "validated", "restoring", "rebuilding_search", "verifying", "recovery_required"].includes(String(job.status)));
 
-  useEffect(() => {
-    if (!cleanupActive) return;
-    const timer = setVisibleInterval(() => cleanupState.reload(), 2500);
-    return () => window.clearInterval(timer);
-  }, [cleanupActive, cleanupState.reload]);
-
-  useEffect(() => {
-    if (!activeRestores.length) return;
-    const timer = setVisibleInterval(() => restoresState.reload(), 2500);
-    return () => window.clearInterval(timer);
-  }, [activeRestores.map((job) => `${job.id}:${job.status}:${job.progress}`).join("|"), restoresState.reload]);
+  useTaskRefresh("storage_redaction", cleanupState.reload);
+  useTaskRefresh("restore", restoresState.reload);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -427,10 +439,11 @@ export function Settings() {
     );
     try {
       await api("/api/v1/settings", { method: "PUT", ...jsonBody(values) });
+      setDraft(previous => Object.fromEntries(Object.entries(previous).filter(([key, value]) => !(key in values) || value !== values[key])));
       setMessage("设置已保存");
       state.reload();
     } catch (reason) {
-      setMessage(reason instanceof Error ? reason.message : String(reason));
+      setMessage(errorText(reason), "error");
     }
   }
 
@@ -438,7 +451,7 @@ export function Settings() {
     if (!formRef.current) return;
     const form = new FormData(formRef.current);
     setTestingLlm(true);
-    setLlmTestMessage("正在测试模型连接…");
+    setLlmTestMessage("正在测试模型连接…", "warning");
     try {
       const result = await api<{ model: string; response: string }>("/api/v1/settings/llm/test", {
         method: "POST",
@@ -450,7 +463,7 @@ export function Settings() {
       });
       setLlmTestMessage(`连接正常：${result.model} 返回 ${result.response}`);
     } catch (reason) {
-      setLlmTestMessage(reason instanceof Error ? reason.message : String(reason));
+      setLlmTestMessage(errorText(reason), "error");
     } finally {
       setTestingLlm(false);
     }
@@ -460,7 +473,7 @@ export function Settings() {
     if (!formRef.current) return;
     const form = new FormData(formRef.current);
     setTestingEmail(true);
-    setEmailTestMessage("正在连接 SMTP 并发送测试邮件…");
+    setEmailTestMessage("正在连接 SMTP 并发送测试邮件…", "warning");
     try {
       const result = await api<{ to: string }>("/api/v1/settings/email/test", {
         method: "POST",
@@ -476,7 +489,7 @@ export function Settings() {
       });
       setEmailTestMessage(`测试邮件已发送至 ${result.to}`);
     } catch (reason) {
-      setEmailTestMessage(reason instanceof Error ? reason.message : String(reason));
+      setEmailTestMessage(errorText(reason), "error");
     } finally {
       setTestingEmail(false);
     }
@@ -499,7 +512,7 @@ export function Settings() {
       setRedactionMessage("脱敏规则已添加，并将用于云端发送和后续数据库入库。");
       state.reload();
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     }
   }
 
@@ -512,26 +525,26 @@ export function Settings() {
       });
       state.reload();
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     }
   }
 
   async function deleteRule(rule: RedactionRule) {
-    if (!window.confirm(`确认删除脱敏规则“${rule.name || rule.replacement}”？`)) return;
+    if (!await dialogs.confirm(`确认删除脱敏规则“${rule.name || rule.replacement}”？`, "删除规则", true)) return;
     setRedactionMessage("");
     try {
       await api(`/api/v1/redaction-rules/${rule.id}`, { method: "DELETE" });
       setRedactionMessage("脱敏规则已删除。已经打码的数据库内容不会恢复。");
       state.reload();
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     }
   }
 
   async function enableSecurityPack() {
     if (securityPackEnabled) return;
     setRedactionBusy(true);
-    setRedactionMessage("正在启用安全规则包并安排历史归档脱敏…");
+    setRedactionMessage("正在启用安全规则包并安排历史归档脱敏…", "warning");
     try {
       const result = await api<{ added: number; enabled: number }>("/api/v1/redaction-rules/security-pack", {
         method: "POST",
@@ -542,14 +555,14 @@ export function Settings() {
       state.reload();
       cleanupState.reload();
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     } finally {
       setRedactionBusy(false);
     }
   }
 
   async function runStorageCleanup() {
-    if (!window.confirm("该操作只会将历史归档中匹配到的密码、密钥和登录信息替换为脱敏标记，不会删除会话或报告；替换后无法恢复原文。确认继续？")) return;
+    if (!await dialogs.confirm("该操作只会将历史归档中匹配到的密码、密钥和登录信息替换为脱敏标记，不会删除会话或报告；替换后无法恢复原文。", "脱敏历史归档", true)) return;
     setRedactionBusy(true);
     setRedactionMessage("历史归档敏感信息脱敏正在加入队列…");
     try {
@@ -557,7 +570,7 @@ export function Settings() {
       setRedactionMessage("历史归档敏感信息脱敏已进入队列，不会删除会话或报告。");
       cleanupState.reload();
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     } finally {
       setRedactionBusy(false);
     }
@@ -576,7 +589,7 @@ export function Settings() {
         }),
       );
     } catch (reason) {
-      setRedactionMessage(reason instanceof Error ? reason.message : String(reason));
+      setRedactionMessage(errorText(reason), "error");
     } finally {
       setRedactionBusy(false);
     }
@@ -599,13 +612,13 @@ export function Settings() {
     const form = new FormData(event.currentTarget);
     setBackupBusy(true);
     setBackupVerification(null);
-    setBackupMessage("正在校验备份格式、表清单与引用关系…");
+    setBackupMessage("正在校验备份格式、表清单与引用关系…", "warning");
     try {
       const result = await api<BackupVerification>("/api/v1/backups/verify", { method: "POST", body: form });
       setBackupVerification(result);
-      setBackupMessage(result.ok ? "备份校验通过，可以提交恢复。" : "备份校验未通过，请查看错误清单。");
+      setBackupMessage(result.ok ? "备份校验通过，可以提交恢复。" : "备份校验未通过，请查看错误清单。", result.ok ? "success" : "error");
     } catch (reason) {
-      setBackupMessage(reason instanceof Error ? reason.message : String(reason));
+      setBackupMessage(errorText(reason), "error");
     } finally {
       setBackupBusy(false);
     }
@@ -613,11 +626,11 @@ export function Settings() {
 
   async function importBackup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!window.confirm("导入系统备份会替换当前会话、项目、标签、报告、设备、设置和日志等业务数据；当前管理员账号会保留。确认继续？")) return;
     const formElement = event.currentTarget;
     const form = new FormData(formElement);
+    if (!await dialogs.confirm("导入系统备份会替换当前会话、项目、标签、报告、设备、设置和日志等业务数据；当前管理员账号会保留。", "恢复备份", true)) return;
     setBackupBusy(true);
-    setBackupMessage("正在上传备份文件；上传后将由 Restore Worker 异步校验与恢复…");
+    setBackupMessage("正在上传备份文件；上传后将由 Restore Worker 异步校验与恢复…", "warning");
     try {
       const result = await api<{ restoreJobId: string }>("/api/v1/backups/import", {
         method: "POST",
@@ -627,42 +640,42 @@ export function Settings() {
       formElement.reset();
       restoresState.reload();
     } catch (reason) {
-      setBackupMessage(reason instanceof Error ? reason.message : String(reason));
+      setBackupMessage(errorText(reason), "error");
     } finally {
       setBackupBusy(false);
     }
   }
 
   async function retryRestore(id: string) {
-    setBackupMessage("正在重新加入恢复队列…");
+    setBackupMessage("正在重新加入恢复队列…", "warning");
     try {
       await api(`/api/v1/backups/restores/${id}/retry`, { method: "POST" });
       restoresState.reload();
       setBackupMessage("恢复任务已重新入队。");
     } catch (reason) {
-      setBackupMessage(reason instanceof Error ? reason.message : String(reason));
+      setBackupMessage(errorText(reason), "error");
     }
   }
 
   async function cancelRestore(id: string) {
-    if (!window.confirm("只允许在数据替换开始前取消。确认取消这次恢复？")) return;
+    if (!await dialogs.confirm("只允许在数据替换开始前取消。确认取消这次恢复？")) return;
     try {
       await api(`/api/v1/backups/restores/${id}`, { method: "DELETE" });
       restoresState.reload();
       setBackupMessage("恢复任务已取消，当前业务数据未被替换。");
     } catch (reason) {
-      setBackupMessage(reason instanceof Error ? reason.message : String(reason));
+      setBackupMessage(errorText(reason), "error");
     }
   }
 
   async function deleteRestoreFile(id: string) {
-    if (!window.confirm("确认删除这次失败恢复保留的上传文件？任务记录会保留，但之后不能重试，只能重新上传备份。")) return;
+    if (!await dialogs.confirm("确认删除这次失败恢复保留的上传文件？任务记录会保留，但之后不能重试，只能重新上传备份。", "删除恢复文件", true)) return;
     try {
       await api(`/api/v1/backups/restores/${id}/staged-file`, { method: "DELETE" });
       restoresState.reload();
       setBackupMessage("失败恢复文件已删除，任务记录仍保留。");
     } catch (reason) {
-      setBackupMessage(reason instanceof Error ? reason.message : String(reason));
+      setBackupMessage(errorText(reason), "error");
     }
   }
 
@@ -670,6 +683,15 @@ export function Settings() {
   if (state.error && activeSection !== "backup" && activeSection !== "system") return <ErrorBanner message={state.error} />;
   const settings = state.data?.settings ?? {};
   const activeMeta = settingsSections.find((item) => item.id === activeSection)!;
+  function draftField(name: string, fallback: string) {
+    return { name, value: draft[name] ?? (settings[name] || fallback),
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
+        const value = event.target.value;
+        setDraft(previous => ({ ...previous, [name]: value }));
+        setMessage("");
+      },
+    };
+  }
   const configurable = activeSection === "ai" || activeSection === "classification" || activeSection === "email";
 
   return (
@@ -682,6 +704,7 @@ export function Settings() {
             {settingsSections.map((item) => (
               <Link
                 key={item.id}
+                aria-current={item.id === activeSection ? "page" : undefined}
                 className={item.id === activeSection ? "active" : ""}
                 to={`/settings?section=${item.id}`}
               >
@@ -696,7 +719,7 @@ export function Settings() {
             <div><span>{activeMeta.icon}</span><div><h2>{activeMeta.label}</h2><p>{activeMeta.hint}</p></div></div>
           </header>
 
-          {activeSection === "account" && <AccountSecurity />}
+          <SettingsPane active={activeSection === "account"}><AccountSecurity /><ReadOnlyTokens /></SettingsPane>
 
           {configurable && (
             <form ref={formRef} className="settings-form" onSubmit={save}>
@@ -710,19 +733,21 @@ export function Settings() {
                       </button>
                     </div>
                     <div className="form-grid">
-                      <label>Base URL<input name="llm.baseUrl" defaultValue={settings["llm.baseUrl"] || ""} placeholder="https://api.example.com/v1" /></label>
-                      <label>API Key<input type="password" name="llm.apiKey" defaultValue={settings["llm.apiKey"] || ""} /></label>
-                      <label>模型<input name="llm.model" defaultValue={settings["llm.model"] || ""} placeholder="model-name" /></label>
+                      <label>Base URL<input {...draftField("llm.baseUrl", "")} placeholder="https://api.example.com/v1" /></label>
+                      <label>API Key<input type="password" {...draftField("llm.apiKey", "")} /></label>
+                      <label>嵌入模型（可选）<input {...draftField("search.embeddingModel", "")} aria-describedby="embedding-help" /></label>
+                      <label>模型<input {...draftField("llm.model", "")} placeholder="model-name" /></label>
                     </div>
-                    {llmTestMessage && <div className={`alert ${llmTestMessage.startsWith("连接正常") ? "success" : "error"}`}>{llmTestMessage}</div>}
+                    <p id="embedding-help" className="muted">填写嵌入模型后，脱敏后的正文片段会发送至上方接口建立向量索引。留空使用全文检索。</p>
+                    <Notice value={llmTestMessage} />
                   </section>
                   <section className="panel">
                     <h2>Token Plan 共享调度</h2>
                     <p className="panel-subtitle">默认按实测吞吐将请求匀速分布在约 5.5 小时内，为共用套餐的其他程序保留空间。</p>
                     <div className="form-grid">
-                      <label>AI 调用节流<select name="ai.pacingEnabled" defaultValue={settings["ai.pacingEnabled"] || "true"}><option value="true">启用</option><option value="false">停用</option></select></label>
-                      <label>调用起始最小间隔（秒）<input type="number" min={0} max={3600} step={1} name="ai.requestIntervalSeconds" defaultValue={settings["ai.requestIntervalSeconds"] || "82"} /></label>
-                      <label>每日夜间维护<select name="ai.nightlyMaintenanceEnabled" defaultValue={settings["ai.nightlyMaintenanceEnabled"] || "true"}><option value="true">每天 22:00 启用</option><option value="false">停用</option></select></label>
+                      <label>AI 调用节流<select {...draftField("ai.pacingEnabled", "true")}><option value="true">启用</option><option value="false">停用</option></select></label>
+                      <label>调用起始最小间隔（秒）<input type="number" min={0} max={3600} step={1} {...draftField("ai.requestIntervalSeconds", "82")} /></label>
+                      <label>每日夜间维护<select {...draftField("ai.nightlyMaintenanceEnabled", "true")}><option value="true">每天 22:00 启用</option><option value="false">停用</option></select></label>
                     </div>
                     <p className="muted">夜间维护只增量整理发生变化的会话项目与标签；没有候选时直接结束。遇到额度上限会显示恢复时间并自动续跑。</p>
                   </section>
@@ -733,11 +758,11 @@ export function Settings() {
                 <section className="panel">
                   <h2>项目与标签整理策略</h2>
                   <div className="form-grid">
-                    <label>新采集后自动整理<select name="classification.autoOnCapture" defaultValue={settings["classification.autoOnCapture"] || "false"}><option value="false">停用</option><option value="true">启用</option></select></label>
-                    <label>项目变更后自动重评<select name="classification.autoReclassify" defaultValue={settings["classification.autoReclassify"] || "false"}><option value="false">停用</option><option value="true">启用</option></select></label>
-                    <label>默认运行方式<select name="classification.runMode" defaultValue={settings["classification.runMode"] || "economy"}><option value="economy">节能归类</option><option value="full">完整重评</option></select></label>
-                    <label>稳定结果复用<select name="classification.reuseStable" defaultValue={settings["classification.reuseStable"] || "true"}><option value="true">启用</option><option value="false">停用</option></select></label>
-                    <label>单会话正文上限<input type="number" min={2000} max={40000} step={1000} name="classification.maxConversationChars" defaultValue={settings["classification.maxConversationChars"] || "8000"} /></label>
+                    <label>新采集后自动整理<select {...draftField("classification.autoOnCapture", "false")}><option value="false">停用</option><option value="true">启用</option></select></label>
+                    <label>项目变更后自动重评<select {...draftField("classification.autoReclassify", "false")}><option value="false">停用</option><option value="true">启用</option></select></label>
+                    <label>默认运行方式<select {...draftField("classification.runMode", "economy")}><option value="economy">节能归类</option><option value="full">完整重评</option></select></label>
+                    <label>稳定结果复用<select {...draftField("classification.reuseStable", "true")}><option value="true">启用</option><option value="false">停用</option></select></label>
+                    <label>单会话正文上限<input type="number" min={2000} max={40000} step={1000} {...draftField("classification.maxConversationChars", "8000")} /></label>
                   </div>
                 </section>
               )}
@@ -751,24 +776,24 @@ export function Settings() {
                     </button>
                   </div>
                   <div className="form-grid">
-                    <label>SMTP 主机<input name="smtp.host" defaultValue={settings["smtp.host"] || ""} /></label>
-                    <label>端口<input name="smtp.port" defaultValue={settings["smtp.port"] || "587"} /></label>
-                    <label>安全连接<select name="smtp.secure" defaultValue={settings["smtp.secure"] || "false"}><option value="false">STARTTLS/普通</option><option value="true">TLS</option></select></label>
-                    <label>用户名<input name="smtp.username" defaultValue={settings["smtp.username"] || ""} /></label>
-                    <label>密码<input type="password" name="smtp.password" defaultValue={settings["smtp.password"] || ""} /></label>
-                    <label>发件人<input name="smtp.from" defaultValue={settings["smtp.from"] || ""} /></label>
-                    <label>收件人<input name="smtp.to" defaultValue={settings["smtp.to"] || ""} /></label>
-                    <label>周报<select name="reports.weeklyEnabled" defaultValue={settings["reports.weeklyEnabled"] || "true"}><option value="true">启用</option><option value="false">停用</option></select></label>
-                    <label>月报<select name="reports.monthlyEnabled" defaultValue={settings["reports.monthlyEnabled"] || "true"}><option value="true">启用</option><option value="false">停用</option></select></label>
+                    <label>SMTP 主机<input {...draftField("smtp.host", "")} /></label>
+                    <label>端口<input {...draftField("smtp.port", "587")} /></label>
+                    <label>安全连接<select {...draftField("smtp.secure", "false")}><option value="false">STARTTLS/普通</option><option value="true">TLS</option></select></label>
+                    <label>用户名<input {...draftField("smtp.username", "")} /></label>
+                    <label>密码<input type="password" {...draftField("smtp.password", "")} /></label>
+                    <label>发件人<input {...draftField("smtp.from", "")} /></label>
+                    <label>收件人<input {...draftField("smtp.to", "")} /></label>
+                    <label>周报<select {...draftField("reports.weeklyEnabled", "true")}><option value="true">启用</option><option value="false">停用</option></select></label>
+                    <label>月报<select {...draftField("reports.monthlyEnabled", "true")}><option value="true">启用</option><option value="false">停用</option></select></label>
                   </div>
-                  {emailTestMessage && <div className={`alert ${emailTestMessage.startsWith("测试邮件已发送") ? "success" : emailTestMessage.startsWith("正在") ? "warning" : "error"}`}>{emailTestMessage}</div>}
+                  <Notice value={emailTestMessage} />
                 </section>
               )}
-              <div className="settings-save-row"><button>保存设置</button><span>{message}</span></div>
+              <div className="settings-save-row"><button>保存设置</button><Notice value={message} /></div>
             </form>
           )}
 
-          {activeSection === "backup" && <section className="panel">
+          <SettingsPane active={activeSection === "backup"}><section className="panel">
         <div className="section-title-row">
           <div>
             <h2>备份与恢复</h2>
@@ -783,9 +808,10 @@ export function Settings() {
             {backupBusy ? "准备中" : "下载备份"}
           </button>
         </div>
+        <BackupSchedule />
         {state.error && <div className="alert warning">{state.error}。若正在恢复，这是维护模式的预期行为；可继续查看下方恢复进度。</div>}
         <form className="upload-box" onSubmit={verifyBackup}>
-          <input type="file" name="file" accept=".json,.gz,.json.gz,application/gzip,application/json" required />
+          <input type="file" name="file" aria-label="选择要验证的备份" accept=".ndjson,.ndjson.gz,.json,.gz,.json.gz,application/gzip,application/json,application/x-ndjson" required />
           <button className="secondary" disabled={backupBusy}>只校验，不恢复</button>
         </form>
         {backupVerification && <div className={`alert ${backupVerification.ok ? "success" : "error"}`}><strong>{backupVerification.ok ? "校验通过" : "校验失败"}</strong> · Schema {backupVerification.schemaVersion ?? "未知"} · {Object.keys(backupVerification.counts ?? {}).length} 张业务表{Array.isArray(backupVerification.errors) && backupVerification.errors.length > 0 && <ul>{backupVerification.errors.map((error: unknown) => <li key={String(error)}>{String(error)}</li>)}</ul>}{Array.isArray(backupVerification.warnings) && backupVerification.warnings.length > 0 && <ul>{backupVerification.warnings.map((warning: unknown) => <li key={String(warning)}>{String(warning)}</li>)}</ul>}</div>}
@@ -793,11 +819,12 @@ export function Settings() {
           <input
             type="file"
             name="file"
-            accept=".json,.gz,.json.gz,application/gzip,application/json"
+            aria-label="选择要恢复的备份"
+            accept=".ndjson,.ndjson.gz,.json,.gz,.json.gz,application/gzip,application/json,application/x-ndjson"
             required
           />
           <button className="danger" disabled={backupBusy || activeRestores.length > 0}>创建异步恢复任务</button>
-          <span>{backupMessage}</span>
+          <Notice value={backupMessage} />
         </form>
         <div className="section-title-row"><div><h3>恢复任务</h3><p className="panel-subtitle">提交前失败保留上传文件 {restoresState.data?.failedRetentionDays ?? 30} 天；事实已提交后的异常会保持维护模式，只重新执行检索重建与完整性验证。</p></div><button className="secondary small" onClick={() => restoresState.reload()}>刷新</button></div>
         {restoresState.loading && !restoresState.data ? <Loading label="正在读取恢复任务…" /> : restoresState.error ? <ErrorBanner message={restoresState.error} /> : (restoresState.data?.items ?? []).length ? (
@@ -827,9 +854,9 @@ export function Settings() {
         <p className="muted">
           备份不包含后台管理员密码、登录会话和一次性配对码。若重建时更换了 APP_MASTER_KEY，加密的 API Key/SMTP 密码会被跳过，导入后需要重新填写。
         </p>
-          </section>}
+          </section></SettingsPane>
 
-          {activeSection === "redaction" && <section className="panel">
+          <SettingsPane active={activeSection === "redaction"}><section className="panel">
         <div className="section-title-row">
           <div>
             <h2>自定义脱敏规则</h2>
@@ -858,7 +885,7 @@ export function Settings() {
         <div className="alert warning">
           数据库入库脱敏不可逆。请使用字段特征正则，不要把真实密码或密钥直接写进正则表达式；系统配置中的模型 API Key 和 SMTP 密码仍会单独加密保存。
         </div>
-        {redactionMessage && <div className="alert success">{redactionMessage}</div>}
+        <Notice value={redactionMessage} />
         {cleanupTask && (
           <div className="redaction-cleanup-status">
             <div>
@@ -877,8 +904,8 @@ export function Settings() {
           </div>
         )}
         <form className="inline-form" onSubmit={addRule}>
-          <input name="pattern" placeholder="正则表达式" required />
-          <input name="replacement" defaultValue="[CUSTOM_REDACTED]" required />
+          <label htmlFor="rule-pattern">正则表达式<input id="rule-pattern" name="pattern" required /></label>
+          <label htmlFor="rule-replacement">替换文本<input id="rule-replacement" name="replacement" defaultValue="[CUSTOM_REDACTED]" required /></label>
           <button>添加</button>
         </form>
         {(state.data?.redactionRules ?? []).map((rule: RedactionRule) => (
@@ -915,12 +942,13 @@ export function Settings() {
               <h3>规则测试</h3>
               <p className="panel-subtitle">只在本机服务端预览，不会发送给 AI，也不会保存测试文本。建议只使用虚构样例。</p>
             </div>
-            <select name="target" defaultValue="storage">
+            <label htmlFor="redaction-target">测试范围<select id="redaction-target" name="target" defaultValue="storage">
               <option value="storage">数据库入库效果</option>
               <option value="cloud">发送 AI 前效果</option>
-            </select>
+            </select></label>
           </div>
-          <textarea
+          <label htmlFor="redaction-example">测试文本</label>
+          <textarea id="redaction-example"
             name="text"
             rows={6}
             required
@@ -934,7 +962,7 @@ export function Settings() {
             <small>共匹配并替换 {Number(redactionPreview.replacements ?? 0)} 处。</small>
           )}
         </form>
-          </section>}
+          </section></SettingsPane>
 
           {activeSection === "system" && <SystemStatus />}
         </div>

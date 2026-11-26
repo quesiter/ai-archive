@@ -1,0 +1,16 @@
+ :root { color-scheme: light dark; font: 15px/1.55 system-ui, sans-serif; }
+body { margin: 0; color: CanvasText; background: Canvas; }
+main { max-width: 52rem; padding: 2rem 1rem; margin: auto; }
+header, .row, .actions, .section-title { display: flex; align-items: center; gap: .75rem; }
+header { margin-bottom: 1.5rem; }
+h1, h2 { margin: 0; } h1 { font-size: 1.5rem; } h2 { font-size: 1.15rem; }
+section, dialog { margin-block: 1rem; padding: 1.2rem; border: 1px solid color-mix(in srgb, CanvasText 22%, Canvas); border-radius: .75rem; }
+dialog { margin: auto; max-width: 30rem; } dialog::backdrop { background: #0006; }
+.row, .section-title { justify-content: space-between; } .row { padding-block: .65rem; border-bottom: 1px solid color-mix(in srgb, CanvasText 12%, Canvas); }
+.row div:first-child { min-width: 0; overflow-wrap: anywhere; }
+small, label { display: block; } small { font-size: .85rem; }
+button { font: inherit; color: ButtonText; background: ButtonFace; border: 1px solid GrayText; border-radius: .4rem; padding: .25rem .65rem; cursor: pointer; }
+button:focus-visible, input:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+button:disabled { opacity: .55; cursor: default; }
+label { margin-top: 1rem; } p[role="status"]:not(:empty) { position: sticky; bottom: .5rem; border: 1px solid GrayText; background: Canvas; padding: .6rem; }
+@media(max-width: 420px) { .row { align-items: start; flex-direction: column; } }

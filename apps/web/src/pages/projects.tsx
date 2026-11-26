@@ -1,8 +1,10 @@
+import { instanceTimeZone } from "../shared-ui.js";
+import { useDialogs } from "../dialogs.js";
 import type { ProjectOverview, ProjectGroup, ProjectConversation, ProjectMergeResult, BackgroundTask, Tag } from "../api-types.js";
 import type { PageEnvelope as TypedPageEnvelope, ProjectOption, TimelineItem } from "../api-types.js";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ProjectMergeSuggestions, prepareSuggestedMerge, type ProjectMergeSuggestion } from "../project-merge-suggestions.js";
-import { setVisibleInterval } from "../visible-poll";
+import { useTaskRefresh } from "../task-tray.js";
 import { Link } from "react-router-dom";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
@@ -38,7 +40,7 @@ export function ProjectTimeline({
       </div>
       {items.length ? items.map((item) => (
         <div className="timeline-item" key={item.conversationId}>
-          <time>{new Date(item.capturedAt).toLocaleDateString()}</time>
+          <time>{new Date(item.capturedAt).toLocaleDateString("zh-CN", { timeZone: instanceTimeZone })}</time>
           <div>
             <ConversationGroupedTitle
               conversationId={item.conversationId}
@@ -60,6 +62,7 @@ export function ProjectTimeline({
 }
 
 export function Projects() {
+  const dialogs = useDialogs();
   const overviewState = useLoad(() => api<ProjectOverview>("/api/v1/projects/overview"), []);
   const [mergeSuggestionsReload, setMergeSuggestionsReload] = useState(0);
   const [projectOffset, setProjectOffset] = useState(0);
@@ -77,7 +80,7 @@ export function Projects() {
   );
   const projectOptionsState = useLoad(
     () => api<ProjectOption[]>("/api/v1/projects/options"),
-    [],
+    [], "/api/v1/projects/options",
   );
   const [error, setError] = useState("");
   const [classificationMessage, setClassificationMessage] = useState("");
@@ -101,7 +104,12 @@ export function Projects() {
   const projectGroups = projectState.data?.items ?? [];
   const projectOptions = projectOptionsState.data ?? [];
   const visibleMergeSources = filterConversationTags(projectOptions, mergeSourceSearch);
-  const eligibleMergeTargets = projectOptions.filter((project) => !project.archived && !mergeSourceIds.includes(project.id));
+  const eligibleMergeTargets = projectOptions
+    .filter((project) => !project.archived && !mergeSourceIds.includes(project.id))
+    .sort((left, right) =>
+      Number(right.conversationCount ?? 0) - Number(left.conversationCount ?? 0) ||
+      left.name.localeCompare(right.name, "zh-CN"),
+    );
   const visibleMergeTargets = filterConversationTags(eligibleMergeTargets, mergeTargetSearch);
   const selectedMergeTarget = eligibleMergeTargets.find((project) => project.id === mergeTargetId);
   const activeProjectGroups = projectGroups.filter((project) => !project.archived);
@@ -181,29 +189,14 @@ export function Projects() {
     };
   }, []);
 
-  useEffect(() => {
+  useTaskRefresh("classification_rebuild", () => {
     if (!classificationTask?.id || !classificationActive) return;
-    const timer = setVisibleInterval(() => {
-      void api<BackgroundTask>(`/api/v1/classification/tasks/${classificationTask.id}`)
-        .then((task) => {
-          setClassificationTask(task);
-          setClassificationMessage(task.message ?? statusLabel(task.status));
-          if (!isActiveStatus(task.status)) {
-            reloadProjectsData();
-          }
-        })
-        .catch((reason) =>
-          setClassificationMessage(
-            reason instanceof Error ? reason.message : String(reason),
-          ),
-        );
-    }, 2000);
-    return () => window.clearInterval(timer);
-  }, [
-    classificationTask?.id,
-    classificationActive,
-    reloadProjectsData,
-  ]);
+    void api<BackgroundTask>(`/api/v1/classification/tasks/${classificationTask.id}`).then(task => {
+      setClassificationTask(task);
+      setClassificationMessage(task.message ?? statusLabel(task.status));
+      if (!isActiveStatus(task.status)) reloadProjectsData();
+    }).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
+  });
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -257,7 +250,7 @@ export function Projects() {
     const target = projectOptions.find((project) => project.id === mergeTargetId);
     const targetName = mergeTargetName.trim();
     if (!sources.length || sources.length !== mergeSourceIds.length || !target || target.archived || mergeSourceIds.includes(target.id) || !targetName) return;
-    if (!window.confirm(`确认把 ${sources.length} 个源项目（${sources.map((project) => `“${project.name}”`).join("、")}）合并到“${target.name}”，并将合并后的项目命名为“${targetName}”？所有源项目将在迁移完成后删除，此操作不可撤销。`)) return;
+    if (!await dialogs.confirm(`确认把 ${sources.length} 个源项目（${sources.map((project) => `“${project.name}”`).join("、")}）合并到“${target.name}”，并将合并后的项目命名为“${targetName}”？所有源项目将在迁移完成后删除，此操作不可撤销。`, "合并项目", true)) return;
     setError("");
     setMergePending(true);
     setMergeMessage("正在合并项目…");
@@ -284,9 +277,9 @@ export function Projects() {
   }
 
   async function editProject(project: ProjectOption) {
-    const name = window.prompt("项目名称", String(project.name ?? ""));
+    const name = await dialogs.prompt("项目名称", String(project.name ?? ""));
     if (!name?.trim()) return;
-    const description = window.prompt("项目说明", String(project.description ?? ""));
+    const description = await dialogs.prompt("项目说明", String(project.description ?? ""));
     if (description === null) return;
     try {
       await api(`/api/v1/projects/${project.id}`, {
@@ -301,7 +294,7 @@ export function Projects() {
 
   async function setProjectArchived(project: ProjectOption, archived: boolean) {
     const action = archived ? "归档" : "恢复";
-    if (!window.confirm(`确认${action}项目“${project.name}”？会话不会被删除。`)) return;
+    if (!await dialogs.confirm(`确认${action}项目“${project.name}”？会话不会被删除。`)) return;
     try {
       await api(`/api/v1/projects/${project.id}`, {
         method: "PATCH",
@@ -331,7 +324,7 @@ export function Projects() {
     try {
       await download(ai);
     } catch (reason) {
-      if (ai && window.confirm("智能总结生成失败，是否改为生成不使用 AI 的基础版本？")) {
+      if (ai && await dialogs.confirm("智能总结生成失败，是否改为生成不使用 AI 的基础版本？")) {
         try {
           await download(false);
           return;
@@ -388,7 +381,7 @@ export function Projects() {
         }
       />
       <ErrorBanner message={error || overviewState.error || projectState.error || unclassifiedState.error} />
-      {mergeMessage && <div className="alert success">{mergeMessage}</div>}
+      {mergeMessage && <div className="alert success" role="status">{mergeMessage}</div>}
       <section className={`panel project-status-panel${classificationTask ? " has-task" : ""}`}>
         <div className="project-status-summary">
           <strong>{classificationTask ? `项目与标签整理 · ${statusLabel(classificationTask.status)}` : "项目概况"}</strong>
@@ -812,7 +805,7 @@ export function Projects() {
                             : current.filter((id) => id !== project.id));
                         }}
                       />
-                      <span>{project.name}{project.archived ? "（已归档）" : ""}{project.id === mergeTargetId ? "（目标项目）" : ""}</span>
+                      <span>{project.name}（{project.conversationCount ?? 0} 个会话）{project.archived ? "（已归档）" : ""}{project.id === mergeTargetId ? "（目标项目）" : ""}</span>
                     </label>
                   ))
                 ) : <p className="muted">没有匹配的源项目。</p>}
@@ -856,9 +849,9 @@ export function Projects() {
               >
                 <option value="">请选择保留的目标项目</option>
                 {selectedMergeTarget && !visibleMergeTargets.some((project) => project.id === selectedMergeTarget.id) && (
-                  <option value={selectedMergeTarget.id}>{selectedMergeTarget.name}（已选）</option>
+                  <option value={selectedMergeTarget.id}>{selectedMergeTarget.name}（{selectedMergeTarget.conversationCount ?? 0} 个会话）（已选）</option>
                 )}
-                {visibleMergeTargets.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                {visibleMergeTargets.map((project) => <option key={project.id} value={project.id}>{project.name}（{project.conversationCount ?? 0} 个会话）</option>)}
               </select>
             </label>
             {mergeTargetSearch.trim() && !visibleMergeTargets.length && <p className="muted" role="status">没有匹配的目标项目，请调整搜索关键词。</p>}

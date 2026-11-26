@@ -56,36 +56,7 @@ export async function persistConversationParent(
  * cycles also remain visible instead of disappearing from every list.
  */
 export function mainConversationFilter() {
-  return sql`(
-    ${conversations.parentExternalSessionId} is null
-    or not exists (
-      select 1 from conversations parent
-      where parent.provider = ${conversations.provider}
-        and parent.external_session_id = ${conversations.parentExternalSessionId}
-        and parent.deleted_at is null
-    )
-    or exists (
-      with recursive ancestry as (
-        select parent.external_session_id, parent.parent_external_session_id,
-          array[${conversations.externalSessionId}, parent.external_session_id]::text[] as path,
-          parent.external_session_id = ${conversations.externalSessionId} as cycle
-        from conversations parent
-        where parent.provider = ${conversations.provider}
-          and parent.external_session_id = ${conversations.parentExternalSessionId}
-          and parent.deleted_at is null
-        union all
-        select parent.external_session_id, parent.parent_external_session_id,
-          ancestry.path || parent.external_session_id,
-          parent.external_session_id = any(ancestry.path)
-        from ancestry
-        join conversations parent on parent.provider = ${conversations.provider}
-          and parent.external_session_id = ancestry.parent_external_session_id
-          and parent.deleted_at is null
-        where not ancestry.cycle
-      )
-      select 1 from ancestry where cycle
-    )
-  )`;
+  return sql`${conversations.isMain}`;
 }
 
 export function conversationChildCount() {
@@ -143,11 +114,8 @@ export async function loadConversationLineage(conversation: typeof conversations
     updatedAt: conversations.updatedAt,
     childCount: conversationChildCount(),
     messageCount: sql<number>`coalesce((
-      select revision.message_count from conversation_revisions revision
-      where revision.conversation_id = ${sql.identifier("conversations")}.${sql.identifier("id")}
-      order by (revision.completeness = 'complete') desc,
-        revision.captured_at desc, revision.created_at desc
-      limit 1
+      select summary.message_count from conversation_summaries summary
+      where summary.conversation_id = ${sql.identifier("conversations")}.id
     ), 0)::int`,
   }).from(conversations).where(and(
     eq(conversations.provider, conversation.provider),

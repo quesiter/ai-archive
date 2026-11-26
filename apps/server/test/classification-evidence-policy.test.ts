@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../src/db.js", async () => {
   const schema = await import("../src/schema.js");
   return { db: {
+    execute: async () => [{conversationId:ids.conversation,revisionId:"revision",title:mocks.title,provider:"codex",
+      parentExternalSessionId:mocks.parentSessionId,capturedAt:"2026-10-26T00:00:00Z",archiveUpdatedAt:"2026-10-26T00:00:00Z",samples:mocks.messages}],
     select: (fields?: Record<string, unknown>) => ({ from: (table: unknown) => {
       const rows = table === schema.conversations ? [{ id: ids.conversation,
         title: mocks.title, provider: "codex", externalSessionId: "test-session",
@@ -55,11 +57,6 @@ vi.mock("../src/services/settings.js", () => ({
   getSetting: async () => null, getBooleanSetting: async () => false,
   getNumberSetting: async (_key: string, fallback: number) => fallback,
 }));
-vi.mock("../src/services/revision-storage.js", () => ({ loadCurrentConversationArchive: async () => ({
-  revision: { id: "revision", capturedTitle: mocks.title, metadataCaptured: true, capturedAt: new Date("2026-10-26T00:00:00Z") },
-  messages: mocks.messages.map((message) => ({ ...message, createdAt: new Date("2026-10-26T00:00:00Z"),
-    segments: [{ type: "text", content: message.content }] })),
-}) }));
 vi.mock("../src/services/redaction.js", () => ({
   loadEnabledCustomRedactionRules: async () => [],
   redactForCloud: mocks.redact,

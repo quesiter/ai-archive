@@ -54,7 +54,7 @@ export function Logs() {
   );
   const providerCountsState = useLoad(
     () => api<ProviderCount[]>("/api/v1/conversations/provider-counts"),
-    [],
+    [], "/api/v1/conversations/provider-counts",
   );
   const devicesState = useLoad(
     () => api<Device[]>("/api/v1/devices"),
@@ -181,10 +181,9 @@ export function Logs() {
         </button>
       </form>
       <section className="panel log-panel">
+        <ErrorBanner message={state.error} />
         {state.loading ? (
           <Loading label="加载日志中…" />
-        ) : state.error ? (
-          <ErrorBanner message={state.error} />
         ) : items.length ? (
           <div className="log-table">
             <div className="log-table-head">
@@ -267,7 +266,7 @@ export function Logs() {
             })}
           </div>
         ) : (
-          <p className="muted">暂无日志</p>
+          !state.error && <p className="muted">没有匹配的日志。调整筛选条件或时间范围可查看其他记录。</p>
         )}
         <Pagination
           loading={state.loading}

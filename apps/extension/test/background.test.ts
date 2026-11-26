@@ -6,8 +6,9 @@ import type { ExtensionMessage } from "../lib/messages";
 
 const outbox = vi.hoisted(() => ({ records: new Map<string, { id: string; payload: CapturePayloadV1; attempts: number }>() }));
 vi.mock("wxt/utils/define-background", () => ({ defineBackground: (main: () => void) => ({ main }) }));
+vi.mock("../lib/site-permissions", () => ({ startSitePermissions: vi.fn(), syncSitePermissions: vi.fn() }));
 vi.mock("../lib/batch-background", () => ({ startBatchBackground: vi.fn() }));
-vi.mock("../lib/device-heartbeat", () => ({ startDeviceHeartbeat: vi.fn() }));
+vi.mock("../lib/device-heartbeat", () => ({ startDeviceHeartbeat: vi.fn(), recordAdapterCheck: vi.fn(async () => {}) }));
 vi.mock("../lib/packaged-origin", () => ({ packagedServerOrigin: () => "https://archive.example" }));
 vi.mock("../lib/outbox", () => ({
   enqueue: async (payload: CapturePayloadV1) => {
@@ -18,7 +19,8 @@ vi.mock("../lib/outbox", () => ({
   dueRecords: async () => [...outbox.records.values()],
   remove: async (id: string) => { outbox.records.delete(id); },
   outboxCount: async () => outbox.records.size,
-  listRecords: async () => [...outbox.records.values()],
+  listOutboxSummaries: async () => [],
+  uploadBody: async (record: {payload: CapturePayloadV1}) => new Blob([JSON.stringify(record.payload)], {type: "application/json"}),
   markFailed: vi.fn(), markAuthRevoked: vi.fn(), retryAllRecords: vi.fn(), retryRecord: vi.fn(),
 }));
 

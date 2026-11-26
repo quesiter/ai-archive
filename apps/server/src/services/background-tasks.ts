@@ -25,14 +25,16 @@ interface BackgroundTaskUpdate {
 interface BackgroundTaskUpdateOptions {
   log?: boolean;
   allowedStatuses?: BackgroundTaskStatus[];
+  expectedProcessedCount?: number;
 }
 
 function operationScope(kind: BackgroundTaskKind) {
-  if (kind === "storage_redaction" || kind === "archive_integrity") return "system";
+  if (kind !== "classification_rebuild") return "system";
   return "classification";
 }
 
 function staleTaskLogMessage(kind: BackgroundTaskKind) {
+  if (kind === "search_rebuild") return "超时全文检索重建已标记失败";
   if (kind === "archive_integrity") return "超时归档完整性检查已自动标记失败";
   if (kind === "storage_redaction") return "超时存储脱敏任务已自动标记失败";
   return "超时智能归类任务已自动标记失败";
@@ -41,11 +43,14 @@ function staleTaskLogMessage(kind: BackgroundTaskKind) {
 export async function createBackgroundTask(
   kind: BackgroundTaskKind,
   message: string,
+  id?: string,
 ): Promise<BackgroundTask> {
-  const [task] = await db
-    .insert(backgroundTasks)
-    .values({ kind, status: "queued", message, updatedAt: new Date() })
-    .returning();
+  const insert = db.insert(backgroundTasks).values({ ...(id ? { id } : {}), kind, status: "queued", message, updatedAt: new Date() });
+  const [task] = await (id ? insert.onConflictDoNothing({ target: backgroundTasks.id }) : insert).returning();
+  if (!task && id) {
+    const existing = await getBackgroundTask(id);
+    if (existing?.kind === kind) return existing;
+  }
   if (!task) throw new Error("Failed to create background task");
   await writeOperationLog({
     scope: operationScope(kind),
@@ -69,7 +74,10 @@ export async function updateBackgroundTask(
   const [task] = await db
     .update(backgroundTasks)
     .set({ ...values, updatedAt: new Date() })
-    .where(statusFilter ? and(eq(backgroundTasks.id, id), statusFilter) : eq(backgroundTasks.id, id))
+    .where(and(
+      eq(backgroundTasks.id, id), statusFilter,
+      options.expectedProcessedCount === undefined ? undefined : eq(backgroundTasks.processedCount, options.expectedProcessedCount),
+    ))
     .returning();
   if (task && options.log !== false && (values.status || values.message || values.error)) {
     await writeOperationLog({

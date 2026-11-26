@@ -2,11 +2,11 @@ import type {
   CaptureMessage,
   MessageRole,
   MessageSegment,
-  Provider,
+  AdapterHeartbeat,
 } from "@ai-archive/contracts";
 
 export interface AdapterDefinition {
-  provider: Provider;
+  provider: AdapterHeartbeat["provider"];
   version: string;
   hosts: string[];
   sessionPatterns: RegExp[];
@@ -40,5 +40,5 @@ export interface AdapterRuntime {
   getCreatedAt(element: HTMLElement): string | undefined;
   getSegments(element: HTMLElement): MessageSegment[];
   isStreaming(): boolean;
-  extractVisibleMessages(): ExtractedMessage[];
+  extractVisibleMessages(elements?: HTMLElement[], ordinalOffset?: number): ExtractedMessage[];
 }

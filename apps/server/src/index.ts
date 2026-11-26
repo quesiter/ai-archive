@@ -1,8 +1,10 @@
+import { listenForRedactionChanges } from "./services/redaction.js";
 import { buildApp } from "./app.js";
 import { config } from "./config.js";
 import { closeDatabase } from "./db.js";
 import { stopBoss } from "./services/queue.js";
 
+await listenForRedactionChanges();
 const app = await buildApp();
 
 async function shutdown(signal: string): Promise<void> {

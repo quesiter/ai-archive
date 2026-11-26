@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import {
   CaptureDeltaV1Schema,
   CapturePayloadV1Schema,
   CaptureSnapshotV1Schema,
+  claudePromptExcerpt,
   type CaptureDeltaV1,
   type CaptureMessage,
   type CaptureMode,
@@ -13,6 +14,13 @@ import {
   type TokenUsage,
 } from "@ai-archive/contracts";
 import { db } from "../db.js";
+import { heavyCapture, runCaptureWorker } from "./capture-worker-client.js";
+import {
+  archiveHashes, bodyHashState, contentIntegrityHash, legacySnapshotHash, messageFingerprint,
+  revisionIdentityFromSnapshotHash, revisionIdentityHash, snapshotHash, type BodyHashState,
+} from "./capture-hashes.js";
+export { contentIntegrityHash, messageFingerprint, revisionIdentityHash, snapshotHash } from "./capture-hashes.js";
+
 import {
   captureRuns,
   conversationSearchChunks,
@@ -22,7 +30,7 @@ import {
   messageSegments,
   messages,
 } from "../schema.js";
-import { chunkSearchContent } from "./search-chunks.js";
+import { chunkSearchContent, searchVariantsByOrdinal, searchableContent } from "./search-chunks.js";
 import { sanitizeDatabaseText, truncateDatabaseText } from "./text-safety.js";
 import { loadCaptureRevisionMessages, loadCaptureRevisionMessagesBatch } from "./revision-storage.js";
 import { persistConversationParent } from "./conversation-lineage.js";
@@ -56,63 +64,9 @@ export class BatchCaptureExpiredError extends Error {
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type RevisionRow = typeof conversationRevisions.$inferSelect;
 type MergeEvidence = RevisionRow["mergeEvidence"];
-type MessageStorageMetadata = typeof messages.$inferSelect & { fingerprint?: string };
+type MessageStorageMetadata = Omit<typeof messages.$inferSelect, "fingerprint"> & { fingerprint?: string | null };
 export type CaptureReceipt = NonNullable<typeof captureRuns.$inferSelect.receipt>;
 const emptyMergeEvidence = (): MergeEvidence => ({ variants: [], warnings: [] });
-
-function normalizedSegmentContent(type: string, content: string): string {
-  const normalized = sanitizeDatabaseText(content).replace(/\r+\n/g, "\n");
-  return type === "code" ? normalized : normalized.trim();
-}
-
-export function messageFingerprint(message: CaptureMessage): string {
-  const canonical = JSON.stringify({
-    externalMessageId: message.externalMessageId ?? null,
-    role: message.role,
-    segments: message.segments.map((segment) => ({
-      type: segment.type,
-      content: normalizedSegmentContent(segment.type, segment.content),
-      href: segment.href ?? null,
-      language: segment.language ?? null,
-    })),
-  });
-  return createHash("sha256").update(canonical).digest("hex");
-}
-
-export function snapshotHash(snapshot: CaptureSnapshotV1): string {
-  const canonical = JSON.stringify({
-    provider: snapshot.provider,
-    sessionId: snapshot.sessionId,
-    branchFingerprint: snapshot.branchFingerprint,
-    completeness: snapshot.completeness,
-    messages: [...snapshot.messages]
-      .sort((left, right) => left.ordinal - right.ordinal)
-      .map((message) => ({
-        ordinal: message.ordinal,
-        role: message.role,
-        segments: message.segments.map((segment) => ({
-          type: segment.type,
-          content: normalizedSegmentContent(segment.type, segment.content),
-          href: segment.href ?? null,
-          language: segment.language ?? null,
-        })),
-      })),
-  });
-  return createHash("sha256").update(canonical).digest("hex");
-}
-
-/** Stable revision identity: content identity plus the captured title/URL. */
-export function revisionIdentityHash(snapshot: CaptureSnapshotV1): string {
-  return revisionIdentityFromSnapshotHash(snapshot, snapshotHash(snapshot));
-}
-
-function revisionIdentityFromSnapshotHash(snapshot: CaptureSnapshotV1, hash: string): string {
-  return createHash("sha256").update(JSON.stringify({
-    snapshotHash: hash,
-    title: snapshot.title ?? null,
-    canonicalUrl: snapshot.canonicalUrl ?? null,
-  })).digest("hex");
-}
 
 export function captureIdempotencyReplayMode(input: {
   previousSnapshotHash: string | null;
@@ -128,93 +82,6 @@ export function captureIdempotencyReplayMode(input: {
   return input.previousSnapshotHash === input.currentSnapshotHash
     ? "replay"
     : "legacy_bypass";
-}
-
-/**
- * Hashes the exact reconstructable archive facts. This is deliberately
- * separate from snapshotHash, whose stable identity semantics ignore mutable
- * capture metadata for deduplication.
- */
-export function contentIntegrityHash(snapshot: CaptureSnapshotV1, evidence?: MergeEvidence): string {
-  const metadata = {
-    schemaVersion: snapshot.schemaVersion,
-    provider: snapshot.provider,
-    sessionId: snapshot.sessionId,
-    branchFingerprint: snapshot.branchFingerprint,
-    title: snapshot.title ?? null,
-    canonicalUrl: snapshot.canonicalUrl ?? null,
-    adapterVersion: snapshot.adapterVersion,
-    capturedAt: new Date(snapshot.capturedAt).toISOString(),
-    captureMode: snapshot.captureMode,
-    triggerReason: snapshot.triggerReason ?? null,
-    baseRevisionId: snapshot.baseRevisionId ?? null,
-    baseMessageCount: snapshot.baseMessageCount ?? null,
-    completeness: {
-      status: snapshot.completeness.status,
-      topReached: snapshot.completeness.topReached,
-      bottomReached: snapshot.completeness.bottomReached,
-      stable: snapshot.completeness.stable,
-      reason: snapshot.completeness.reason ?? null,
-    },
-    ...(evidence ? { reportedTokenUsage: snapshot.tokenUsage ?? null, mergeEvidence: {
-      variants: evidence.variants.map((message) => ({
-        ordinal: message.ordinal, externalMessageId: message.externalMessageId ?? null,
-        role: message.role, model: message.model ?? null,
-        createdAt: message.createdAt ? new Date(message.createdAt).toISOString() : null,
-        segments: message.segments.map((segment) => ({
-          type: segment.type, content: normalizedSegmentContent(segment.type, segment.content),
-          href: segment.href ?? null, language: segment.language ?? null,
-        })),
-      })),
-      warnings: evidence.warnings,
-      ...(evidence.sourceReview ? { sourceReview: {
-        version: evidence.sourceReview.version, source: evidence.sourceReview.source,
-        ...(evidence.sourceReview.contentComplete !== undefined ? { contentComplete: evidence.sourceReview.contentComplete } : {}),
-        ...(evidence.sourceReview.captureComplete !== undefined ? { captureComplete: evidence.sourceReview.captureComplete } : {}),
-        sessionId: evidence.sourceReview.sessionId, verifiedAt: evidence.sourceReview.verifiedAt,
-        sourceUrl: evidence.sourceReview.sourceUrl, currentMessageIds: evidence.sourceReview.currentMessageIds,
-        inactiveMessages: evidence.sourceReview.inactiveMessages.map((message) => ({
-          messageId: message.messageId, replacedByMessageId: message.replacedByMessageId,
-        })),
-        ...(evidence.sourceReview.inactiveAnonymousBodies !== undefined
-          ? { inactiveAnonymousBodies: evidence.sourceReview.inactiveAnonymousBodies } : {}),
-        selectedBodies: evidence.sourceReview.selectedBodies.map((message) => ({ messageId: message.messageId, bodyHash: message.bodyHash })),
-        reviewedBodies: evidence.sourceReview.reviewedBodies.map((message) => ({
-          messageId: message.messageId, bodyHash: message.bodyHash, kind: message.kind,
-        })),
-        ...(evidence.sourceReview.invalidatedByCapture ? { invalidatedByCapture: {
-          capturedAt: evidence.sourceReview.invalidatedByCapture.capturedAt,
-          reason: evidence.sourceReview.invalidatedByCapture.reason,
-        } } : {}),
-      } } : {}),
-    } } : {}),
-  };
-  const hash = createHash("sha256");
-  const serializedMetadata = JSON.stringify(metadata);
-  hash.update(serializedMetadata.slice(0, -1));
-  hash.update(',"messages":[');
-  const orderedMessages = [...snapshot.messages]
-    .sort((left, right) => left.ordinal - right.ordinal);
-  for (const [index, message] of orderedMessages.entries()) {
-    if (index > 0) hash.update(",");
-    hash.update(JSON.stringify({
-      ordinal: message.ordinal,
-      externalMessageId: message.externalMessageId ?? null,
-      role: message.role,
-      model: message.model ?? null,
-      createdAt: message.createdAt
-        ? new Date(message.createdAt).toISOString()
-        : null,
-      segments: message.segments.map((segment) => ({
-        type: segment.type,
-        content: normalizedSegmentContent(segment.type, segment.content),
-        href: segment.href ?? null,
-        language: segment.language ?? null,
-      })),
-    }));
-  }
-  hash.update("]}");
-  return hash.digest("hex");
 }
 
 export function storedTokenUsage(
@@ -464,8 +331,12 @@ export function sanitizeCapturePayloadForStorage(
   payload: CapturePayloadV1,
   customRules: readonly CompiledCustomRedactionRule[] = [],
 ): CapturePayloadV1 {
+  const { workingDirectory, ...withoutDirectory } = payload;
+  const safeDirectory = workingDirectory && redactSensitiveTextForStorage(workingDirectory, customRules).text === workingDirectory
+    ? workingDirectory : undefined;
   const common = {
-    ...payload,
+    ...withoutDirectory,
+    ...(safeDirectory ? { workingDirectory: safeDirectory } : {}),
     ...(payload.title
       ? { title: redactSensitiveTextForStorage(payload.title, customRules).text }
       : {}),
@@ -534,20 +405,39 @@ async function upsertConversationForSnapshot(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   snapshot: CapturePayloadV1,
 ) {
+  const legacyTitle = `Claude Code ${snapshot.sessionId.slice(0, 12)}`;
+  const missingTitle = !snapshot.title?.trim() || snapshot.title === legacyTitle;
+  const fallback = snapshot.provider === "claude_code" &&
+    (missingTitle || ("titleSource" in snapshot && snapshot.titleSource === "first_user_message"));
+  let title = snapshot.title;
+  if (fallback && missingTitle) {
+    const incoming = "appendedMessages" in snapshot ? snapshot.appendedMessages : snapshot.messages;
+    for (const message of incoming) {
+      if (message.role !== "user") continue;
+      const excerpt = message.segments.filter(segment => segment.type === "text")
+        .map(segment => claudePromptExcerpt(segment.content)).find(Boolean);
+      if (excerpt) { title = excerpt; break; }
+    }
+  }
+  const conflictTitle = fallback ? sql`case when nullif(btrim(${conversations.title}), '') is null
+    or ${conversations.title} = ${legacyTitle} then coalesce(excluded.title, ${conversations.title})
+    else ${conversations.title} end` : title ?? sql`${conversations.title}`;
   const [conversation] = await tx
     .insert(conversations)
     .values({
       provider: snapshot.provider,
       externalSessionId: snapshot.sessionId,
-      title: snapshot.title ?? null,
+      title: title ?? null,
       canonicalUrl: snapshot.canonicalUrl ?? null,
+      workingDirectory: snapshot.workingDirectory ?? null,
       updatedAt: new Date(snapshot.capturedAt),
     })
     .onConflictDoUpdate({
       target: [conversations.provider, conversations.externalSessionId],
       set: {
-        title: snapshot.title ?? sql`${conversations.title}`,
+        title: conflictTitle,
         canonicalUrl: snapshot.canonicalUrl ?? sql`${conversations.canonicalUrl}`,
+        workingDirectory: sql`coalesce(${conversations.workingDirectory}, ${snapshot.workingDirectory ?? null})`,
         updatedAt: sql`greatest(${conversations.updatedAt}, excluded.updated_at)`,
         deletedAt: null,
       },
@@ -618,12 +508,16 @@ export async function writeAccumulatedRevision(
   },
 ) {
   const sortedMessages = [...input.snapshot.messages].sort((left, right) => left.ordinal - right.ordinal);
+  const previousBody = input.previousBody ?? (input.existing && !input.messageMetadata
+    ? await loadCaptureRevisionMessages(input.existing.id, tx) : undefined);
+  const diffBase = input.existing?.isAccumulated && input.existing.storageKind === "snapshot" &&
+    !input.existing.baseRevisionId && !input.messageMetadata ? previousBody : undefined;
+  const previousVariants = input.existing?.mergeEvidence?.variants ?? [];
   // Callers prepare new captures before merging them with archived facts. A
   // metadata-only write must hash the exact body that remains in the database.
   if (!input.replaceBody) {
     if (!input.existing) throw new Error("Cannot skip the body of a new accumulated revision");
-    const previousBody = input.previousBody ?? await loadCaptureRevisionMessages(input.existing.id, tx);
-    if (!storedBodiesEqual(previousBody, sortedMessages)) {
+    if (!previousBody || !storedBodiesEqual(previousBody, sortedMessages)) {
       throw new Error("Cannot skip writing a changed accumulated revision body");
     }
   }
@@ -636,15 +530,13 @@ export async function writeAccumulatedRevision(
     JSON.stringify(input.mergeEvidence) === JSON.stringify(input.existing.mergeEvidence ?? emptyMergeEvidence()) &&
     !input.mergeEvidence.variants.some((variant) => variant.externalMessageId &&
       sortedMessages.slice(input.previousBody!.length).some((message) => message.externalMessageId === variant.externalMessageId)));
-  const textStats = storedMessageTextStats([...input.snapshot.messages, ...input.mergeEvidence.variants]);
-  const readModel = buildArchiveReadModel({ sessionId: input.snapshot.sessionId, provider: input.snapshot.provider,
-    messages: sortedMessages, evidence: input.mergeEvidence });
+  const computation = { snapshot: input.snapshot, evidence: input.mergeEvidence };
+  const { textStats, readModel, hashes } = heavyCapture(sortedMessages) || heavyCapture(input.mergeEvidence.variants)
+    ? await runCaptureWorker("summarize", computation) : summarizeArchive(computation);
   const values = {
       conversationId: input.conversationId,
       branchFingerprint: input.snapshot.branchFingerprint,
-      snapshotHash: snapshotHash(input.snapshot),
-      revisionIdentityHash: revisionIdentityHash(input.snapshot),
-      contentIntegrityHash: contentIntegrityHash(input.snapshot, input.mergeEvidence),
+      ...hashes,
       isAccumulated: true,
       mergeEvidence: input.mergeEvidence,
       completeness: input.snapshot.completeness.status,
@@ -687,101 +579,154 @@ export async function writeAccumulatedRevision(
     await persistArchiveReferences(tx, revision.id, readModel);
   }
   if (!input.replaceBody) return revision;
-  const previousMessages: MessageStorageMetadata[] = appendOnly ? [] : input.messageMetadata ?? (input.existing
+  const previousMessages = appendOnly ? [] : input.messageMetadata ?? (input.existing
     ? await tx.select().from(messages).where(eq(messages.revisionId, revision.id)) : []);
-  const previousBody = new Map(appendOnly ? [] : input.previousBody?.map((message) => [message.ordinal, message]) ?? []);
-  const previousByKey = new Map<string, MessageStorageMetadata[]>();
-  for (const message of previousMessages) {
-    const fingerprint = message.fingerprint ?? (previousBody.has(message.ordinal) ? messageFingerprint(previousBody.get(message.ordinal)!) : undefined);
-    const key = message.externalMessageId ? `id:${message.externalMessageId}` : fingerprint ? `body:${fingerprint}` : `ordinal:${message.ordinal}:${message.role}`;
-    const group = previousByKey.get(key) ?? [];
-    group.push(message);
-    previousByKey.set(key, group);
-  }
-  for (const group of previousByKey.values()) group.sort((left, right) =>
-    Number(right.revisionId === revision.id) - Number(left.revisionId === revision.id) || left.createdAt.getTime() - right.createdAt.getTime());
-  const reusedMessageIds = new Set<string>();
-  if (input.existing && !appendOnly) await tx.delete(messages).where(eq(messages.revisionId, revision.id));
-  const primaryOrdinals = new Map(sortedMessages.flatMap((message) => message.externalMessageId ? [[message.externalMessageId, message.ordinal] as const] : []));
-  const variantsByOrdinal = new Map<number, CaptureMessage[]>();
-  for (const variant of input.mergeEvidence.variants) {
-    const ordinal = (variant.externalMessageId ? primaryOrdinals.get(variant.externalMessageId) : undefined) ?? sortedMessages[0]!.ordinal;
-    const group = variantsByOrdinal.get(ordinal) ?? [];
-    group.push(variant);
-    variantsByOrdinal.set(ordinal, group);
-  }
-
-  const messagesToInsert = appendOnly ? sortedMessages.slice(input.previousBody!.length) : sortedMessages;
-  const incomingSearchTerms = new Set<string>();
-  for (const messageBatch of chunks(messagesToInsert, MESSAGE_INSERT_BATCH_SIZE)) {
-    const insertedMessages = await tx
-      .insert(messages)
-      .values(
-        messageBatch.map((message) => {
-          const candidates = previousByKey.get(message.externalMessageId ? `id:${message.externalMessageId}` : `body:${messageFingerprint(message)}`) ?? [];
-          const previous = candidates.find((candidate) => !reusedMessageIds.has(candidate.id));
-          const earliest = candidates.reduce((date, candidate) => candidate.createdAt < date ? candidate.createdAt : date, previous?.createdAt ?? new Date());
-          if (previous) reusedMessageIds.add(previous.id);
-          // Reuse the first-observed timestamp and durable message ID when a
-          // message survives a reorder or a richer rendering of its content.
-          return ({
-          ...(previous ? { id: previous.id, createdAt: earliest } : {}),
-          revisionId: revision.id,
-          externalMessageId: message.externalMessageId ?? null,
-          ordinal: message.ordinal,
-          role: message.role,
-          model: message.model ?? null,
-          sourceCreatedAt: message.createdAt ? new Date(message.createdAt) : null,
-        }); }),
-      )
-      .returning({ id: messages.id, ordinal: messages.ordinal });
-    if (insertedMessages.length !== messageBatch.length) {
-      throw new Error("Failed to create all messages");
-    }
-
-    const messageIdsByOrdinal = new Map(
-      insertedMessages.map((message) => [message.ordinal, message.id]),
-    );
-    const segmentRows = messageBatch.flatMap((message) => {
-      const messageId = messageIdsByOrdinal.get(message.ordinal);
-      if (!messageId) throw new Error("Failed to map inserted message");
-      return message.segments.map((segment, ordinal) => ({
-        messageId,
-        ordinal,
-        type: segment.type,
-        // Already prepared at ingestion, or read unchanged from the archive.
-        // Reapplying today's limits/redaction would destroy older stored facts
-        // after their hash had been calculated from the original content.
-        content: segment.content,
-        href: segment.href ?? null,
-        language: segment.language ?? null,
-      }));
-    });
-
-    for (const segmentBatch of chunks(segmentRows, SEGMENT_INSERT_BATCH_SIZE)) {
-      await tx.insert(messageSegments).values(segmentBatch);
-    }
-    const searchChunkRows = messageBatch.flatMap((message) => {
-      const messageId = messageIdsByOrdinal.get(message.ordinal);
-      if (!messageId) throw new Error("Failed to map search chunk message");
-      const content = [message, ...(variantsByOrdinal.get(message.ordinal) ?? [])].flatMap((item) => item.segments)
-        .map((segment) => segment.content)
-        .join("\n");
-      return chunkSearchContent(content).map((chunk, chunkIndex) => ({
-        revisionId: revision.id,
-        messageId,
-        chunkIndex,
-        content: chunk,
-      }));
-    });
-    for (const row of searchChunkRows) for (const term of extractCjkTerms(row.content)) incomingSearchTerms.add(term);
-    for (const searchChunkBatch of chunks(searchChunkRows, SEGMENT_INSERT_BATCH_SIZE)) {
-      await tx.insert(conversationSearchChunks).values(searchChunkBatch);
-    }
-  }
-  await storeConversationSearchTerms(tx, input.conversationId, incomingSearchTerms, appendOnly);
+  await persistMessageChanges(tx, {
+    revisionId: revision.id, conversationId: input.conversationId, sortedMessages,
+    incoming: appendOnly ? sortedMessages.slice(previousBody!.length) : sortedMessages,
+    previousMessages, previousBody: diffBase, previousVariants, variants: input.mergeEvidence.variants,
+    appendOnly, replaceLegacyBody: Boolean(input.existing && !diffBase && !appendOnly),
+  });
   return revision;
 }
+
+function sameSegments(left: CaptureMessage["segments"], right: CaptureMessage["segments"]) {
+  return left === right || (left.length === right.length && left.every((segment, index) => {
+    const other = right[index]!;
+    return segment.type === other.type && segment.content === other.content &&
+      (segment.href ?? null) === (other.href ?? null) && (segment.language ?? null) === (other.language ?? null);
+  }));
+}
+
+type SearchBatchMessage = { id: string; message: CaptureMessage; variants: CaptureMessage[] };
+function indexMessageBatch({ entries, includeRows }: { entries: SearchBatchMessage[]; includeRows: boolean }) {
+  const rows: Array<{messageId: string; chunkIndex: number; content: string}> = [];
+  const terms = new Set<string>();
+  for (const { id, message, variants } of entries) {
+    const chunks = chunkSearchContent(searchableContent(message, variants));
+    for (const [chunkIndex, content] of chunks.entries()) {
+      if (includeRows) rows.push({ messageId: id, chunkIndex, content });
+      for (const term of extractCjkTerms(content)) terms.add(term);
+    }
+  }
+  return { rows, terms };
+}
+
+async function persistMessageChanges(tx: Transaction, input: {
+  revisionId: string; conversationId: string; sortedMessages: CaptureMessage[]; incoming: CaptureMessage[];
+  previousMessages: MessageStorageMetadata[]; previousBody: CaptureMessage[] | undefined;
+  previousVariants: CaptureMessage[]; variants: CaptureMessage[]; appendOnly: boolean; replaceLegacyBody: boolean;
+}) {
+  const oldBody = new Map(input.previousBody?.map(message => [message.ordinal, message]));
+  const oldVariants = searchVariantsByOrdinal(input.previousBody ?? [], input.previousVariants);
+  const newVariants = searchVariantsByOrdinal(input.sortedMessages, input.variants);
+  const identities = new Map<string, { rows: MessageStorageMetadata[]; next: number; earliest: Date }>();
+  for (const row of input.previousMessages) {
+    const body = oldBody.get(row.ordinal);
+    const key = row.externalMessageId ? `id:${row.externalMessageId}`
+      : `body:${row.fingerprint ?? (body && messageFingerprint(body))}`;
+    const group = identities.get(key);
+    if (!group) identities.set(key, {rows: [row], next: 0, earliest: row.createdAt});
+    else {
+      group.rows.push(row);
+      if (row.createdAt < group.earliest) group.earliest = row.createdAt;
+    }
+  }
+  for (const group of identities.values()) group.rows.sort((a, b) =>
+    Number(b.revisionId === input.revisionId) - Number(a.revisionId === input.revisionId) ||
+    a.createdAt.getTime() - b.createdAt.getTime() || a.ordinal - b.ordinal);
+
+  const retained = new Set<string>();
+  const moved: string[] = [];
+  const rows: (typeof messages.$inferInsert)[] = [];
+  const segmentsToReplace: string[] = [];
+  const chunksToReplace: string[] = [];
+  const segmentsToWrite: {id: string; message: CaptureMessage}[] = [];
+  const chunksToWrite: {id: string; message: CaptureMessage}[] = [];
+  for (const message of input.incoming) {
+    const key = message.externalMessageId ? `id:${message.externalMessageId}` :
+      identities.size ? `body:${messageFingerprint(message)}` : "";
+    const group = identities.get(key);
+    const previous = group ? group.rows[group.next++] : undefined;
+    const id = previous?.id ?? randomUUID();
+    const before = previous && oldBody.get(previous.ordinal);
+    const sameBody = before && sameSegments(before.segments, message.segments);
+    const fingerprint = sameBody && before.role === message.role && previous?.fingerprint
+      ? previous.fingerprint : messageFingerprint(message);
+    if (previous) retained.add(id);
+    if (before && before.ordinal !== message.ordinal) moved.push(id);
+    if (!before || before.ordinal !== message.ordinal || before.role !== message.role ||
+        before.model !== message.model || before.createdAt !== message.createdAt || previous?.fingerprint !== fingerprint) {
+      rows.push({ id, revisionId: input.revisionId, ordinal: message.ordinal, role: message.role, fingerprint,
+        externalMessageId: message.externalMessageId ?? null, model: message.model ?? null,
+        sourceCreatedAt: message.createdAt ? new Date(message.createdAt) : null,
+        ...(previous ? {createdAt: input.replaceLegacyBody ? group!.earliest : previous.createdAt} : {}) });
+    }
+    if (!sameBody) {
+      if (before) segmentsToReplace.push(id);
+      segmentsToWrite.push({id, message});
+    }
+    if (!before || searchableContent(before, oldVariants.get(before.ordinal)) !== searchableContent(message, newVariants.get(message.ordinal))) {
+      if (before) chunksToReplace.push(id);
+      chunksToWrite.push({id, message});
+    }
+  }
+  const removed = input.previousMessages.filter(row => !retained.has(row.id)).map(row => row.id);
+  if (input.replaceLegacyBody) await tx.delete(messages).where(eq(messages.revisionId, input.revisionId));
+  else for (const ids of chunks(removed, MESSAGE_INSERT_BATCH_SIZE)) await tx.delete(messages).where(inArray(messages.id, ids));
+  // Park only movers, before assigning any final ordinal. This permits swaps
+  // and middle insertions under the immediate (revision_id, ordinal) key.
+  for (const ids of chunks(moved, MESSAGE_INSERT_BATCH_SIZE)) {
+    await tx.update(messages).set({ ordinal: sql`-${messages.ordinal} - 1` }).where(inArray(messages.id, ids));
+  }
+  for (const batch of chunks(rows, MESSAGE_INSERT_BATCH_SIZE)) {
+    await tx.insert(messages).values(batch).onConflictDoUpdate({ target: messages.id, set: {
+      ordinal: sql`excluded.ordinal`, role: sql`excluded.role`, model: sql`excluded.model`,
+      sourceCreatedAt: sql`excluded.source_created_at`, fingerprint: sql`excluded.fingerprint`,
+    }});
+  }
+  for (const ids of chunks(segmentsToReplace, MESSAGE_INSERT_BATCH_SIZE)) {
+    await tx.delete(messageSegments).where(inArray(messageSegments.messageId, ids));
+  }
+  for (const batch of chunks(segmentsToWrite, MESSAGE_INSERT_BATCH_SIZE)) {
+    const rows = batch.flatMap(({id, message}) => message.segments.map((segment, ordinal) => ({
+      messageId: id, ordinal, type: segment.type, content: segment.content,
+      href: segment.href ?? null, language: segment.language ?? null,
+    })));
+    for (const values of chunks(rows, SEGMENT_INSERT_BATCH_SIZE)) await tx.insert(messageSegments).values(values);
+  }
+  for (const ids of chunks(chunksToReplace, MESSAGE_INSERT_BATCH_SIZE)) {
+    await tx.delete(conversationSearchChunks).where(inArray(conversationSearchChunks.messageId, ids));
+  }
+  const terms = new Set<string>();
+  const additive = !input.replaceLegacyBody && (input.appendOnly || Boolean(input.previousBody)) &&
+    !chunksToReplace.length && !removed.length;
+  async function indexBatch(batch: Array<{id: string; message: CaptureMessage}>, includeRows: boolean) {
+    const entries = batch.map(({ id, message }) => ({ id, message, variants: newVariants.get(message.ordinal) ?? [] }));
+    const input = { entries, includeRows };
+    const indexed = heavyCapture(entries.flatMap(entry => [entry.message, ...entry.variants]))
+      ? await runCaptureWorker("index", input) : indexMessageBatch(input);
+    for (const term of indexed.terms) terms.add(term);
+    return indexed.rows;
+  }
+  for (const batch of chunks(chunksToWrite, MESSAGE_INSERT_BATCH_SIZE)) {
+    const rows = await indexBatch(batch, true);
+    for (const values of chunks(rows, SEGMENT_INSERT_BATCH_SIZE)) {
+      await tx.insert(conversationSearchChunks).values(values.map(row => ({ ...row, revisionId: input.revisionId })));
+    }
+  }
+  if (!additive && chunksToWrite.length < input.sortedMessages.length) {
+    // Terms from an edited or removed message may still occur in an unchanged
+    // one. Only those unchanged messages remain to complete the final union.
+    const written = new Set(chunksToWrite.map(entry => entry.message.ordinal));
+    const unchanged = input.sortedMessages.filter(message => !written.has(message.ordinal));
+    for (const batch of chunks(unchanged, MESSAGE_INSERT_BATCH_SIZE)) {
+      await indexBatch(batch.map(message => ({ id: "", message })), false);
+    }
+  }
+  await storeConversationSearchTerms(tx, input.conversationId, terms, additive);
+}
+
 
 function assertNoDuplicateAppends(
   baseMessages: CaptureMessage[],
@@ -803,51 +748,51 @@ function assertNoDuplicateAppends(
   }
 }
 
+function validateAppendMetadata(delta: CaptureDeltaV1, baseRevision: RevisionRow,
+  last?: { externalMessageId?: string | null | undefined; fingerprint: string | null }) {
+  if (!delta.baseContentHash || !baseRevision.contentIntegrityHash ||
+      delta.baseContentHash !== baseRevision.contentIntegrityHash) {
+    throw new IncrementalBaseMismatchError("Incremental content baseline is missing or no longer current");
+  }
+  if (baseRevision.completeness !== "complete") {
+    throw new IncrementalBaseMismatchError("Partial revisions cannot be used as an incremental base");
+  }
+  if (baseRevision.branchFingerprint !== delta.branchFingerprint) {
+    throw new IncrementalBaseMismatchError("Incremental branch fingerprint does not match the base");
+  }
+  if (delta.baseRevisionId && delta.baseRevisionId !== baseRevision.id) {
+    throw new IncrementalBaseMismatchError("Incremental base revision is no longer current");
+  }
+  if (baseRevision.messageCount !== delta.baseMessageCount) {
+    throw new IncrementalBaseMismatchError("Incremental base message count does not match");
+  }
+  if (!last) throw new IncrementalBaseMismatchError("Incremental base has no messages");
+  if (
+    delta.baseLastMessageId &&
+    delta.baseLastMessageId !== last.externalMessageId
+  ) {
+    throw new IncrementalBaseMismatchError("Incremental base last message ID does not match");
+  }
+  if (
+    delta.baseLastMessageTextHash &&
+    delta.baseLastMessageTextHash !== last.fingerprint
+  ) {
+    throw new IncrementalBaseMismatchError("Incremental base last message text hash does not match");
+  }
+  if (delta.appendedMessages.some((message, index) => message.ordinal !== delta.baseMessageCount + index)) {
+    throw new IncrementalBaseMismatchError("Incremental message ordinals are not contiguous");
+  }
+}
+
 export function validateDeltaBase(input: {
   delta: CaptureDeltaV1;
   baseRevision: typeof conversationRevisions.$inferSelect;
   baseMessages: CaptureMessage[];
 }): void {
-  if (!input.delta.baseContentHash || !input.baseRevision.contentIntegrityHash ||
-      input.delta.baseContentHash !== input.baseRevision.contentIntegrityHash) {
-    throw new IncrementalBaseMismatchError("Incremental content baseline is missing or no longer current");
-  }
-  if (input.baseRevision.completeness !== "complete") {
-    throw new IncrementalBaseMismatchError("Partial revisions cannot be used as an incremental base");
-  }
-  if (input.baseRevision.branchFingerprint !== input.delta.branchFingerprint) {
-    throw new IncrementalBaseMismatchError("Incremental branch fingerprint does not match the base");
-  }
-  if (input.delta.baseRevisionId && input.delta.baseRevisionId !== input.baseRevision.id) {
-    throw new IncrementalBaseMismatchError("Incremental base revision is no longer current");
-  }
-  if (input.baseRevision.messageCount !== input.delta.baseMessageCount) {
-    throw new IncrementalBaseMismatchError("Incremental base message count does not match");
-  }
   const last = input.baseMessages.at(-1);
-  if (!last) throw new IncrementalBaseMismatchError("Incremental base has no messages");
-  if (
-    input.delta.baseLastMessageId &&
-    input.delta.baseLastMessageId !== last.externalMessageId
-  ) {
-    throw new IncrementalBaseMismatchError("Incremental base last message ID does not match");
-  }
-  if (
-    input.delta.baseLastMessageTextHash &&
-    input.delta.baseLastMessageTextHash !== messageFingerprint(last)
-  ) {
-    throw new IncrementalBaseMismatchError("Incremental base last message text hash does not match");
-  }
-  const expectedOrdinals = input.delta.appendedMessages.map(
-    (message, index) => input.delta.baseMessageCount + index,
-  );
-  if (
-    input.delta.appendedMessages.some(
-      (message, index) => message.ordinal !== expectedOrdinals[index],
-    )
-  ) {
-    throw new IncrementalBaseMismatchError("Incremental message ordinals are not contiguous");
-  }
+  validateAppendMetadata(input.delta, input.baseRevision, last && {
+    externalMessageId: last.externalMessageId, fingerprint: messageFingerprint(last),
+  });
   assertNoDuplicateAppends(input.baseMessages, input.delta.appendedMessages);
 }
 
@@ -856,45 +801,50 @@ export function mergedSnapshotFromDelta(input: {
   baseRevision: typeof conversationRevisions.$inferSelect;
   baseMessages: CaptureMessage[];
 }): CaptureSnapshotV1 {
+  return CaptureSnapshotV1Schema.parse({ ...deltaHeader(input.delta, input.baseRevision),
+    messages: [...input.baseMessages, ...input.delta.appendedMessages] });
+}
+
+function deltaHeader(delta: CaptureDeltaV1, baseRevision: RevisionRow): Omit<CaptureSnapshotV1, "messages"> {
   const tokenUsage = cumulativeTokenUsage({
-    base: storedTokenUsage(input.baseRevision),
-    next: input.delta.tokenUsage,
+    base: storedTokenUsage(baseRevision),
+    next: delta.tokenUsage,
   });
-  return CaptureSnapshotV1Schema.parse({
+  return {
     schemaVersion: 1,
-    provider: input.delta.provider,
-    sessionId: input.delta.sessionId,
-    ...(input.delta.parentSessionId ? { parentSessionId: input.delta.parentSessionId } : {}),
-    branchFingerprint: input.delta.branchFingerprint,
-    ...(input.delta.title || input.baseRevision.capturedTitle
-      ? { title: input.delta.title ?? input.baseRevision.capturedTitle ?? undefined }
+    provider: delta.provider,
+    sessionId: delta.sessionId,
+    ...(delta.workingDirectory ? { workingDirectory: delta.workingDirectory } : {}),
+    ...(delta.parentSessionId ? { parentSessionId: delta.parentSessionId } : {}),
+    branchFingerprint: delta.branchFingerprint,
+    ...(delta.title || baseRevision.capturedTitle
+      ? { title: delta.title ?? baseRevision.capturedTitle ?? undefined }
       : {}),
-    ...(input.delta.canonicalUrl || input.baseRevision.capturedCanonicalUrl
+    ...(delta.canonicalUrl || baseRevision.capturedCanonicalUrl
       ? {
           canonicalUrl:
-            input.delta.canonicalUrl ?? input.baseRevision.capturedCanonicalUrl ?? undefined,
+            delta.canonicalUrl ?? baseRevision.capturedCanonicalUrl ?? undefined,
         }
       : {}),
-    adapterVersion: input.delta.adapterVersion,
-    capturedAt: input.delta.capturedAt,
+    adapterVersion: delta.adapterVersion,
+    capturedAt: delta.capturedAt,
     captureMode: "append",
-    triggerReason: input.delta.triggerReason,
+    triggerReason: delta.triggerReason,
     ...(tokenUsage ? { tokenUsage } : {}),
-    baseRevisionId: input.baseRevision.id,
-    baseMessageCount: input.delta.baseMessageCount,
-    baseLastMessageId: input.delta.baseLastMessageId,
-    baseLastMessageTextHash: input.delta.baseLastMessageTextHash,
+    baseRevisionId: baseRevision.id,
+    baseMessageCount: delta.baseMessageCount,
+    baseLastMessageId: delta.baseLastMessageId,
+    baseLastMessageTextHash: delta.baseLastMessageTextHash,
     completeness: {
       status: "complete",
-      topReached: input.delta.appendedMessages.length ? true : input.baseRevision.topReached ?? true,
-      bottomReached: input.delta.appendedMessages.length ? true : input.baseRevision.bottomReached ?? true,
-      stable: input.delta.appendedMessages.length ? true : input.baseRevision.stable ?? true,
-      ...(!input.delta.appendedMessages.length && input.baseRevision.completenessReason
-        ? { reason: input.baseRevision.completenessReason }
+      topReached: delta.appendedMessages.length ? true : baseRevision.topReached ?? true,
+      bottomReached: delta.appendedMessages.length ? true : baseRevision.bottomReached ?? true,
+      stable: delta.appendedMessages.length ? true : baseRevision.stable ?? true,
+      ...(!delta.appendedMessages.length && baseRevision.completenessReason
+        ? { reason: baseRevision.completenessReason }
         : {}),
     },
-    messages: [...input.baseMessages, ...input.delta.appendedMessages],
-  });
+  };
 }
 
 export function revisionStorageBody(
@@ -912,7 +862,8 @@ export function revisionStorageBody(
 export function captureRequestHash(payload: CapturePayloadV1): string {
   // Capture timestamps and lineage may be refreshed while retrying identical
   // source content. The body, baseline, title, URL and usage remain strict.
-  const { capturedAt: _capturedAt, triggerReason: _triggerReason, parentSessionId: _parentSessionId, ...facts } = payload;
+  const { capturedAt: _capturedAt, triggerReason: _triggerReason, parentSessionId: _parentSessionId,
+    workingDirectory: _workingDirectory, ...facts } = payload;
   const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
     : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0).map(([key, item]) => [key, canonical(item)])) : value;
   return createHash("sha256").update(JSON.stringify(canonical(facts))).digest("hex");
@@ -1197,6 +1148,7 @@ function snapshotFromStoredRevision(conversation: typeof conversations.$inferSel
   return {
     schemaVersion: 1, provider: conversation.provider, sessionId: conversation.externalSessionId,
     branchFingerprint: revision.branchFingerprint,
+    ...(conversation.workingDirectory ? { workingDirectory: conversation.workingDirectory } : {}),
     ...(revision.capturedTitle !== null ? { title: revision.capturedTitle } : conversation.title ? { title: conversation.title } : {}),
     ...(revision.capturedCanonicalUrl !== null ? { canonicalUrl: revision.capturedCanonicalUrl } : conversation.canonicalUrl ? { canonicalUrl: conversation.canonicalUrl } : {}),
     adapterVersion: revision.adapterVersion, capturedAt: revision.capturedAt.toISOString(),
@@ -1262,7 +1214,7 @@ async function consolidateStoredRevisions(tx: Transaction, conversation: typeof 
   const storedMessageMetadata = await tx.select().from(messages).where(inArray(messages.revisionId, revisions.map((revision) => revision.id)));
   const anonymousFingerprints = new WeakMap<CaptureMessage, string>();
   const messageMetadata = storedMessageMetadata.map((message) => {
-    if (message.externalMessageId) return message;
+    if (message.externalMessageId || message.fingerprint) return message;
     const observed = bodies.get(message.revisionId)?.[message.ordinal];
     let fingerprint = observed ? anonymousFingerprints.get(observed) : undefined;
     if (observed && !fingerprint) { fingerprint = messageFingerprint(observed); anonymousFingerprints.set(observed, fingerprint); }
@@ -1290,26 +1242,161 @@ export async function consolidateConversationRevisions(conversationId: string): 
 }
 
 function captureReceipt(input: {
-  conversationId: string; revision: RevisionRow; source: CaptureSnapshotV1; sourceMatchesArchive: boolean; unchanged: boolean;
+  conversationId: string; revision: RevisionRow; source: Pick<CaptureSnapshotV1, "completeness" | "captureMode" | "triggerReason">; sourceMessageCount: number;
+  sourceMatchesArchive: boolean; unchanged: boolean;
 }): CaptureReceipt {
   const complete = input.source.completeness.status === "complete" && input.sourceMatchesArchive && input.revision.completeness === "complete";
   return {
     conversationId: input.conversationId, revisionId: input.revision.id, unchanged: input.unchanged,
-    completeness: complete ? "complete" : "partial", messageCount: input.source.messages.length,
+    completeness: complete ? "complete" : "partial", messageCount: input.sourceMessageCount,
     archiveMessageCount: input.revision.messageCount, archiveCompleteness: input.revision.completeness,
     ...(complete && input.revision.contentIntegrityHash ? { baselineContentHash: input.revision.contentIntegrityHash } : {}),
     captureMode: input.source.captureMode, triggerReason: input.source.triggerReason ?? null,
   };
 }
 
-export async function ingestCapture(rawPayload: unknown, deviceId: string | null, idempotencyKey?: string,
-  expectedArchive?: { revisionId: string; contentIntegrityHash: string }): Promise<CaptureReceipt> {
-  const parsedPayload = CapturePayloadV1Schema.parse(rawPayload);
-  const sanitized = sanitizeCapturePayloadForStorage(parsedPayload, await loadEnabledCustomRedactionRules());
+const HASH_CHECKPOINT_INTERVAL = 128;
+type PreparedFullBody = { state: BodyHashState; checkpoints: BodyHashState[] };
+
+function prepareFullBody(snapshot: CaptureSnapshotV1): PreparedFullBody | null {
+  if (snapshot.captureMode !== "full" || snapshot.sourceKind || snapshot.completeness.status !== "complete" ||
+      !snapshot.completeness.topReached || !snapshot.completeness.bottomReached || !snapshot.completeness.stable) return null;
+  const ids = new Set<string>();
+  for (const [ordinal, message] of snapshot.messages.entries()) {
+    const id = message.externalMessageId;
+    if (ordinal !== message.ordinal || !id?.trim() || id !== id.trim() || /^(?:turn|conversation-turn)-\d+$/i.test(id) || ids.has(id)) return null;
+    ids.add(id);
+  }
+  // The canonical count is known only inside the write transaction. Sparse
+  // checkpoints let it authenticate any prefix without hashing the request twice.
+  let state = bodyHashState([]);
+  const checkpoints = [state];
+  for (let start = 0; start < snapshot.messages.length; start += HASH_CHECKPOINT_INTERVAL) {
+    state = bodyHashState(snapshot.messages.slice(start, start + HASH_CHECKPOINT_INTERVAL), state);
+    checkpoints.push(state);
+  }
+  return { state, checkpoints };
+}
+
+function prepareCapture(input: { payload: CapturePayloadV1; rules: readonly CompiledCustomRedactionRule[] }) {
+  const sanitized = sanitizeCapturePayloadForStorage(input.payload, input.rules);
   const payload: CapturePayloadV1 = "appendedMessages" in sanitized
     ? { ...sanitized, appendedMessages: normalizeCaptureMessagesForStorage(sanitized.appendedMessages) }
     : { ...sanitized, messages: normalizeCaptureMessagesForStorage(sanitized.messages) };
-  const requestHash = captureRequestHash(payload);
+  const fullBody = "messages" in payload ? prepareFullBody(payload) : null;
+  const sourceHash = "messages" in payload ? snapshotHash(payload, fullBody?.state) : null;
+  return { payload, requestHash: captureRequestHash(payload), sourceHash, fullBody };
+}
+
+function summarizeArchive({ snapshot, evidence }: { snapshot: CaptureSnapshotV1; evidence: MergeEvidence }) {
+  const sorted = [...snapshot.messages].sort((a, b) => a.ordinal - b.ordinal);
+  return {
+    hashes: archiveHashes(snapshot, evidence, bodyHashState(sorted)),
+    textStats: storedMessageTextStats([...sorted, ...evidence.variants]),
+    readModel: buildArchiveReadModel({ sessionId: snapshot.sessionId, provider: snapshot.provider, messages: sorted, evidence }),
+  };
+}
+
+function extendBody(input: { messages: CaptureMessage[]; previous: BodyHashState }) {
+  return bodyHashState(input.messages, input.previous);
+}
+
+function appendFacts(input: { snapshot: CaptureSnapshotV1; previous: BodyHashState; evidence: MergeEvidence; completeState?: BodyHashState }) {
+  const state = input.completeState ?? bodyHashState(input.snapshot.messages, input.previous);
+  return { hashes: archiveHashes(input.snapshot, input.evidence, state), textStats: storedMessageTextStats(input.snapshot.messages) };
+}
+
+async function validatedDeltaTail(tx: Transaction, base: RevisionRow, delta: CaptureDeltaV1) {
+  const [tail] = await tx.select({ externalMessageId: messages.externalMessageId, fingerprint: messages.fingerprint })
+    .from(messages).where(and(eq(messages.revisionId, base.id), eq(messages.ordinal, base.messageCount - 1))).limit(1);
+  if (delta.baseLastMessageTextHash && tail && !tail.fingerprint) return null;
+  validateAppendMetadata(delta, base, tail);
+  assertNoDuplicateAppends([], delta.appendedMessages);
+  const ids = delta.appendedMessages.flatMap(message => message.externalMessageId ? [message.externalMessageId] : []);
+  if (ids.length) {
+    const [duplicate] = await tx.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.revisionId, base.id), inArray(messages.externalMessageId, ids))).limit(1);
+    if (duplicate) throw new IncrementalBaseMismatchError("Incremental capture contains duplicate message IDs");
+  }
+  return delta.appendedMessages;
+}
+
+async function matchingFullTail(base: RevisionRow, snapshot: CaptureSnapshotV1, fullBody: PreparedFullBody) {
+  if (base.messageCount > snapshot.messages.length || base.branchFingerprint !== snapshot.branchFingerprint ||
+      base.completeness !== "complete" || !base.topReached || !base.bottomReached || !base.stable ||
+      (base.completenessReason ?? null) !== (snapshot.completeness.reason ?? null)) return null;
+  let prefix = fullBody.state;
+  if (base.messageCount < snapshot.messages.length) {
+    const checkpoint = Math.floor(base.messageCount / HASH_CHECKPOINT_INTERVAL);
+    const remainder = snapshot.messages.slice(checkpoint * HASH_CHECKPOINT_INTERVAL, base.messageCount);
+    const input = { messages: remainder, previous: fullBody.checkpoints[checkpoint]! };
+    prefix = heavyCapture(remainder) ? await runCaptureWorker("prefix", input) : extendBody(input);
+  }
+  // The integrity root includes ordered IDs, roles, timestamps, models and
+  // segment bodies. A history edit or newly supplied metadata needs a merge.
+  if (prefix.identity !== base.bodyHashState!.identity || prefix.integrity !== base.bodyHashState!.integrity) return null;
+  return snapshot.messages.slice(base.messageCount);
+}
+
+async function extendCanonicalSnapshot(tx: Transaction, conversation: typeof conversations.$inferSelect,
+  payload: CapturePayloadV1, fullBody: PreparedFullBody | null, deviceId: string | null) {
+  if (!("appendedMessages" in payload) && !fullBody) return null;
+  const [base, extra] = await tx.select().from(conversationRevisions)
+    .where(eq(conversationRevisions.conversationId, conversation.id)).limit(2);
+  // Legacy chains, alternate bodies and source reviews can change the visible
+  // projection when a new tail arrives. They retain the full merge semantics.
+  if (!base?.bodyHashState || extra || !base.isAccumulated || base.storageKind !== "snapshot" ||
+      base.baseRevisionId || base.mergeEvidence.variants.length || base.mergeEvidence.warnings.length ||
+      base.mergeEvidence.sourceReview || base.mergeEvidence.manualCompletion || base.mergeEvidence.localSourceRepair ||
+      new Date(payload.capturedAt) < base.capturedAt) return null;
+  const previousHeader = { ...snapshotFromStoredRevision(conversation, base, []),
+    title: base.capturedTitle ?? undefined, canonicalUrl: base.capturedCanonicalUrl ?? undefined };
+  const stored = archiveHashes(previousHeader, base.mergeEvidence, base.bodyHashState);
+  if (stored.snapshotHash !== base.snapshotHash || stored.contentIntegrityHash !== base.contentIntegrityHash) return null;
+  const appended = "appendedMessages" in payload ? await validatedDeltaTail(tx, base, payload)
+    : await matchingFullTail(base, payload, fullBody!);
+  if (!appended) return null;
+  const messageCount = base.messageCount + appended.length;
+  if (messageCount > 100_000) throw new IncrementalBaseMismatchError("Incremental capture exceeds the message limit");
+  const source = "appendedMessages" in payload ? deltaHeader(payload, base) : payload;
+  const usage = maxTokenUsage(storedTokenUsage(base) ?? undefined, source.tokenUsage);
+  const snapshot = snapshotWithoutBase({ ...source, title: source.title ?? base.capturedTitle ?? conversation.title ?? undefined,
+    canonicalUrl: source.canonicalUrl ?? base.capturedCanonicalUrl ?? conversation.canonicalUrl ?? undefined, tokenUsage: usage, messages: appended });
+  const input = { snapshot, previous: base.bodyHashState, evidence: base.mergeEvidence, ...(fullBody ? { completeState: fullBody.state } : {}) };
+  const { hashes, textStats } = heavyCapture(appended) ? await runCaptureWorker("append", input) : appendFacts(input);
+  const unchanged = !appended.length && hashes.revisionIdentityHash === base.revisionIdentityHash;
+  if (appended.length) {
+    await persistMessageChanges(tx, { revisionId: base.id, conversationId: conversation.id,
+      sortedMessages: appended, incoming: appended, previousMessages: [],
+      previousBody: undefined, previousVariants: [], variants: [], appendOnly: true, replaceLegacyBody: false });
+  }
+  const [revision] = await tx.update(conversationRevisions).set({
+    ...hashes, messageCount, presentationMessageCount: messageCount, storedMessageCount: messageCount,
+    sourceContentPending: false, archiveReview: null, adapterVersion: snapshot.adapterVersion,
+    capturedAt: new Date(snapshot.capturedAt), capturedTitle: snapshot.title ?? null,
+    capturedCanonicalUrl: snapshot.canonicalUrl ?? null, captureMode: snapshot.captureMode,
+    triggerReason: snapshot.triggerReason ?? null, sourceDeviceId: deviceId ?? base.sourceDeviceId,
+    topReached: snapshot.completeness.topReached, bottomReached: snapshot.completeness.bottomReached, stable: snapshot.completeness.stable,
+    completeness: snapshot.completeness.status, completenessReason: snapshot.completeness.reason ?? null,
+    archivedTextUnits: base.archivedTextUnits + textStats.textUnits,
+    reasoningTextUnits: base.reasoningTextUnits + textStats.reasoningTextUnits,
+    toolTextUnits: base.toolTextUnits + textStats.toolTextUnits,
+    ...(usage ? tokenUsageValues(usage) : {}),
+  }).where(eq(conversationRevisions.id, base.id)).returning();
+  if (!revision) throw new Error("Append target disappeared");
+  return { revision, receipt: captureReceipt({ conversationId: conversation.id, revision, source,
+    sourceMessageCount: messageCount, sourceMatchesArchive: true, unchanged }),
+    sourceIdentity: revisionIdentityFromSnapshotHash({ ...source, messages: [] }, hashes.snapshotHash) };
+}
+
+export const captureComputations = { prepare: prepareCapture, summarize: summarizeArchive, merge: accumulatedSnapshot, prefix: extendBody, append: appendFacts, index: indexMessageBatch };
+
+export async function ingestCapture(rawPayload: unknown, deviceId: string | null, idempotencyKey?: string,
+  expectedArchive?: { revisionId: string; contentIntegrityHash: string }): Promise<CaptureReceipt> {
+  const parsedPayload = CapturePayloadV1Schema.parse(rawPayload);
+  const preparation = { payload: parsedPayload, rules: await loadEnabledCustomRedactionRules() };
+  const { payload, requestHash, sourceHash, fullBody } = heavyCapture("appendedMessages" in parsedPayload ? parsedPayload.appendedMessages : parsedPayload.messages)
+    ? await runCaptureWorker("prepare", preparation) : prepareCapture(preparation);
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock_shared(847231955)`);
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`conversation:${payload.provider}:${payload.sessionId}`}, 0))`);
@@ -1346,6 +1433,7 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
         if (previousRun.requestHash !== requestHash) throw new Error("Idempotency-Key was already used for another capture payload");
         if (!previousRun.receipt) throw new Error("Capture receipt is missing");
         await tx.update(conversations).set({ deletedAt: null,
+          ...(payload.workingDirectory ? { workingDirectory: sql`coalesce(${conversations.workingDirectory}, ${payload.workingDirectory})` } : {}),
           updatedAt: sql`greatest(${conversations.updatedAt}, ${payload.capturedAt}::timestamptz)` })
           .where(eq(conversations.id, previousRun.receipt.conversationId));
         await persistConversationParent(tx, previousRun.receipt.conversationId, payload);
@@ -1357,14 +1445,31 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
         if ("appendedMessages" in payload) throw new IncrementalBaseMismatchError("Legacy delta receipt requires a full capture");
         const mode = captureIdempotencyReplayMode({ previousSnapshotHash: previousRun.snapshotHash,
           previousPayloadIdentityHash: previousRun.payloadIdentityHash,
-          currentSnapshotHash: snapshotHash(payload), currentRevisionIdentityHash: revisionIdentityHash(payload) });
-        if (mode === "conflict") throw new Error("Idempotency-Key was already used for another capture payload");
-        if (mode === "legacy_bypass") { previousRun = undefined; idempotencyKey = undefined; }
+          currentSnapshotHash: sourceHash!, currentRevisionIdentityHash: revisionIdentityFromSnapshotHash(payload, sourceHash!) });
+        const legacyHash = mode === "replay" ? null : legacySnapshotHash(payload);
+        const replay = legacyHash ? captureIdempotencyReplayMode({ previousSnapshotHash: previousRun.snapshotHash,
+          previousPayloadIdentityHash: previousRun.payloadIdentityHash, currentSnapshotHash: legacyHash,
+          currentRevisionIdentityHash: revisionIdentityFromSnapshotHash(payload, legacyHash) }) : mode;
+        if (replay === "conflict") throw new Error("Idempotency-Key was already used for another capture payload");
+        if (replay === "legacy_bypass") { previousRun = undefined; idempotencyKey = undefined; }
       }
     }
     const { id: conversationId } = await upsertConversationForSnapshot(tx, payload);
     const [conversation] = await tx.select().from(conversations).where(eq(conversations.id, conversationId)).limit(1);
     if (!conversation) throw new Error("Conversation disappeared during capture");
+    if (!previousRun) {
+      const result = await extendCanonicalSnapshot(tx, conversation, payload, fullBody, deviceId);
+      if (result) {
+        const { revision, receipt, sourceIdentity } = result;
+        await insertCaptureRun(tx, { deviceId, provider: payload.provider, sessionId: payload.sessionId, idempotencyKey,
+          requestHash, receipt, snapshotHash: revision.snapshotHash, payloadIdentityHash: sourceIdentity,
+          adapterVersion: payload.adapterVersion, messageCount: receipt.messageCount, status: receipt.completeness,
+          capturedAt: payload.capturedAt, captureMode: payload.captureMode, triggerReason: payload.triggerReason,
+          baseRevisionId: "appendedMessages" in payload ? payload.baseRevisionId ?? null : null,
+          baseMessageCount: "appendedMessages" in payload ? payload.baseMessageCount : null });
+        return receipt;
+      }
+    }
     const state = await consolidateStoredRevisions(tx, conversation);
     let source: CaptureSnapshotV1;
     if ("appendedMessages" in payload) {
@@ -1375,23 +1480,29 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
     if (previousRun && state) {
       const exact = state.snapshot.messages.length === source.messages.length &&
         state.snapshot.messages.every((message, index) => messageFingerprint(message) === messageFingerprint(source.messages[index]!));
-      const receipt = captureReceipt({ conversationId, revision: state.row, source, sourceMatchesArchive: exact, unchanged: true });
+      const receipt = captureReceipt({ conversationId, revision: state.row, source, sourceMessageCount: source.messages.length, sourceMatchesArchive: exact, unchanged: true });
       await tx.update(captureRuns).set({ requestHash, receipt }).where(eq(captureRuns.id, previousRun.id));
       return receipt;
     }
-    const merged = accumulatedSnapshot({ existing: state?.snapshot, existingEvidence: state?.evidence, incoming: source,
-      verifyIncomingOrder: true });
-    const unchanged = Boolean(state && !state.changed && !merged.bodyChanged &&
-      revisionIdentityHash(merged.snapshot) === state.row.revisionIdentityHash &&
-      JSON.stringify(merged.evidence) === JSON.stringify(state.evidence));
+    const mergeInput = { existing: state?.snapshot, existingEvidence: state?.evidence, incoming: source, verifyIncomingOrder: true };
+    const merged = heavyCapture(source.messages) || heavyCapture(state?.snapshot.messages ?? [])
+      ? await runCaptureWorker("merge", mergeInput) : accumulatedSnapshot(mergeInput);
+    const wasVersioned = Boolean(state?.row.bodyHashState);
+    const previousIdentity = state?.row.revisionIdentityHash;
+    const previousEvidence = state?.evidence;
     const revision = await writeAccumulatedRevision(tx, { conversationId, existing: state?.row,
       snapshot: merged.snapshot, mergeEvidence: merged.evidence, deviceId,
       previousBody: state?.snapshot.messages,
-      replaceBody: !state || merged.bodyChanged || JSON.stringify(merged.evidence) !== JSON.stringify(state.evidence) });
-    const receipt = captureReceipt({ conversationId, revision, source, sourceMatchesArchive: merged.sourceMatchesArchive, unchanged });
+      replaceBody: !state || merged.bodyChanged || JSON.stringify(merged.evidence) !== JSON.stringify(previousEvidence) });
+    const unchanged = Boolean(state && !state.changed && !merged.bodyChanged &&
+      (previousIdentity === revision.revisionIdentityHash || (!wasVersioned && previousIdentity ===
+        revisionIdentityFromSnapshotHash(merged.snapshot, legacySnapshotHash(merged.snapshot)))) &&
+      JSON.stringify(merged.evidence) === JSON.stringify(previousEvidence));
+    const receipt = captureReceipt({ conversationId, revision, source, sourceMessageCount: source.messages.length, sourceMatchesArchive: merged.sourceMatchesArchive, unchanged });
     await insertCaptureRun(tx, {
       deviceId, provider: payload.provider, sessionId: payload.sessionId, idempotencyKey,
-      requestHash, receipt, snapshotHash: revision.snapshotHash, payloadIdentityHash: revisionIdentityHash(source),
+      requestHash, receipt, snapshotHash: revision.snapshotHash,
+      payloadIdentityHash: sourceHash ? revisionIdentityFromSnapshotHash(source, sourceHash) : revisionIdentityHash(source),
       adapterVersion: payload.adapterVersion, messageCount: receipt.messageCount, status: receipt.completeness,
       capturedAt: payload.capturedAt, captureMode: payload.captureMode, triggerReason: payload.triggerReason,
       baseRevisionId: "appendedMessages" in payload ? payload.baseRevisionId ?? null : null,
@@ -1444,7 +1555,7 @@ export async function repairVerifiedLocalCodexArchive(input: {
       sourceMessages: source.messages.length, historicalObservations: plan.historicalObservationCount, applied: false };
     const revision = await writeAccumulatedRevision(tx, { conversationId: conversation.id, existing: current,
       snapshot: plan.snapshot, mergeEvidence: plan.evidence, deviceId: input.deviceId, previousBody: previous, replaceBody: true });
-    const receipt = captureReceipt({ conversationId: conversation.id, revision, source: plan.snapshot, sourceMatchesArchive: true, unchanged: false });
+    const receipt = captureReceipt({ conversationId: conversation.id, revision, source: plan.snapshot, sourceMessageCount: plan.snapshot.messages.length, sourceMatchesArchive: true, unchanged: false });
     await insertCaptureRun(tx, { deviceId: input.deviceId, provider: expectedProvider, sessionId: source.sessionId,
       idempotencyKey: `local-source-repair:${current.snapshotHash}:${plan.evidence.localSourceRepair!.sourceMessageHash}`,
       snapshotHash: revision.snapshotHash, payloadIdentityHash: revisionIdentityHash(plan.snapshot),

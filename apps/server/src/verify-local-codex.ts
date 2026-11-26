@@ -1,3 +1,4 @@
+import { legacyContentIntegrityHash, legacySnapshotHash } from "./services/capture-hashes.js";
 import { readFile } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
@@ -49,7 +50,9 @@ async function main() {
         ...(storedTokenUsage(revision) ? { tokenUsage: storedTokenUsage(revision)! } : {}),
         completeness: { status: revision.completeness, topReached: revision.topReached, bottomReached: revision.bottomReached, stable: revision.stable,
           ...(revision.completenessReason ? { reason: revision.completenessReason } : {}) }, messages };
-      if (contentIntegrityHash(snapshot, revision.mergeEvidence) !== revision.contentIntegrityHash || snapshotHash(snapshot) !== revision.snapshotHash) {
+      const integrity = revision.bodyHashState ? contentIntegrityHash : legacyContentIntegrityHash;
+      const identity = revision.bodyHashState ? snapshotHash : legacySnapshotHash;
+      if (integrity(snapshot, revision.mergeEvidence) !== revision.contentIntegrityHash || identity(snapshot) !== revision.snapshotHash) {
         throw new Error("Stored hash mismatch: " + entry.sessionId);
       }
       const [missing] = await tx.execute<{ count: number }>(sql`select count(*)::int as count from messages m

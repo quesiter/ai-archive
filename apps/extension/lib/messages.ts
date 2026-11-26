@@ -1,4 +1,4 @@
-import type { CapturePayloadV1, DeviceKind } from "@ai-archive/contracts";
+import type { CapturePayloadV1, DeviceKind, Provider } from "@ai-archive/contracts";
 import type { NativeConversationReadDiagnostic } from "./native-conversation";
 
 export type ExtensionMessage =
@@ -9,6 +9,9 @@ export type ExtensionMessage =
   | { type: "captureState"; state: CaptureUiState }
   | { type: "flushOutbox" }
   | { type: "getOutbox" }
+  | { type: "getOutboxCount" }
+  | { type: "syncSitePermissions" }
+  | { type: "adapterCheck"; provider: Provider; matched: boolean }
   | { type: "retryOutboxItem"; id: string }
   | { type: "removeOutboxItem"; id: string }
   | { type: "retryAllOutbox" }

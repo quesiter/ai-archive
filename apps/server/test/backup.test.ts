@@ -38,6 +38,14 @@ afterAll(async () => {
 });
 
 describe("backup archive parsing", () => {
+  it("preserves valid native source directories and drops invalid or redacted directory identities", () => {
+    const result = sanitizeRestoredBackupTables({ conversations: [
+      { id: "valid", workingDirectory: "F:\\AI_IDE\\chrome_ai" },
+      { id: "invalid", workingDirectory: "relative/repo" },
+      { id: "private", workingDirectory: "/private/secret-repo" },
+    ], redactionRules: [{ pattern: "secret-repo", replacement: "[REDACTED]", enabled: true }] });
+    expect(result.conversations?.map((row) => row.workingDirectory)).toEqual(["F:\\AI_IDE\\chrome_ai", null, null]);
+  });
   it("restores batch queues paused and invalidates in-flight browser leases", () => {
     const restored = prepareRestoredBackupTables({ recaptureJobs: [{ id: "j", status: "running" }, { id: "done", status: "completed" }],
       recaptureItems: [{ jobId: "j", status: "running", leaseToken: "old", leaseExpiresAt: "later" }, { jobId: "done", status: "complete" }] });

@@ -31,6 +31,9 @@ case "$1" in
     mkdir -p "$(dirname "$AI_ARCHIVE_SYNC_CONFIG")"
     printf '{"paired":true}\n' > "$AI_ARCHIVE_SYNC_CONFIG"
     ;;
+  ensure-claude-root)
+    exit "${ARCHIVE_TEST_PREPARE_STATUS:-0}"
+    ;;
   run|rebuild)
     if [ "${ARCHIVE_TEST_SYNC_STATUS:-0}" -ne 0 ]; then
       echo 'AuthenticationRevoked: AUTH_REVOKED: device authorization is invalid' >&2
@@ -170,7 +173,7 @@ class MacOSLauncherTests(unittest.TestCase):
         result = self.run_case("pair", loaded=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         actions = [(event[0], event[1]) for event in self.events]
-        self.assertEqual(actions, [("launchctl", "print"), ("launchctl", "bootout"), ("node", "pair"), ("launchctl", "bootout"), ("launchctl", "bootstrap"), ("launchctl", "enable")])
+        self.assertEqual(actions, [("launchctl", "print"), ("launchctl", "bootout"), ("node", "pair"), ("node", "ensure-claude-root"), ("launchctl", "bootout"), ("launchctl", "bootstrap"), ("launchctl", "enable")])
         self.assertIn("--auth-revoked-exit-success", self.plist["ProgramArguments"])
         self.assertEqual(self.plist["KeepAlive"], {"SuccessfulExit": False})
         self.assertEqual(self.plist["EnvironmentVariables"]["AI_ARCHIVE_SYNC_CONFIG"], self.expected_config_path)
@@ -233,6 +236,16 @@ class MacOSLauncherTests(unittest.TestCase):
             "--max-messages", "12000", "--delay-ms", "750",
         ])
 
+    def test_directory_repair_failure_preserves_loaded_job_and_stops_before_scan(self):
+        for command in ("install", "run", "rebuild", "menu"):
+            with self.subTest(command=command):
+                result = self.run_case(command, loaded=True, installed_args=OLD_SAFETY_ARGS,
+                                       input_text="1\n\n", safety_env={"ARCHIVE_TEST_PREPARE_STATUS": "1"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.events, [["node", "ensure-claude-root"]])
+                self.assertEqual(self.plist_bytes, self.original_plist_bytes)
+                self.assertEqual(self.config_bytes, self.original_config)
+
     def test_failed_stop_cancels_pairing(self):
         result = self.run_case("pair", loaded=True, bootout_status=1)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
@@ -257,7 +270,8 @@ class MacOSLauncherTests(unittest.TestCase):
     def test_first_pair_has_server_and_roots_then_runs(self):
         result = self.run_case("run", existing=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        pair, run = self.node_events()
+        pair, prepare, run = self.node_events()
+        self.assertEqual(prepare, ["node", "ensure-claude-root"])
         self.assertIn("--server", pair)
         self.assertIn("--codex-root", pair)
         self.assertNotIn("--preserve-config", pair)
@@ -266,7 +280,7 @@ class MacOSLauncherTests(unittest.TestCase):
     def test_existing_run_skips_pairing_and_reports_revoked_authorization(self):
         result = self.run_case("run", sync_status=3)
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertEqual([event[1] for event in self.node_events()], ["run"])
+        self.assertEqual([event[1] for event in self.node_events()], ["ensure-claude-root", "run"])
         self.assertIn("AUTH_REVOKED", result.stderr)
         self.assertIn('AI-Archive-Sync.command" pair', result.stdout)
         self.assertIn("option 5", result.stdout)

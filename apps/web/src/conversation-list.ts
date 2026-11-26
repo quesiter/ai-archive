@@ -1,6 +1,8 @@
 export type ConversationListQuery = {
   limit: number;
   offset: number;
+  cursor?: string;
+  paginationMode?: "cursor";
   q: string;
   provider: string;
   source: string;
@@ -62,7 +64,7 @@ export function buildConversationListSearch(query: ConversationListQuery): strin
   const to = toDate?.toISOString() ?? "";
   return new URLSearchParams({
     limit: String(query.limit),
-    offset: String(Math.max(0, query.offset)),
+    ...(query.paginationMode === "cursor" ? { paginationMode: "cursor", ...(query.cursor ? { cursor: query.cursor } : {}) } : { offset: String(Math.max(0, query.offset)) }),
     ...(query.q ? { q: query.q } : {}),
     ...(query.provider ? { provider: query.provider } : {}),
     ...(query.source ? { source: query.source } : {}),

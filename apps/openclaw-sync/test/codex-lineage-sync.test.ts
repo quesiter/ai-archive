@@ -130,7 +130,7 @@ async function fixture(input: { child?: boolean; legacyHash?: boolean; trustedBa
         "--import", loader, cliPath, "rebuild", "--recent-days", "0", "--max-files", "0", "--delay-ms", "0",
       ], {
         cwd: directory,
-        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, PATH: directory },
+        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
         timeout: 20_000,
       });
       expect(result.stderr).not.toContain("sync failed");

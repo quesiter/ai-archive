@@ -107,14 +107,8 @@ export function classificationLineageExcerptQuery(conversationIds: readonly stri
     select conversation.id as "conversationId",
       requests.bodies as "userRequests", assistant.body as "latestAssistantExcerpt"
     from conversations conversation
-    left join lateral (
-      select revision.id from conversation_revisions revision
-      where revision.conversation_id = conversation.id
-      order by revision.is_accumulated desc,
-        (revision.completeness = 'complete') desc,
-        revision.captured_at desc, revision.created_at desc
-      limit 1
-    ) revision on true
+    left join conversation_summaries summary on summary.conversation_id=conversation.id
+    left join conversation_revisions revision on revision.id=summary.revision_id
     left join lateral (
       with picked as (
         (select message.id, message.ordinal from messages message

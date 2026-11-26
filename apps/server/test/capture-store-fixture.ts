@@ -35,11 +35,13 @@ export function captureStore(mocks: { transaction: ReturnType<typeof vi.fn>; loa
     if (!(value instanceof SQL)) return value;
     const query = dialect.sqlToQuery(value);
     if (query.sql.includes("greatest")) return new Date(Math.max(new Date(previous).getTime(), new Date(query.params[0] as string).getTime()));
+    if (query.sql.includes("coalesce")) return previous ?? query.params[0];
+    if (query.sql === '-"messages"."ordinal" - 1') return -previous - 1;
     return previous;
   };
   const defaults = (table: any, value: any) => ({
     id: randomUUID(), createdAt: new Date(),
-    ...(table === conversations ? { deletedAt: null, title: null, canonicalUrl: null, parentExternalSessionId: null, updatedAt: new Date() } : {}),
+    ...(table === conversations ? { deletedAt: null, title: null, canonicalUrl: null, workingDirectory: null, parentExternalSessionId: null, updatedAt: new Date() } : {}),
     ...(table === conversationRevisions ? { capturedTitle: null, capturedCanonicalUrl: null, completenessReason: null,
       sourceDeviceId: null, storageKind: "snapshot", isAccumulated: false, mergeEvidence: { variants: [], warnings: [] },
       baseRevisionId: null, baseMessageCount: null, metadataCaptured: true, triggerReason: null,
@@ -84,6 +86,10 @@ export function captureStore(mocks: { transaction: ReturnType<typeof vi.fn>; loa
     insert: vi.fn((table: any) => ({ values: (input: any) => {
       let result: any[] | undefined; let upsert = false; let ignore = false; let updateSet: any;
       const execute = () => result ??= (Array.isArray(input) ? input : [input]).flatMap((value) => {
+        if (table === messages && upsert) {
+          const old = rows(table).find(row => row.id === value.id);
+          if (old) { Object.assign(old, value); return [old]; }
+        }
         if (table === conversationSearchDocuments && upsert) {
           const old = rows(table).find(row => row.conversationId === value.conversationId);
           if (old) { Object.assign(old, updateSet ?? value); return [old]; }
@@ -91,6 +97,7 @@ export function captureStore(mocks: { transaction: ReturnType<typeof vi.fn>; loa
         if (table === conversations && upsert) {
           const old = rows(table).find((row) => row.provider === value.provider && row.externalSessionId === value.externalSessionId);
           if (old) { Object.assign(old, { title: value.title ?? old.title, canonicalUrl: value.canonicalUrl ?? old.canonicalUrl,
+            workingDirectory: old.workingDirectory ?? value.workingDirectory ?? null,
             updatedAt: new Date(Math.max(old.updatedAt.getTime(), value.updatedAt.getTime())), deletedAt: null }); return [old]; }
         }
         if (ignore && table === captureRuns && value.idempotencyKey && rows(table).some((row) => row.deviceId === value.deviceId && row.idempotencyKey === value.idempotencyKey)) return [];

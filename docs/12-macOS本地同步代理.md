@@ -1,6 +1,6 @@
 # 知言归藏 macOS 本地同步代理
 
-> 同步日期：2026-10-25。当前代理版本 `V2.4.7`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。代理只读 OpenClaw、Codex、Claude Code 会话，不读取模型密钥、Cookie 或 credential 文件。
+> 同步日期：2026-11-26。当前代理版本 `V2.5.8`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。支持 Codex/Claude Code 真实来源工作目录采集及历史目录元数据补传；代理只读 OpenClaw、Codex、Claude Code 会话，不读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 1. 首次使用
 
 1. 在 Web“设备”页生成“OpenClaw/Codex 同步代理”配对码。
-2. 把 `ai-conversation-archive-macos-sync-V2.4.7.tar.gz` 复制到 Mac 并解压。
+2. 把 `ai-conversation-archive-macos-sync-V2.5.8.tar.gz` 复制到 Mac 并解压。
 3. 保持 `AI-Archive-Sync.command` 与 `openclaw-sync.cjs` 在同一目录。
 4. 双击 `AI-Archive-Sync.command`，输入配对码。
 5. 配对成功后输入 `Y` 安装当前用户 LaunchAgent。
@@ -24,6 +24,10 @@
 ```
 
 文件包含设备 Token 和增量位置，程序以 0700 目录、0600 文件和原子 rename 保存；不要公开分享。
+
+### 已配对的 Mac 升级
+
+把新包解压到准备长期保留的目录，双击其中的 `AI-Archive-Sync.command`，选择 `1` 安装或重启后台代理。启动器会沿用设备配对和同步进度。旧配置缺少 `claudeCodeRoots` 或该列表为空时，安装、前台运行和单次导入都会自动补齐目录。已有自定义目录按原配置继续使用。
 
 ## 2. 菜单、命令与日志
 
@@ -84,18 +88,30 @@ V2.3.3 的 Codex 历史父子关系补齐无需完整正文重建。先升级服
 
 日志中的 `Codex history lineage: checked ... files without age/size/count limits` 表示全历史头部扫描完成，并列出 updated/unchanged/not archived 数量。全扫描与上传成功才写完成标记；冲突、头部错误或上传失败会留下未完成状态供后续扫描重试。每台保存 Codex 历史的设备均需更新代理，服务端升级本身无法读取 Mac 上的历史日志。
 
+### 3.1 V2.5.3 来源工作目录补传
+
+先升级服务端，再更新代理并运行 `./AI-Archive-Sync.command rebuild`，或等待后台下一次扫描。代理从 Codex `session_meta.cwd`、Claude Code `record.cwd` 读取完整来源目录，正常快照与 append 都可携带 `workingDirectory`；不根据标题、聊天提及路径或工具参数猜测目录。
+
+历史补传额外扫描 Codex `sessions`、`archived_sessions` 和已配置 Claude Code 目录下的全部受支持 JSONL，按每批最多500条通过 `/api/v1/captures/working-directories` 上传原生目录元数据。该扫描不受正文年龄、数量、大小窗口限制，不上传历史正文，不创建未归档会话、不恢复回收站记录；只补空目录，已有不同非空目录拒绝覆盖。无需扩大安全窗口、删除配置/状态或执行 full-rebuild；新增采集目录会再次触发补传。
+
+每台保存历史日志的设备均需升级。原始文件没有 cwd 时保持未知，项目合并推荐继续使用原有材料；明确不同来源目录的项目不会因相似名称或 AI 建议而被推荐合并。目录相同只影响项目推荐，不会把独立 Session 的正文拼成一条。
+
 ## 4. 默认路径
 
 | 内容 | 路径 |
 | --- | --- |
 | Codex | `$HOME/.codex` |
 | OpenClaw | `$HOME/.openclaw` |
-| Claude Code | `$HOME/.claude`（目录存在时自动加入） |
+| Claude Code | `$HOME/.claude/projects`，另加入已存在的 `$HOME/.config/claude/projects` |
 | 服务端 | `https://ai-archive.gyee.tech:18443` |
 | 配置 | `$HOME/.config/ai-archive/openclaw-sync.json` |
 | 状态 | 同目录 `openclaw-sync-state.json` |
+| 状态页 | 同目录 `sync-status.html`，运行或单次扫描后生成，可在本机浏览器查看最近检查、成功同步及跳过文件数 |
+| 待合并的进度 | 同目录 `openclaw-sync-state.json.changes`。备份同步进度时请一并复制该目录和状态文件。 |
 
 配置中的 `scanSeconds` 默认 60，允许 15–3600。LaunchAgent 在异常退出后由系统重新拉起；授权失效时会停止，等待重新配对，避免反复请求无效凭据。升级后重新执行 `install` 或 `pair`，使现有 LaunchAgent 使用此策略。
+
+首次配置或升级补齐目录时，优先采用 `AI_ARCHIVE_CLAUDE_CODE_ROOT` 指定的目录，其次采用 `CLAUDE_CONFIG_DIR` 下的 `projects`，两者均未设置时采用表中的默认路径。即使还没有创建第一条会话，也会先记下主目录，后续扫描会读取新出现的会话文件。
 
 ## 5. 路径、服务器和限制覆盖
 
@@ -139,7 +155,7 @@ AI_ARCHIVE_SYNC_DELAY_MS=750 \
 
 底层 CLI 也支持 `node ./openclaw-sync.cjs pair --preserve-config --code 新配对码`。前台同步遇到授权失效退出码为 `3`；LaunchAgent 使用专用参数将授权失效作为正常停止，避免系统立即重启它。
 
-升级代理通常复用现有配置。重新配对无需删除任何配置或状态文件。需要从头重扫但保留 Token 时，可备份后删除 `openclaw-sync-state.json`，或直接给底层 agent 使用 `--reset-state`；服务端仍按 snapshotHash 去重。
+升级代理通常复用现有配置。重新配对无需删除任何配置或状态文件。需要从头重扫但保留 Token 时，可备份后删除 `openclaw-sync-state.json` 以及同目录的 `openclaw-sync-state.json.changes`，或直接给底层 agent 使用 `--reset-state`；服务端仍按 snapshotHash 去重。
 
 ## 7. 打包与完整性
 
@@ -175,3 +191,13 @@ python scripts/package-macos-sync.py --verify release/ai-conversation-archive-ma
 代理不读取 `auth.json`，不采集 `chat_history.jsonl` 中的系统上下文或加密思考内容，不把上下文大小当成实际 Token 用量。工具只保存简短状态及最多 600 字符可读输出；原始工具输入不入库。仅写入私有格式而没有 Grok ACP 日志的第三方桌面客户端不在此适配范围内。
 
 格式依据：[Grok 官方会话管理](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/17-sessions.md)；Desktop 采用相同 ACP runtime 的示例：[Grok Build Desktop](https://github.com/phuryn/grok-build-vscode/blob/main/docs/desktop.md)。
+
+## Google Antigravity 采集
+
+V2.5.8 增加 `antigravity` 来源。已配对的同步代理启动时自动探测 `~/.gemini/antigravity`（Windows 为 `%USERPROFILE%\.gemini\antigravity`），安装 Antigravity 后重启同步即可，无需重新配对。自定义目录可用 `AI_ARCHIVE_ANTIGRAVITY_ROOT`、配置中的 `antigravityRoots` 数组，或配对参数 `--antigravity-root 路径` / `--with-antigravity` 指定。显式设置 `antigravityRoots: []` 可关闭默认探测，环境变量仍作为显式附加来源。
+
+当前适配并实测 Antigravity 2.35.2 的 `conversations/<会话ID>.db`。代理把数据库及 WAL 复制到私有临时目录、核对复制前后的文件状态，再以只读连接解析；处理完立即清理副本。不会打开应用原库的可写 SQLite 连接。监听 `.db`、`-wal`、`-journal` 和会话标题索引，支持运行中回复改写及标题更改；使用步骤 ID 与正文哈希保持幂等。
+
+采集用户与助手文本、可见思考、工具状态/有限摘要和可见系统消息，保留会话标题、消息时间、父会话和单一可确认工作目录。图片、附件、上下文引用及未知记录不推测正文，并标记部分归档；旧版 `.pb` 文件暂不支持。不会采集凭据文件、模型配置、二进制媒体、签名、原始思考或隐藏上下文。文件大小与消息数仍受安全扫描参数约束，数据库连同 WAL 的读取上限为 200 MiB。
+
+Antigravity 采集需要 **Node.js 22.13+ 或 24 LTS**（内置 SQLite）以及 **V2.5.8 服务端**；应先更新归档服务，再重启本机采集器。其他来源沿用原有读取方式。

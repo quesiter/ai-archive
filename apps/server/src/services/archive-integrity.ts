@@ -4,7 +4,8 @@ import {
   conversationRevisions,
   conversations,
 } from "../schema.js";
-import { contentIntegrityHash, storedTokenUsage } from "./capture.js";
+import { storedTokenUsage } from "./capture.js";
+import { bodyHashState, contentIntegrityHash, legacyContentIntegrityHash } from "./capture-hashes.js";
 import {
   completeBackgroundTask,
   failBackgroundTask,
@@ -108,8 +109,11 @@ export async function checkArchiveIntegrity(
       try {
         const hydrated = batchMessages?.get(revision.id) ??
           await loadCaptureRevisionMessages(revision.id, tx);
-        const calculated = revision.contentIntegrityHash ? contentIntegrityHash({
-          schemaVersion: 1,
+        if (!revision.bodyHashState && !revision.contentIntegrityHash) continue;
+        const state = revision.bodyHashState ? bodyHashState(hydrated) : undefined;
+        const cacheMismatch = state && (state.identity !== revision.bodyHashState!.identity || state.integrity !== revision.bodyHashState!.integrity);
+        const facts = {
+          schemaVersion: 1 as const,
           provider: conversation.provider,
           sessionId: conversation.externalSessionId,
           branchFingerprint: revision.branchFingerprint,
@@ -134,8 +138,11 @@ export async function checkArchiveIntegrity(
           },
           messages: hydrated,
           ...(revision.isAccumulated && storedTokenUsage(revision) ? { tokenUsage: storedTokenUsage(revision)! } : {}),
-        }, revision.isAccumulated ? revision.mergeEvidence : undefined) : null;
-        if (calculated !== null && calculated !== revision.contentIntegrityHash) {
+        };
+        const evidence = revision.isAccumulated ? revision.mergeEvidence : undefined;
+        const calculated = !revision.contentIntegrityHash ? null : state
+          ? contentIntegrityHash(facts, evidence, state) : legacyContentIntegrityHash(facts, evidence);
+        if (cacheMismatch || (calculated !== null && calculated !== revision.contentIntegrityHash)) {
           hashMismatches += 1;
           if (errors.length < MAX_ERROR_SAMPLES) errors.push(`Revision ${revision.id} snapshot hash mismatch`);
         }

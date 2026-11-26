@@ -218,6 +218,48 @@
       "when": 1793721600000,
       "tag": "0030_streamed_search_terms",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1793808000000,
+      "tag": "0031_conversation_working_directory",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1795046400000,
+      "tag": "0032_packed_cjk_terms",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795132800033,
+      "tag": "0033_archive_maintenance",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1795132800034,
+      "tag": "0034_capture_append",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795132800035,
+      "tag": "0035_adapter_health",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1795219200036,
+      "tag": "0036_claude_conversation_titles",
+      "breakpoints": true
     }
   ]
 }

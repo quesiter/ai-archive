@@ -20,7 +20,7 @@ describe("conversation search documents", () => {
     expect(usesFullTextSearch("项目 OR 报告")).toBe(true); expect(usesFullTextSearch("项目")).toBe(false);
   });
   it("does not synthesize pairs across actual chunk boundaries", () => {
-    const terms = new Set(chunkSearchContent("x".repeat(3999)+"项目").flatMap(extractCjkTerms));
+    const terms = new Set(chunkSearchContent("x".repeat(1996)+"项目").flatMap(extractCjkTerms));
     expect(terms.has("项目")).toBe(false);
     expect(terms.has("项")).toBe(true); expect(terms.has("目")).toBe(true);
   });

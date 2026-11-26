@@ -1,3 +1,4 @@
+import { legacyContentIntegrityHash } from "../src/services/capture-hashes.js";
 import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { captureRuns, conversationRevisions, conversations, messages, type MergeEvidence, type SourceReview } from "../src/schema.js";
@@ -258,9 +259,9 @@ describe("source review through durable ingestion and consolidation", () => {
     const f = fixture(); const snapshot = { ...f.snapshot, messages: [f.current[0]!] };
     // These reference digests use the pre-review serialized facts, including
     // its original warning field order and optional evidence boundary.
-    expect(contentIntegrityHash(snapshot)).toBe("7483207487c9b0b497e474241acd1cc11f6216c1b4e635220062616f44824da4");
+    expect(legacyContentIntegrityHash(snapshot)).toBe("7483207487c9b0b497e474241acd1cc11f6216c1b4e635220062616f44824da4");
     const evidence = { variants: [f.variants[0]!], warnings: [{ type: "content", messageIds: [id(1)] }] };
-    expect(contentIntegrityHash(snapshot, evidence)).toBe("454007ca565694f3a93953a7758b5eb38000c2d13bcdec476240cd0e9d8b8d88");
-    expect(contentIntegrityHash(snapshot, jsonb(evidence))).toBe(contentIntegrityHash(snapshot, evidence));
+    expect(legacyContentIntegrityHash(snapshot, evidence)).toBe("454007ca565694f3a93953a7758b5eb38000c2d13bcdec476240cd0e9d8b8d88");
+    expect(legacyContentIntegrityHash(snapshot, jsonb(evidence))).toBe(legacyContentIntegrityHash(snapshot, evidence));
   });
 });

@@ -4,12 +4,16 @@ import type { CaptureDeltaV1, CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { describe, expect, it } from "vitest";
 import {
   enqueue,
-  listRecords,
+  dueRecords,
+  OUTBOX_CAPACITY,
+  uploadBody,
   markAuthRevoked,
   markFailed,
   remove,
   retryRecord,
 } from "../lib/outbox";
+
+const listRecords = () => dueRecords(OUTBOX_CAPACITY, true);
 
 const snapshot: CaptureSnapshotV1 = {
   schemaVersion: 1,
@@ -42,6 +46,20 @@ const snapshot: CaptureSnapshotV1 = {
 };
 
 describe("capture outbox identity", () => {
+  it("returns only due records up to the limit and retains encoded upload bytes across retries", async () => {
+    const id = await enqueue({ ...snapshot, sessionId: "bounded-read" });
+    const [record] = await dueRecords(1);
+    expect(record?.id).toBe(id);
+    const before = new Uint8Array(await (await uploadBody(record!)).arrayBuffer());
+    await markFailed(id, "offline", 1);
+    expect(await dueRecords(1)).toEqual([]);
+    await retryRecord(id);
+    const [retried] = await dueRecords(1);
+    const after = new Uint8Array(await (await uploadBody(retried!)).arrayBuffer());
+    expect(after).toEqual(before);
+    await remove(id);
+  });
+
   it("queues a new manual observation even when its body is unchanged", async () => {
     const manual = { ...snapshot, sessionId: "manual-observation-session", triggerReason: "manual_retry" as const };
     const firstId = await enqueue(manual);

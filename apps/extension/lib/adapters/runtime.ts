@@ -22,10 +22,13 @@ function visible(element: HTMLElement): boolean {
 }
 
 function uniqueTopLevel(elements: HTMLElement[]): HTMLElement[] {
-  const unique = Array.from(new Set(elements));
-  return unique.filter(
-    (element) => !unique.some((other) => other !== element && other.contains(element)),
-  );
+  const unique = new Set(elements);
+  return [...unique].filter((element) => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (unique.has(parent)) return false;
+    }
+    return true;
+  });
 }
 
 function roleHintScore(element: HTMLElement, selectors: string[]): number {
@@ -192,7 +195,7 @@ function titleText(element: HTMLElement): string {
   clone
     .querySelectorAll("button, svg, [role='menu'], [role='menuitem']")
     .forEach((node) => node.remove());
-  return clone.innerText || clone.textContent || "";
+  return clone.textContent ?? "";
 }
 
 function matchingSessionLinkTitle(sessionId: string | null): string | undefined {
@@ -301,7 +304,7 @@ function firstSelectorText(
       const node = element.matches(selector)
         ? element
         : element.querySelector<HTMLElement>(selector);
-      const value = cleanText(node?.innerText ?? node?.textContent ?? "");
+      const value = cleanText(node?.textContent ?? "");
       if (value) return value.slice(0, 256);
     } catch {
       // Ignore a selector that became invalid after a provider redesign.
@@ -384,7 +387,7 @@ function extractSegments(
     for (const selector of selectors ?? []) {
       for (const node of Array.from(element.querySelectorAll<HTMLElement>(selector))) {
         if ([...consumed].some((parent) => parent.contains(node)) || excluded(node)) continue;
-        const content = cleanText(node.innerText);
+        const content = cleanText(node.textContent ?? "");
         if (!content) continue;
         consumed.add(node);
         segments.push({ type, content });
@@ -397,7 +400,7 @@ function extractSegments(
   for (const node of Array.from(element.querySelectorAll<HTMLElement>("pre"))) {
     if (excluded(node)) continue;
     if ([...consumed].some((parent) => parent.contains(node))) continue;
-    const content = cleanText(node.innerText);
+    const content = cleanText(node.textContent ?? "");
     if (!content) continue;
     consumed.add(node);
     const language = Array.from(node.querySelector("code")?.classList ?? [])
@@ -409,7 +412,7 @@ function extractSegments(
   for (const node of Array.from(element.querySelectorAll<HTMLAnchorElement>("a[href]"))) {
     if (excluded(node)) continue;
     if ([...consumed].some((parent) => parent.contains(node))) continue;
-    const content = cleanText(node.innerText || node.href);
+    const content = cleanText(node.textContent || node.href);
     if (!content || !/^https?:/i.test(node.href)) continue;
     consumed.add(node);
     segments.push({ type: "citation", content, href: node.href });
@@ -445,8 +448,8 @@ function extractSegments(
   const doubaoBodies = definition.provider === "doubao"
     ? Array.from(clone.querySelectorAll<HTMLElement>("[data-testid='message_text_content']")) : [];
   const mainText = cleanText(doubaoBodies.length
-    ? doubaoBodies.map((node) => node.innerText || node.textContent || "").join("\n\n")
-    : clone.innerText || clone.textContent || "");
+    ? doubaoBodies.map((node) => node.textContent ?? "").join("\n\n")
+    : clone.textContent ?? "");
   if (mainText) segments.unshift({ type: "text", content: mainText });
 
   const deduped: MessageSegment[] = [];
@@ -526,12 +529,13 @@ export function createAdapterRuntime(
           // Ignore provider selectors that become invalid.
         }
       }
-      return document.body;
+      return null;
     },
     findMessageElements() {
       let bestElements: HTMLElement[] = [];
       let bestScore = -1;
-      const root = this.getConversationRoot() ?? document.body;
+      const root = this.getConversationRoot();
+      if (!root) return [];
       for (const selector of definition.messageSelectors) {
         let elements: HTMLElement[] = [];
         try {
@@ -544,7 +548,7 @@ export function createAdapterRuntime(
                   /^conversation-turn-\d+$/.test(element.getAttribute("data-testid") ?? element.id) &&
                   element.dataset.turn && !["user", "assistant"].includes(element.dataset.turn)) &&
                 visible(element) &&
-                cleanText(element.innerText).length > 0,
+                element.hasChildNodes(),
             ),
           );
         } catch {
@@ -610,6 +614,7 @@ export function createAdapterRuntime(
         testId &&
         !positionalChatGptId(testId) &&
         !(definition.provider === "doubao" && /^(?:send|receive)_message$/.test(testId)) &&
+        !["claude", "perplexity", "copilot"].includes(definition.provider) &&
         !/^(user|assistant|model|conversation)-(message|turn)$/i.test(testId)
       ) {
         return testId;
@@ -662,13 +667,13 @@ export function createAdapterRuntime(
       const buttons = Array.from(document.querySelectorAll<HTMLElement>("button"));
       return buttons.some((button) =>
         /^(stop|停止|中止|终止)( generating| generation|回答|生成)?$/i.test(
-          cleanText(button.getAttribute("aria-label") ?? button.innerText),
+          cleanText(button.getAttribute("aria-label") ?? (button.textContent ?? "")),
         ),
       );
     },
-    extractVisibleMessages() {
-      return this.findMessageElements().flatMap((element, index) => {
-        const role = this.getRole(element, index);
+    extractVisibleMessages(elements, ordinalOffset = 0) {
+      return (elements ?? this.findMessageElements()).flatMap((element, index) => {
+        const role = this.getRole(element, index + ordinalOffset);
         const segments = this.getSegments(element).flatMap((segment) => {
           if (segment.type !== "text") return [segment];
           const content = withoutSpeakerLabel(segment.content, role);
@@ -688,7 +693,7 @@ export function createAdapterRuntime(
             ...(externalMessageId ? { externalMessageId } : {}),
             ...(model ? { model } : {}),
             ...(createdAt ? { createdAt } : {}),
-            ordinal: index,
+            ordinal: index + ordinalOffset,
             role,
             segments,
           },

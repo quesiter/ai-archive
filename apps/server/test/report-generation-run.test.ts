@@ -33,6 +33,20 @@ vi.mock("../src/db.js", async () => {
     return mocks.run.updatedAt < cutoff;
   };
   const db = {
+    execute: async (statement: unknown) => {
+      const query = new TestDialect().sqlToQuery(statement as never);
+      if (query.sql.includes("max(history.at)")) {
+        mocks.queries.push({ operation: "select", table: tables.captureRuns, where: statement, transaction: mocks.transactionActive });
+        return [{ id: "conversation-1", at: "2026-09-09T00:00:00Z" }];
+      }
+      const material = await mocks.loadArchive();
+      return material ? [{ conversationId: "conversation-1", revisionId: material.revision.id,
+        title: material.revision.capturedTitle, capturedAt: material.revision.capturedAt, archiveUpdatedAt: material.revision.capturedAt,
+        provider: "chatgpt", projectId: "project-1", projectName: "AI archive", tags: ["Testing"],
+        samples: material.messages.map((m: { role: string; ordinal: number; segments: { content: string }[] }) =>
+          ({ role: m.role, ordinal: m.ordinal, content: m.segments[0]!.content })),
+      }] : [];
+    },
     select: (fields?: Record<string, unknown>) => {
       const entry: Query = { operation: "select", transaction: mocks.transactionActive, ...(fields ? { fields } : {}) };
       mocks.queries.push(entry);
@@ -243,7 +257,7 @@ describe("report generation run safety", () => {
     expect(mocks.enqueueReportEmail).not.toHaveBeenCalled();
     const source = JSON.parse(mocks.create.mock.calls[0]![0].messages[1].content);
     expect(source.period).toEqual({ start: periodStart.toISOString(), end: periodEnd.toISOString() });
-    const receiptQuery = mocks.queries.find((query) => query.operation === "select" && query.table === captureRuns && query.fields?.capturedAt)!;
+    const receiptQuery = mocks.queries.find((query) => query.operation === "select" && query.table === captureRuns)!;
     const receiptFilter = new PgDialect().sqlToQuery(receiptQuery.where as never);
     expect(receiptFilter.params).toContain(periodStart.toISOString());
     expect(receiptFilter.params).toContain(periodEnd.toISOString());

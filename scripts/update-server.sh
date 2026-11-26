@@ -3,7 +3,7 @@ set -eu
 
 usage() {
   cat <<'EOF'
-知言归藏 server update
+鐭ヨ█褰掕棌 server update
 
 Usage:
   sh scripts/update-server.sh
@@ -158,7 +158,9 @@ ensure_data_dirs() {
       "$data_dir/imports/inbox" \
       "$data_dir/imports/processed" \
       "$data_dir/imports/failed" \
-      "$data_dir/restores" 2>/dev/null \
+      "$data_dir/restores" "$data_dir/backups" 2>/dev/null \
+    && chown 1000:1000 "$data_dir/backups" 2>/dev/null \
+    && chmod 700 "$data_dir/backups" 2>/dev/null \
     && chown -R 1000:1000 "$data_dir/imports" "$data_dir/restores" 2>/dev/null \
     && chmod -R u+rwX,go-rwx "$data_dir/imports" "$data_dir/restores" 2>/dev/null; then
     log "Ensured data directories under $data_dir"
@@ -170,11 +172,11 @@ ensure_data_dirs() {
   if docker_cli image inspect "$helper_image" >/dev/null 2>&1 \
     && docker_cli run --rm --user 0:0 --entrypoint sh \
       -v "$data_dir:/archive-data" "$helper_image" -c \
-      'mkdir -p /archive-data/postgres /archive-data/imports/inbox /archive-data/imports/processed /archive-data/imports/failed /archive-data/restores && chown -R 1000:1000 /archive-data/imports /archive-data/restores && chmod -R u+rwX,go-rwx /archive-data/imports /archive-data/restores'; then
+      'mkdir -p /archive-data/postgres /archive-data/imports/inbox /archive-data/imports/processed /archive-data/imports/failed /archive-data/restores /archive-data/backups && chown 1000:1000 /archive-data/backups && chmod 700 /archive-data/backups && chown -R 1000:1000 /archive-data/imports /archive-data/restores && chmod -R u+rwX,go-rwx /archive-data/imports /archive-data/restores'; then
     log "Ensured data directories under $data_dir with Docker."
     return
   fi
-  die "Cannot grant the non-root app user access to $data_dir/imports and $data_dir/restores. Grant filesystem ownership or set DATA_DIR_HELPER_IMAGE to a locally available image."
+  die "Cannot grant the non-root app user access to $data_dir/imports, $data_dir/restores and $data_dir/backups. Grant filesystem ownership or set DATA_DIR_HELPER_IMAGE to a locally available image."
 }
 
 run_backup() {
@@ -197,7 +199,7 @@ run_backup() {
   [ -n "$postgres_user" ] || postgres_user=archive
   [ -n "$postgres_db" ] || postgres_db=archive
   log "Creating database backup before update..."
-  if POSTGRES_USER="$postgres_user" POSTGRES_DB="$postgres_db" \
+  if BACKUP_CLASS=pre-upgrade BACKUP_MODE=full POSTGRES_USER="$postgres_user" POSTGRES_DB="$postgres_db" \
     BACKUP_ROOT="$BACKUP_ROOT" ENV_FILE="$env_file" COMPOSE_FILE="$compose_file" \
     sh "$source_dir/scripts/backup.sh"; then
     log "Backup completed."

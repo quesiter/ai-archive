@@ -13,20 +13,15 @@ SET LOCAL statement_timeout = '60s';
 SELECT pg_advisory_xact_lock(hashtextextended('archive-device-provenance-repair', 0));
 
 CREATE TEMP TABLE source_repair_plan ON COMMIT DROP AS
-WITH ranked AS (
+WITH candidates AS (
   SELECT c.id AS conversation_id, c.provider, c.external_session_id,
-    r.id AS revision_id, r.source_device_id, r.snapshot_hash, r.captured_at,
-    r.adapter_version, r.trigger_reason,
-    row_number() OVER (PARTITION BY c.id ORDER BY
-      (r.completeness = 'complete') DESC, r.captured_at DESC, r.created_at DESC) AS revision_rank
-  FROM conversations c JOIN conversation_revisions r ON r.conversation_id = c.id
-  WHERE c.deleted_at IS NULL
-), candidates AS (
-  SELECT * FROM ranked
-  WHERE revision_rank = 1 AND source_device_id IS NULL
-    AND provider IN ('chatgpt', 'gemini', 'grok', 'yuanbao', 'doubao', 'minimax_agent', 'deepseek', 'qianwen', 'kimi')
-    AND adapter_version <> 'chat-memo-text-v1'
-    AND trigger_reason IS DISTINCT FROM 'historical_import'
+    r.id AS revision_id, r.snapshot_hash, r.captured_at
+  FROM conversations c
+  JOIN conversation_summaries s ON s.conversation_id = c.id
+  JOIN conversation_revisions r ON r.id = s.revision_id
+  WHERE c.deleted_at IS NULL AND r.source_device_id IS NULL
+    AND r.adapter_version <> 'chat-memo-text-v1'
+    AND r.trigger_reason IS DISTINCT FROM 'historical_import'
 )
 SELECT c.conversation_id, c.revision_id, c.snapshot_hash, c.captured_at,
   evidence.id AS evidence_log_id, evidence.created_at AS evidence_at,
@@ -40,6 +35,13 @@ JOIN LATERAL (
     AND l.metadata->>'provider' = c.provider
     AND l.metadata->>'sessionId' = c.external_session_id
     AND l.metadata->>'deviceId' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    AND coalesce(
+      (SELECT d.kind FROM devices d WHERE d.id::text = l.metadata->>'deviceId'),
+      (SELECT paired.metadata->>'kind' FROM operation_logs paired
+        WHERE paired.scope = 'device' AND paired.entity_type = 'device' AND paired.entity_id = l.metadata->>'deviceId'
+          AND paired.metadata->>'kind' IN ('chrome_extension','openclaw_sync')
+        ORDER BY paired.created_at, paired.id LIMIT 1)
+    ) = 'chrome_extension'
   ORDER BY l.created_at DESC, l.id DESC LIMIT 1
 ) evidence ON true;
 

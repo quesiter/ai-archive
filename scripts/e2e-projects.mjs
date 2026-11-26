@@ -93,5 +93,56 @@ assert.ok(input.sourceProjectIds.every((id) => !remaining.some((project) => proj
 const legacy = await ok(await request(`/projects/${decoy.id}/merge`, "POST", { targetProjectId: target.id }));
 assert.equal(legacy.sourceProjectId, decoy.id);
 assert.equal(legacy.targetProjectName, sourceA.name);
+
+// Source metadata is independent of titles, archived body identity and the
+// five-title sample used for thematic matching.
+const directorySource = await createProject("原生目录的独立入口");
+const directoryTarget = await createProject("远程工作台历史");
+const directoryOther = await createProject("远程工作台历史 V2");
+const directoryHeaders = { authorization: `Bearer ${device.token}` };
+async function nativeCapture(sessionId, projectId, workingDirectory) {
+  const payload = {
+    schemaVersion: 1, provider: "codex", sessionId, branchFingerprint: sessionId,
+    title: "核对归档同步和远程工作台", adapterVersion: "codex-local@e2e",
+    capturedAt: new Date().toISOString(), captureMode: "import",
+    completeness: { status: "complete", topReached: true, bottomReached: true, stable: true },
+    messages: [{ ordinal: 0, role: "user", segments: [{ type: "text", content: "完成来源工作目录验收。" }] }],
+    ...(workingDirectory ? { workingDirectory } : {}),
+  };
+  const receipt = await ok(await request("/captures", "POST", payload, { ...directoryHeaders, "idempotency-key": randomUUID() }));
+  await ok(await request(`/conversations/${receipt.conversationId}/project`, "PUT", { projectId }));
+  return receipt;
+}
+await nativeCapture("directory-source", directorySource.id, "F:\\AI_IDE\\Remote_codex");
+await nativeCapture("directory-target-one", directoryTarget.id, "f:/ai_ide/remote_codex/");
+await nativeCapture("directory-target-two", directoryTarget.id);
+await nativeCapture("directory-other", directoryOther.id, "F:\\AI_IDE\\chrome_ai");
+const historyPayload = { directories: [
+  { provider: "codex", sessionId: "directory-target-two", workingDirectory: "F:\\AI_IDE\\Remote_codex" },
+  { provider: "codex", sessionId: "not-archived", workingDirectory: "F:\\AI_IDE\\Remote_codex" },
+] };
+assert.equal((await request("/captures/working-directories", "POST", historyPayload)).status, 401);
+const backfill = await ok(await request("/captures/working-directories", "POST", historyPayload, directoryHeaders));
+assert.deepEqual(backfill, { updated: 1, unchanged: 0, notFound: 1, rejected: 0 });
+const repeatedBackfill = await ok(await request("/captures/working-directories", "POST", historyPayload, directoryHeaders));
+assert.equal(repeatedBackfill.updated, 0);
+assert.equal(repeatedBackfill.unchanged, 1);
+const conflict = await ok(await request("/captures/working-directories", "POST", { directories: [
+  { provider: "codex", sessionId: "directory-target-two", workingDirectory: "F:\\AI_IDE\\chrome_ai" },
+] }, directoryHeaders));
+assert.equal(conflict.rejected, 1);
+const directoryOptions = await ok(await request("/projects/options"));
+assert.equal(directoryOptions.find((project) => project.id === directorySource.id).conversationCount, 1);
+assert.equal(directoryOptions.find((project) => project.id === directoryTarget.id).conversationCount, 2);
+const suggestions = await ok(await request("/projects/merge-suggestions?limit=50"));
+const directoryGroup = suggestions.items.find((group) => group.projects.some((project) => project.id === directorySource.id));
+assert.ok(directoryGroup);
+assert.equal(directoryGroup.score, 100);
+assert.equal(directoryGroup.level, "high");
+assert.equal(directoryGroup.targetProjectId, directoryTarget.id);
+assert.deepEqual(directoryGroup.projects.map((project) => project.id).sort(), [directorySource.id, directoryTarget.id].sort());
+assert.ok(directoryGroup.reasons[0].startsWith("来源工作目录相同："));
+assert.ok(!suggestions.items.some((group) => group.projects.some((project) => project.id === directoryOther.id)));
 console.log("PASS Project search: normalization, literal wildcards, archived filtering, pagination, empty results and clearing");
 console.log("PASS Project merge: multiple sources, duplicate IDs, archived source, invalid inputs, missing projects, atomic rollback, source-name reuse, manual locks and legacy API");
+console.log("PASS Source directories: native metadata, history-only backfill, stable identity, complete counts, same-directory certainty and different-directory exclusion");

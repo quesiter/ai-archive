@@ -1,11 +1,15 @@
+import type { AdapterHeartbeat } from "@ai-archive/contracts";
 import {
   bigint,
   boolean,
   doublePrecision,
+  customType,
+  check,
   index,
   integer,
   jsonb,
   primaryKey,
+  smallint,
   pgTable,
   text,
   timestamp,
@@ -88,13 +92,21 @@ const createdAt = timestamp("created_at", { withTimezone: true })
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  singletonKey: integer("singleton_key").notNull().default(1).unique(),
+  singletonKey: integer("singleton_key").notNull().default(1),
   username: text("username").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
   totpSecretEncrypted: text("totp_secret_encrypted").notNull(),
   pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted"),
   pendingTotpExpiresAt: timestamp("pending_totp_expires_at", { withTimezone: true }),
   createdAt,
+}, table => [
+  uniqueIndex("users_singleton_key_unique").on(table.singletonKey),
+  check("users_singleton_key_check", sql`${table.singletonKey} = 1`),
+]);
+
+export const archiveAccessTokens = pgTable("archive_access_tokens", {
+  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id,{onDelete:"cascade"}),
+  name: text("name").notNull(), tokenHash: text("token_hash").notNull().unique(), createdAt,
 });
 
 export const webSessions = pgTable(
@@ -123,6 +135,8 @@ export const devices = pgTable("devices", {
   lastSuccessfulSyncAt: timestamp("last_successful_sync_at", { withTimezone: true }),
   lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
   lastErrorCode: text("last_error_code"),
+  outboxCount: integer("outbox_count"),
+  adapterHealth: jsonb("adapter_health").$type<AdapterHeartbeat[]>(),
   trackedFiles: integer("tracked_files"),
   skippedFiles: integer("skipped_files"),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
@@ -145,7 +159,9 @@ export const conversations = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     provider: text("provider").$type<Provider>().notNull(),
     externalSessionId: text("external_session_id").notNull(),
+    isMain: boolean("is_main").notNull().default(true),
     parentExternalSessionId: text("parent_external_session_id"),
+    workingDirectory: text("working_directory"),
     title: text("title"),
     canonicalUrl: text("canonical_url"),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -159,6 +175,7 @@ export const conversations = pgTable(
       table.provider,
       table.externalSessionId,
     ),
+    index("conversations_deleted_at_idx").on(table.deletedAt),
     index("conversations_updated_idx").on(table.updatedAt),
     index("conversations_active_updated_idx").on(table.updatedAt.desc(), table.id.desc()).where(sql`${table.deletedAt} IS NULL`),
     index("conversations_title_trgm_idx").using("gin", table.title.op("gin_trgm_ops")),
@@ -177,6 +194,7 @@ export const conversationRevisions = pgTable(
     snapshotHash: text("snapshot_hash").notNull(),
     revisionIdentityHash: text("revision_identity_hash"),
     contentIntegrityHash: text("content_integrity_hash"),
+    bodyHashState: jsonb("body_hash_state").$type<{ identity: string; integrity: string }>(),
     isAccumulated: boolean("is_accumulated").notNull().default(false),
     mergeEvidence: jsonb("merge_evidence").$type<MergeEvidence>().notNull().default({ variants: [], warnings: [] }),
     completeness: text("completeness").$type<"complete" | "partial">().notNull(),
@@ -285,6 +303,7 @@ export const messages = pgTable(
       .notNull()
       .references(() => conversationRevisions.id, { onDelete: "cascade" }),
     externalMessageId: text("external_message_id"),
+    fingerprint: text("fingerprint"),
     ordinal: integer("ordinal").notNull(),
     role: text("role").$type<MessageRole>().notNull(),
     model: text("model"),
@@ -296,6 +315,8 @@ export const messages = pgTable(
       table.revisionId,
       table.ordinal,
     ),
+    index("messages_revision_external_id_idx").on(table.revisionId, table.externalMessageId)
+      .where(sql`${table.externalMessageId} IS NOT NULL`),
   ],
 );
 
@@ -326,11 +347,12 @@ export const conversationSearchDocuments = pgTable("conversation_search_document
   termsReady: boolean("terms_ready").notNull().default(false),
 }, table => [index("conversation_search_documents_pending_idx").on(table.conversationId).where(sql`NOT ${table.termsReady}`)]);
 
-export const conversationSearchTerms = pgTable("conversation_search_terms", {
-  term: text("term").notNull(),
+export const conversationSearchTermBuckets = pgTable("conversation_search_term_buckets", {
   conversationId: uuid("conversation_id").notNull().references(() => conversationSearchDocuments.conversationId, { onDelete: "cascade" }),
-}, table => [primaryKey({ columns: [table.term, table.conversationId] }),
-  index("conversation_search_terms_conversation_idx").on(table.conversationId)]);
+  bucket: smallint("bucket").notNull(),
+  terms: text("terms").array().notNull(),
+}, table => [primaryKey({ columns: [table.conversationId, table.bucket] }),
+  index("conversation_search_term_buckets_gin_idx").using("gin", table.terms)]);
 
 export const projectConversationRollups = pgTable("project_conversation_rollups", {
   sourceConversationId: uuid("source_conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
@@ -340,6 +362,8 @@ export const projectConversationRollups = pgTable("project_conversation_rollups"
 }, table => [primaryKey({ columns: [table.sourceConversationId, table.conversationId] }),
   index("project_rollups_project_idx").on(table.projectId, table.conversationId),
   index("project_rollups_root_idx").on(table.conversationId)]);
+
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 export const conversationSearchChunks = pgTable(
   "conversation_search_chunks",
@@ -352,6 +376,7 @@ export const conversationSearchChunks = pgTable(
       .notNull()
       .references(() => messages.id, { onDelete: "cascade" }),
     chunkIndex: integer("chunk_index").notNull(),
+    searchVector: tsvector("search_vector").generatedAlwaysAs(sql`to_tsvector('simple', content)`),
     content: text("content").notNull(),
     createdAt,
   },
@@ -361,6 +386,7 @@ export const conversationSearchChunks = pgTable(
       table.chunkIndex,
     ),
     index("conversation_search_chunks_revision_idx").on(table.revisionId, table.id),
+    index("conversation_search_chunks_vector_gin_idx").using("gin", table.searchVector),
     index("conversation_search_chunks_message_idx").on(table.messageId),
     index("conversation_search_chunks_content_trgm_idx").using("gin", table.content.op("gin_trgm_ops")),
   ],
@@ -407,6 +433,8 @@ export const captureRuns = pgTable(
       table.deviceId,
       table.idempotencyKey,
     ),
+    index("capture_runs_session_status_idx").on(table.provider, table.externalSessionId, table.status, table.createdAt.desc()),
+    index("capture_runs_adapter_health_idx").on(table.provider, table.adapterVersion, table.createdAt.desc()),
     index("capture_runs_created_idx").on(table.createdAt),
   ],
 );
@@ -471,7 +499,7 @@ export const conversationProjects = pgTable("conversation_projects", {
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .notNull()
     .defaultNow(),
-});
+}, table => [index("conversation_projects_project_idx").on(table.projectId)]);
 
 export const tags = pgTable(
   "tags",
@@ -550,7 +578,7 @@ export const backgroundTasks = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     kind: text("kind")
-      .$type<"classification_rebuild" | "storage_redaction" | "archive_integrity">()
+      .$type<"classification_rebuild" | "storage_redaction" | "archive_integrity" | "search_rebuild">()
       .notNull(),
     status: text("status")
       .$type<"queued" | "running" | "completed" | "failed">()
@@ -569,10 +597,17 @@ export const backgroundTasks = pgTable(
     createdAt,
   },
   (table) => [
+    uniqueIndex("background_tasks_active_search_idx").on(table.kind).where(sql`${table.kind} = 'search_rebuild' AND ${table.status} IN ('queued', 'running')`),
     index("background_tasks_kind_created_idx").on(table.kind, table.createdAt),
     index("background_tasks_status_updated_idx").on(table.status, table.updatedAt),
   ],
 );
+
+export const classificationCandidates = pgTable("classification_candidates", {
+  taskId: uuid("task_id").notNull().references(() => backgroundTasks.id, { onDelete: "cascade" }),
+  conversationId: uuid("conversation_id").notNull(),
+  reason: text("reason").notNull(),
+}, t => [primaryKey({columns: [t.taskId, t.conversationId]})]);
 
 export const reports = pgTable(
   "reports",
@@ -703,6 +738,7 @@ export const restoreJobs = pgTable(
   (table) => [
     index("restore_jobs_status_updated_idx").on(table.status, table.updatedAt),
     index("restore_jobs_created_idx").on(table.createdAt),
+    index("restore_jobs_staging_cleanup_idx").on(table.status,table.stagedDeletedAt,table.completedAt),
   ],
 );
 

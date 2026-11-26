@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   CaptureDeltaV1Schema,
   CaptureSnapshotV1Schema,
+  WorkingDirectorySchema,
   providers,
   stripInternalConversationMetadata,
 } from "../src/index.js";
@@ -19,6 +20,34 @@ describe("stripInternalConversationMetadata", () => {
 });
 
 describe("CaptureSnapshotV1", () => {
+  it("accepts source working-directory metadata and directory-only append updates", () => {
+    const delta = {
+      schemaVersion: 1, captureMode: "append", provider: "codex", sessionId: "session",
+      workingDirectory: "F:\\AI_IDE\\chrome_ai", branchFingerprint: "12345678", adapterVersion: "test",
+      capturedAt: "2026-11-03T00:00:00.000Z", baseMessageCount: 2,
+      baseLastMessageId: "last", appendedMessages: [],
+    };
+    expect(CaptureDeltaV1Schema.parse(delta).workingDirectory).toBe(delta.workingDirectory);
+    expect(CaptureDeltaV1Schema.safeParse({ ...delta, workingDirectory: undefined }).success).toBe(false);
+    const snapshot = {
+      ...delta, captureMode: "import",
+      completeness: { status: "complete", topReached: true, bottomReached: true, stable: true },
+      messages: [{ ordinal: 0, role: "user", segments: [{ type: "text", content: "Task" }] }],
+    };
+    expect(CaptureSnapshotV1Schema.parse(snapshot).workingDirectory).toBe(delta.workingDirectory);
+    expect(CaptureSnapshotV1Schema.safeParse({ ...snapshot, workingDirectory: undefined }).success).toBe(true);
+  });
+
+  it("keeps complete absolute paths while rejecting relative or malformed directory metadata", () => {
+    for (const directory of ["/repo/chrome_ai", "F:\\AI_IDE\\chrome_ai", "F:/AI_IDE/chrome_ai", "\\\\nas\\share\\repo"]) {
+      expect(WorkingDirectorySchema.parse(directory)).toBe(directory);
+    }
+    expect(WorkingDirectorySchema.parse("  F:\\AI_IDE\\chrome_ai  ")).toBe("F:\\AI_IDE\\chrome_ai");
+    for (const directory of ["", "relative/repo", "F:repo", "\\repo", "\\\\nas", "/repo\u0000other", "/repo\nother", "/" + "x".repeat(8_192)]) {
+      expect(WorkingDirectorySchema.safeParse(directory).success).toBe(false);
+    }
+  });
+
   it("preserves PostgreSQL UUID format compatibility for legacy revision identifiers", () => {
     const delta = {
       schemaVersion: 1, captureMode: "append", provider: "codex", sessionId: "child",
@@ -85,6 +114,7 @@ describe("CaptureSnapshotV1", () => {
       "gemini",
       "grok",
       "grok_build",
+      "antigravity",
       "yuanbao",
       "doubao",
       "minimax_agent",
@@ -94,6 +124,9 @@ describe("CaptureSnapshotV1", () => {
       "openclaw",
       "codex",
       "claude_code",
+      "claude",
+      "perplexity",
+      "copilot",
     ]);
   });
 

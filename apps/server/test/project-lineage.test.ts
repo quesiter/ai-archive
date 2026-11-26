@@ -16,7 +16,7 @@ describe("project conversation lineage queries", () => {
     expect(query.sql).toContain("parent.provider = ancestry.provider");
     expect(query.sql).toContain("parent.deleted_at is null");
     expect(query.sql.split("select ancestry.project_id, ancestry.id")[0]).not.toContain("union all");
-    expect(query.sql).toContain("select 1 from ancestry where cycle");
+    expect(query.sql).toContain('"conversations"."is_main"');
   });
 
   it("keeps one project/main membership while preserving descendant activity", () => {

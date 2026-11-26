@@ -18,6 +18,41 @@ function clique(projects: MergeCandidateProject[]): MergeCandidate[] {
 }
 
 describe("multi-project merge review groups", () => {
+  it("rejects conflicting directory pairs supplied by AI and never joins them through an unknown bridge", () => {
+    const a = { ...project("a"), workingDirectories: ["F:\\AI_IDE\\Remote_codex"] };
+    const b = project("b");
+    const c = { ...project("c"), workingDirectories: ["F:\\AI_IDE\\chrome_ai"] };
+    const groups = groupProjectMergeCandidates(clique([a, b, c]).map((edge) => ({ ...edge, source: "ai" })));
+    expect(groups.map((group) => group.projects.map((item) => item.id))).toEqual([["a", "b"], ["b", "c"]]);
+  });
+
+  it("puts confirmed directory matches first and retains directory evidence ahead of model explanations", () => {
+    const a = { ...project("a"), workingDirectories: ["F:\\AI_IDE\\Remote_codex"] };
+    const b = { ...project("b"), workingDirectories: ["f:/ai_ide/remote_codex/"] };
+    const groups = groupProjectMergeCandidates([
+      ...clique([project("x"), project("y"), project("z")]),
+      pair(a, b, { score: 75, level: "medium", source: "ai", reasons: ["AI 按名称推断"] }),
+    ]);
+    expect(groups[0]).toMatchObject({ score: 100, level: "high", source: "local" });
+    expect(groups[0]!.projects.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(groups[0]!.reasons[0]).toContain("来源工作目录相同");
+    expect(groups[0]!.evidence[0]!.reasons[0]).toContain("来源工作目录相同");
+  });
+
+  it("preserves a confirmed directory cluster before reviewing weak links to an unknown-directory project", () => {
+    const a = { ...project("a"), workingDirectories: ["/repo/source"] };
+    const b = { ...project("b"), workingDirectories: ["/repo/source"] };
+    const unknown = project("unknown");
+    const edges = clique([a, b, unknown]).map((edge): MergeCandidate => ({ ...edge, score: 75, level: "medium", source: "ai" }));
+    const groups = groupProjectMergeCandidates(edges);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ score: 100, level: "high", source: "local" });
+    expect(groups[0]!.projects.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(groups[1]).toMatchObject({ score: 75, level: "medium", source: "ai" });
+    expect(groups[1]!.projects.map((item) => item.id)).toEqual(["a", "b", "unknown"]);
+    expect(new Set(groups.flatMap((group) => clique(group.projects).map((edge) => edge.id)))).toEqual(new Set(edges.map((edge) => edge.id)));
+  });
+
   it.each([3, 4, 5])("combines a %i-project identity cluster into one review group", (size) => {
     const projects = Array.from({ length: size }, (_, index) => project(`p${index}`, index + 1));
     const groups = groupProjectMergeCandidates(clique(projects));

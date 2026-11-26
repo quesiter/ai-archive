@@ -61,10 +61,7 @@ describe("conversation parent metadata", () => {
 
   it("preserves list access for missing/deleted parents and corrupt cycles", () => {
     const query = dialect.sqlToQuery(mainConversationFilter());
-    expect(query.sql).toContain("or not exists");
-    expect(query.sql).toContain("parent.deleted_at is null");
-    expect(query.sql).toContain("select 1 from ancestry where cycle");
-    expect(query.sql).toContain('parent.provider = "conversations"."provider"');
+    expect(query.sql).toBe('"conversations"."is_main"');
     const count = dialect.sqlToQuery(conversationChildCount()).sql;
     expect(count).toContain('child.id <> "conversations"."id"');
     expect(count).toContain("child.deleted_at is null");

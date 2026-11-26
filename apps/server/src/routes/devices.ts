@@ -2,6 +2,7 @@ import { desc, eq } from "drizzle-orm";
 import { createReadStream } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import {
+  AdapterHeartbeatSchema,
   DeviceKindSchema,
   PairingClaimSchema,
 } from "@ai-archive/contracts";
@@ -69,6 +70,8 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
         lastErrorAt: devices.lastErrorAt,
         lastErrorCode: devices.lastErrorCode,
         trackedFiles: devices.trackedFiles,
+        outboxCount: devices.outboxCount,
+        adapterHealth: devices.adapterHealth,
         skippedFiles: devices.skippedFiles,
         revokedAt: devices.revokedAt,
       })
@@ -86,10 +89,14 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       lastSuccessfulSyncAt: z.string().datetime({ offset: true }).optional(),
       lastErrorAt: z.string().datetime({ offset: true }).nullable().optional(),
       lastErrorCode: z.string().max(120).nullable().optional(),
+      adapters: z.array(AdapterHeartbeatSchema).max(32).optional(),
+      outboxCount: z.number().int().nonnegative().max(10_000_000).optional(),
       trackedFiles: z.number().int().min(0).max(10_000_000),
       skippedFiles: z.number().int().min(0).max(10_000_000),
     }).parse(request.body);
     await db.update(devices).set({
+      adapterHealth: device.kind === "chrome_extension" ? input.adapters : undefined,
+      outboxCount: device.kind === "chrome_extension" ? input.outboxCount : undefined,
       clientVersion: input.clientVersion,
       os: input.os,
       lastScanAt: input.lastScanAt ? new Date(input.lastScanAt) : new Date(),

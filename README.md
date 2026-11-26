@@ -2,11 +2,11 @@
 
 知言归藏是个人自托管的 AI 会话归档、历史检索与项目演进系统。它把网页 AI 平台与 OpenClaw、Codex、Claude Code 的会话统一保存到 PostgreSQL，每个会话持续积累一份正文，并提供项目、多标签、全文搜索、时间线、Project Context、周报/月报、导出和备份恢复。
 
-当前源码版本：V2.5.2。
+当前源码版本：V2.5.8。
 
 ## 核心能力
 
-- 跨平台采集：Chrome 插件支持 ChatGPT、Gemini、Grok、腾讯元宝、豆包、MiniMax、DeepSeek、千问和 Kimi；本地代理同步 OpenClaw、Codex、Claude Code、Grok Build CLI/Desktop。Chrome 已补充豆包适配、站点权限与新旧 DOM 提取。
+- 跨平台采集：Chrome 插件支持 ChatGPT、Gemini、Grok、腾讯元宝、豆包、MiniMax、DeepSeek、千问和 Kimi；本地代理同步 OpenClaw、Codex、Claude Code、Grok Build CLI/Desktop、Google Antigravity。Chrome 已补充豆包适配、站点权限与新旧 DOM 提取。
 - 持续积累归档：完整与增量采集合并到同一份正文，保留已有消息、差异内容和顺序待核对证据，支持内容哈希幂等、完整性标记和原始消息追溯。
 - 长会话补采：手动完整采集等待正文挂载稳定并校验视窗重叠，无法确认连续性时标记部分归档；服务端识别相同首尾、正文匹配却缺少中间消息的快照，扩展按服务端回执显示完整性。批量补采页分别显示任务操作与进度刷新错误，短暂失败恢复后清除对应提示，设备版本以实际心跳上报为准。
 - Codex 父子会话：根据原始子代理父 ID 归组，主列表、项目时间线和会话数量统一按主入口展示；子代理各自保留独立正文和身份。升级同步代理后自动读取全部历史 session_meta 头部补齐关系，无需删除状态或扩大正文同步窗口。

@@ -1,3 +1,4 @@
+import { formatTaskTime } from "./shared-ui.js";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, jsonBody } from "./api.js";
@@ -287,7 +288,7 @@ export function MergeSuggestionsView({
       {state.message && <p className="muted" role="status">{state.message}</p>}
       {data && <p className="merge-suggestions-scope muted">
         已检查 {data.scannedProjectCount} 个有会话项目。{(data.emptyProjectCount ?? 0) > 0 ? `另有 ${data.emptyProjectCount} 个空项目未参与推荐，仍保留在项目列表中。` : ""}候选仅供参考，审阅后仍需确认合并。
-        {!data.ai.available ? <> 如需识别名称不同但含义相近的项目，可先<Link to="/settings">配置分析模型</Link>。</> : data.ai.stale ? " 项目内容已变化，可重新运行 AI 补充分析。" : data.ai.cached && data.ai.generatedAt ? ` AI 分析时间：${new Date(data.ai.generatedAt).toLocaleString()}。` : " 可用 AI 补充寻找名称不同但含义相近的项目。"}
+        {!data.ai.available ? <> 如需识别名称不同但含义相近的项目，可先<Link to="/settings">配置分析模型</Link>。</> : data.ai.stale ? " 项目内容已变化，可重新运行 AI 补充分析。" : data.ai.cached && data.ai.generatedAt ? ` AI 分析时间：${formatTaskTime(data.ai.generatedAt)}。` : " 可用 AI 补充寻找名称不同但含义相近的项目。"}
       </p>}
       {loading && !data ? <p className="muted" role="status">正在检查合并候选…</p> : data?.items.length ? (
         <div className="merge-suggestions-list">

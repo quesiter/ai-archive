@@ -1,5 +1,6 @@
 param(
-  [switch]$SkipInitialScan
+  [switch]$SkipInitialScan,
+  [string]$ConfigPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,7 +35,10 @@ function Write-SyncLog([string]$Message) {
 }
 
 try {
-  $configPath = Get-DefaultValue "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
+  if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+    $ConfigPath = Get-DefaultValue "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
+  }
+  $env:AI_ARCHIVE_SYNC_CONFIG = $ConfigPath
   if (-not (Test-Path -LiteralPath $configPath)) {
     Write-SyncLog "Pairing config is missing: $configPath. Run sync-local-windows.bat once to pair this device before installing the background task."
     exit 2

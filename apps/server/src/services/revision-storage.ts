@@ -1,4 +1,5 @@
-import { asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { currentRevisionId } from "./conversation-list-query.js";
+import { asc, eq, getTableColumns, inArray } from "drizzle-orm";
 import type { CaptureMessage } from "@ai-archive/contracts";
 import { db } from "../db.js";
 import {
@@ -9,7 +10,7 @@ import {
 
 type QueryExecutor = Pick<typeof db, "select">;
 type RevisionRow = typeof conversationRevisions.$inferSelect;
-type MessageRow = typeof messages.$inferSelect;
+type MessageRow = Omit<typeof messages.$inferSelect, "fingerprint">;
 type SegmentRow = typeof messageSegments.$inferSelect;
 
 export type HydratedRevisionMessage = MessageRow & {
@@ -137,9 +138,10 @@ export async function loadHydratedRevisionMessagesBatch(
     for (const revision of chain) storedRevisionIds.add(revision.id);
   }
 
+  const { fingerprint: _fingerprint, ...messageFields } = getTableColumns(messages);
   const storedRows = await executor
     .select({
-      message: messages,
+      message: messageFields,
       segment: messageSegments,
     })
     .from(messages)
@@ -192,11 +194,7 @@ export async function loadCurrentConversationArchive(conversationId: string): Pr
 } | null> {
   return db.transaction(async (tx) => {
     const [revision] = await tx.select().from(conversationRevisions)
-      .where(eq(conversationRevisions.conversationId, conversationId))
-      .orderBy(desc(conversationRevisions.isAccumulated),
-        desc(sql`(${conversationRevisions.completeness} = 'complete')`),
-        desc(conversationRevisions.capturedAt), desc(conversationRevisions.createdAt))
-      .limit(1);
+      .where(eq(conversationRevisions.id,currentRevisionId(conversationId))).limit(1);
     if (!revision) return null;
     return { revision, messages: await loadHydratedRevisionMessages(revision.id, tx) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

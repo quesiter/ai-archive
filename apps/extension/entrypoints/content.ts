@@ -1,3 +1,4 @@
+import { providerLabels } from "@ai-archive/contracts/presentation";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { adapterForLocation } from "../lib/adapters/runtime";
 import { decideCaptureAction } from "../lib/capture-decision";
@@ -23,22 +24,7 @@ import type {
   CaptureTriggerReason,
 } from "@ai-archive/contracts";
 
-const matches = [
-  "https://chatgpt.com/*",
-  "https://chat.openai.com/*",
-  "https://gemini.google.com/*",
-  "https://grok.com/*",
-  "https://www.doubao.com/*",
-  "https://doubao.com/*",
-  "https://yuanbao.tencent.com/*",
-  "https://agent.minimax.io/*",
-  "https://agent.minimaxi.com/*",
-  "https://chat.deepseek.com/*",
-  "https://qianwen.com/*",
-  "https://www.qianwen.com/*",
-  "https://www.kimi.com/*",
-  "https://kimi.com/*",
-];
+
 
 const statusLabels: Record<CaptureUiState["status"], string> = {
   idle: "待机",
@@ -53,17 +39,7 @@ const statusLabels: Record<CaptureUiState["status"], string> = {
   failed: "采集失败",
 };
 
-const providerLabels: Record<string, string> = {
-  chatgpt: "ChatGPT",
-  gemini: "Gemini",
-  grok: "Grok",
-  doubao: "豆包",
-  yuanbao: "腾讯元宝",
-  minimax_agent: "MiniMax Agent",
-  deepseek: "DeepSeek",
-  qianwen: "千问",
-  kimi: "Kimi",
-};
+
 
 const EFFECTIVE_CHANGE_DEBOUNCE_MS = 4_000;
 const STREAMING_RECHECK_MS = 2_000;
@@ -212,12 +188,17 @@ function createFloatingIndicator(actions: {
     dot.className = `dot ${stateClass}`;
     statusText.textContent = paused ? "本站已暂停" : statusLabels[lastState.status];
     provider.textContent = lastState.provider
-      ? `${providerLabels[lastState.provider] ?? lastState.provider}${lastState.sessionId ? ` · ${lastState.sessionId}` : ""}`
+      ? `${providerLabels[lastState.provider as keyof typeof providerLabels] ?? lastState.provider}${lastState.sessionId ? ` · ${lastState.sessionId}` : ""}`
       : "自动采集";
     message.textContent = paused
       ? "恢复本站后继续自动检查会话变化。"
       : (lastState.message ?? "打开会话后自动检查变化。").slice(0, 180);
-    reason.textContent = lastState.triggerReason ?? "-";
+    const reasons: Record<string,string> = {
+      new_session: "打开会话", new_messages: "出现新消息", stream_finished: "回答生成完成", branch_changed: "会话分支变化",
+      adapter_upgraded: "采集适配器已更新", manual_retry: "手动采集", incremental_base_mismatch: "重新核对历史消息",
+      historical_import: "历史导入", local_file_appended: "本地文件追加", local_file_rewritten: "本地文件更新",
+    };
+    reason.textContent = reasons[lastState.triggerReason ?? ""] ?? "自动检查";
     incompleteLabel.hidden = incompleteReason.hidden = lastState.status !== "partial";
     incompleteReason.textContent = lastState.incompleteReason || "此次采集未记录具体原因，请重新完整采集以获取诊断。";
     mode.textContent =
@@ -260,7 +241,7 @@ function createFloatingIndicator(actions: {
 }
 
 export default defineContentScript({
-  matches,
+  registration: "runtime",
   runAt: "document_idle",
   main(ctx) {
     let scanning = false;
@@ -282,6 +263,9 @@ export default defineContentScript({
     let pendingForceFull = false;
     let suppressObserverMutations = false;
     let invalidated = false;
+    let lastSelectorCheck = 0;
+    let lastTailCheck = 0;
+    let lastSelectorMatch: boolean | undefined;
     const nativeReader = createNativeConversationReader();
     let nativeRead: Promise<NativeConversation | null> | undefined;
     let batchPage = /^#ai-archive-batch=[0-9a-f-]{36}$/i.test(location.hash);
@@ -305,7 +289,7 @@ export default defineContentScript({
         const mountedSession = adapter?.getConversationRoot()?.getAttribute("data-conversation-id");
         if (adapter?.definition.provider === "chatgpt" &&
             (!mountedSession || mountedSession === adapter.getSessionId()) &&
-            adapter.extractVisibleMessages().length > 0) {
+            adapter.findMessageElements().length > 0) {
           // Clear only page-local stale evidence. A completed operation result,
           // server pause and the durable safety cooldown remain unchanged.
           batchPageIssue = undefined;
@@ -318,8 +302,12 @@ export default defineContentScript({
       }
       return batchPageIssue;
     }
-    const batchIssueObserver = batchPage ? new MutationObserver(() => { currentBatchIssue(); }) : undefined;
-    batchIssueObserver?.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    let issueTimer: ReturnType<typeof setTimeout> | undefined;
+    const batchIssueObserver = batchPage ? new MutationObserver(() => {
+      if (issueTimer) return;
+      issueTimer = setTimeout(() => { issueTimer = undefined; currentBatchIssue(); }, 200);
+    }) : undefined;
+    batchIssueObserver?.observe(document.documentElement, { childList: true, subtree: true });
     let captureController: AbortController | undefined;
     let scrollController: AbortController | undefined;
     let manualCaptureActive = false;
@@ -471,7 +459,11 @@ export default defineContentScript({
     function attachObserver(): void {
       if (suppressObserverMutations || invalidated) return;
       const adapter = adapterForLocation();
-      const root = adapter?.getConversationRoot() ?? document.body;
+      const root = adapter?.getConversationRoot();
+      if (!root || root === document.body) {
+        detachObserver();
+        return;
+      }
       if (root === observedRoot && observer) return;
       detachObserver();
       observedRoot = root;
@@ -497,7 +489,7 @@ export default defineContentScript({
         if (meaningful) schedule("new_messages");
       });
       observer = nextObserver;
-      nextObserver.observe(root, { childList: true, subtree: true, characterData: true });
+      nextObserver.observe(root, { childList: true, subtree: true });
     }
 
     const activityListener = (event: Event) => {
@@ -843,6 +835,15 @@ export default defineContentScript({
         }
         attachObserver();
         const light = await lightweightConversationFingerprint(adapter);
+        lastTailCheck = Date.now();
+        if (adapter.getSessionId()) {
+          const matched = Boolean(light?.messageCount);
+          if (matched !== lastSelectorMatch || (!matched && Date.now() - lastSelectorCheck >= 30_000)) {
+            lastSelectorCheck = Date.now();
+            lastSelectorMatch = matched;
+            void browser.runtime.sendMessage({ type: "adapterCheck", provider: adapter.definition.provider, matched } satisfies ExtensionMessage).catch(() => {});
+          }
+        }
         if (!light || light.messageCount === 0) {
           discardPending = true;
           if (reason === "manual_retry") {
@@ -979,11 +980,15 @@ export default defineContentScript({
         attachObserver();
         schedule("new_session", 3_000);
       }
-    }, SESSION_POLL_MS);
-
-    const sessionTimer = setInterval(() => {
-      if (!contextActive()) return;
+      if (!observedRoot?.isConnected) {
+        attachObserver();
+        if (observedRoot) schedule("new_messages");
+      }
       const sessionKey = currentSessionKey();
+      if (sessionKey && !document.hidden && Date.now() - lastTailCheck >= 30_000) {
+        lastTailCheck = Date.now();
+        schedule("new_messages", 0);
+      }
       if (!sessionKey) {
         lastSessionKey = "";
         return;
@@ -999,6 +1004,11 @@ export default defineContentScript({
       changes: Record<string, unknown>,
       areaName: string,
     ) => {
+      const permissions = changes.grantedCaptureOrigins as { newValue?: string[] } | undefined;
+      if (areaName === "local" && permissions && !permissions.newValue?.includes(`https://${location.hostname}/*`)) {
+        stop();
+        return;
+      }
       if (
         areaName === "local" &&
         ("showFloatingIndicator" in changes || "pausedHosts" in changes)
@@ -1041,6 +1051,7 @@ export default defineContentScript({
               throw new Error(batchAttention.message);
             }
             const light = await lightweightConversationFingerprint(adapter);
+        lastTailCheck = Date.now();
             if (!light?.messageCount) throw new Error("没有识别到会话内容，已跳过本条");
             const captureId = await withObserverSuppressed(() => runFullCapture(adapter, light, "manual_retry"));
             batchOperation!.result = captureId ? { captureId } : { outcome: "attention", message: "采集结果尚未加入上传队列，请重试" };
@@ -1079,7 +1090,7 @@ export default defineContentScript({
           title: adapter?.getTitle(),
           sessionId: adapter?.getSessionId(),
           scanning,
-          messageCount: adapter?.extractVisibleMessages().length ?? 0,
+          messageCount: adapter?.findMessageElements().length ?? 0,
         });
       }
       return undefined;
@@ -1090,12 +1101,12 @@ export default defineContentScript({
       invalidated = true;
       captureController?.abort();
       batchIssueObserver?.disconnect();
+      clearTimeout(issueTimer);
       detachObserver();
       for (const eventName of activityEvents) {
         window.removeEventListener(eventName, activityListener, { capture: true } as AddEventListenerOptions);
       }
       clearInterval(routeTimer);
-      clearInterval(sessionTimer);
       if (debounceTimer) clearTimeout(debounceTimer);
       scheduledDueAt = 0;
       consumePending();

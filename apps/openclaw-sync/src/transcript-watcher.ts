@@ -8,9 +8,10 @@ interface TranscriptWatchConfig {
   codexRoots: string[];
   claudeCodeRoots: string[];
   grokBuildRoots?: string[];
+  antigravityRoots?: string[];
 }
 
-type WatchScope = { provider: "openclaw" | "codex" | "claude_code" | "grok_build"; root: string };
+type WatchScope = { provider: "openclaw" | "codex" | "claude_code" | "grok_build" | "antigravity"; root: string };
 
 function relativeParts(root: string, path: string): string[] | null {
   const value = relative(root, path);
@@ -35,6 +36,10 @@ function allowedPath(scope: WatchScope, parts: string[], directory: boolean): bo
     if (parts[0] !== "sessions") return false;
     if (directory) return parts.length <= 3;
     return parts.length === 4 && name === "updates.jsonl";
+  } else if (scope.provider === "antigravity") {
+    if (directory) return parts.length === 1 && parts[0] === "conversations";
+    if (parts.length === 1) return /^conversation_summaries\.db(?:-wal|-journal)?$/.test(name);
+    return parts.length === 2 && parts[0] === "conversations" && /^[\w-]+\.db(?:-wal|-journal)?$/.test(name);
   } else {
     if (parts.some((part) => /key|token|cookie|credential/.test(part))) return false;
     if (directory) return true;
@@ -50,7 +55,16 @@ function watchScopes(config: TranscriptWatchConfig): WatchScope[] {
     ...config.codexRoots.map((root) => ({ provider: "codex" as const, root: resolve(root) })),
     ...config.claudeCodeRoots.map((root) => ({ provider: "claude_code" as const, root: resolve(root) })),
     ...(config.grokBuildRoots ?? []).map((root) => ({ provider: "grok_build" as const, root: resolve(root) })),
+    ...(config.antigravityRoots ?? []).map((root) => ({ provider: "antigravity" as const, root: resolve(root) })),
   ];
+}
+
+export function createSourceLookup(config: TranscriptWatchConfig) {
+  const scopes = watchScopes(config);
+  return (path: string) => scopes.find(scope => {
+    const parts = relativeParts(scope.root, path);
+    return parts !== null && allowedPath(scope, parts, false);
+  });
 }
 
 /** Apply the same exclusions to scan results and filesystem events. */

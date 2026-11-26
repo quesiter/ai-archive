@@ -14,7 +14,6 @@ CONFIG_PATH="${AI_ARCHIVE_SYNC_CONFIG:-$HOME/.config/ai-archive/openclaw-sync.js
 export AI_ARCHIVE_SYNC_CONFIG="$CONFIG_PATH"
 OPENCLAW_ROOT="${AI_ARCHIVE_OPENCLAW_ROOT:-$HOME/.openclaw}"
 CODEX_ROOT="${AI_ARCHIVE_CODEX_ROOT:-$HOME/.codex}"
-CLAUDE_CODE_ROOT="${AI_ARCHIVE_CLAUDE_CODE_ROOT:-}"
 GROK_BUILD_ROOT="${AI_ARCHIVE_GROK_BUILD_ROOT:-${GROK_HOME:-$HOME/.grok}}"
 if [ -d "$GROK_BUILD_ROOT" ]; then
   export AI_ARCHIVE_GROK_BUILD_ROOT="$GROK_BUILD_ROOT"
@@ -27,10 +26,6 @@ SAFE_DELAY_MS="${AI_ARCHIVE_SYNC_DELAY_MS:-750}"
 LABEL="com.ai-archive.openclaw-sync"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LOG_DIR="$HOME/Library/Logs/AIArchive"
-
-if [ -z "$CLAUDE_CODE_ROOT" ] && [ -d "$HOME/.claude" ]; then
-  CLAUDE_CODE_ROOT="$HOME/.claude"
-fi
 
 pause() {
   printf "\nPress Enter to close..."
@@ -64,7 +59,7 @@ pair_now() {
   fi
   echo
   echo "Create a new OpenClaw/Codex sync pairing code in the web console."
-  printf "Pairing code: "
+  printf "Local sync agent pairing code: "
   if ! read -r PAIR_CODE; then
     echo "Unable to read a pairing code."
     return 2
@@ -82,9 +77,6 @@ pair_now() {
     fi
   else
     set -- "$@" --server "$SERVER_URL" --openclaw-root "$OPENCLAW_ROOT" --codex-root "$CODEX_ROOT"
-    if [ -n "$CLAUDE_CODE_ROOT" ]; then
-      set -- "$@" --claude-code-root "$CLAUDE_CODE_ROOT"
-    fi
     if [ -d "$GROK_BUILD_ROOT" ]; then
       set -- "$@" --grok-build-root "$GROK_BUILD_ROOT"
     fi
@@ -202,6 +194,8 @@ install_background() {
     echo "Pairing config is missing: $CONFIG_PATH"
     ensure_paired || return $?
   fi
+  # Persist the login user's source selection before launchd starts with its own environment.
+  node "$AGENT" ensure-claude-root || return $?
 
   NODE_BIN="$(command -v node)" || return $?
   mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents" || return $?
@@ -293,6 +287,7 @@ rebuild_once() {
 }
 
 run_sync() {
+  node "$AGENT" ensure-claude-root || return $?
   if node "$AGENT" "$1" --recent-days "$SAFE_RECENT_DAYS" --max-files "$SAFE_MAX_FILES" --max-file-mb "$SAFE_MAX_FILE_MB" --max-messages "$SAFE_MAX_MESSAGES" --delay-ms "$SAFE_DELAY_MS"; then
     return 0
   else
@@ -325,6 +320,7 @@ main_menu() {
   echo "  3) Import recent history once"
   echo "  4) Uninstall background sync"
   echo "  5) Pair again / repair device authorization"
+  echo "  6) Open local sync status"
   echo "  Q) Quit"
   printf "Selection [1]: "
   read choice
@@ -334,9 +330,15 @@ main_menu() {
     3) rebuild_once ;;
     4) uninstall_background ;;
     5) pair_now ;;
+    6) show_status ;;
     q|Q) trap - 0; exit 0 ;;
     *) echo "Unknown selection."; exit 1 ;;
   esac
+}
+
+show_status() {
+  status_page="$(dirname "$CONFIG_PATH")/sync-status.html"
+  if [ -f "$status_page" ]; then open "$status_page"; else echo "Run the sync agent once to create the status page."; fi
 }
 
 COMMAND="${1:-menu}"
@@ -370,6 +372,7 @@ case "$COMMAND" in
     ensure_paired
     rebuild_once
     ;;
+  status) show_status ;;
   pair|re-pair|repair)
     pair_now
     ;;

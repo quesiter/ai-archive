@@ -17,17 +17,17 @@ describe("V2.3 long-term reliability migration", () => {
     expect(sql).toMatch(/rebuilding_search/i);
   });
 
-  it("registers every migration through 0030 in order", async () => {
+  it("registers every migration through 0036 in order", async () => {
     const journal = JSON.parse(await readFile(
       new URL("../migrations/meta/_journal.json", import.meta.url),
       "utf8",
     )) as { entries: Array<{ idx: number; tag: string }> };
     expect(journal.entries.at(-1)).toMatchObject({
-      idx: 30,
-      tag: "0030_streamed_search_terms",
+      idx: 36,
+      tag: "0036_claude_conversation_titles",
     });
     expect(journal.entries.map((entry) => entry.idx)).toEqual(
-      Array.from({ length: 31 }, (_, index) => index),
+      Array.from({ length: 37 }, (_, index) => index),
     );
   });
 
