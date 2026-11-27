@@ -384,7 +384,7 @@ export function SystemStatus() {
           <div className="database-metric-grid">
             <div><span>连接数</span><strong>{database.connections} / {database.maxConnections}</strong></div>
             <div><span>活跃连接</span><strong>{database.activeConnections}</strong></div>
-            <div><span>最长查询</span><strong>{Number(database.longestQuerySeconds).toFixed(1)} 秒</strong></div>
+            <div><span>最长查询</span><strong>{Math.max(0, Number(database.longestQuerySeconds) || 0).toFixed(1)} 秒</strong></div>
             <div><span>最近 Web 备份</span><strong>{database.lastBackupAt ? formatTaskTime(database.lastBackupAt) : "暂无记录"}</strong></div>
             <div><span>最近备份失败</span><strong>{database.lastBackupFailureAt ? formatTaskTime(database.lastBackupFailureAt) : "暂无"}</strong></div>
           </div>

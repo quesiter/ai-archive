@@ -35,6 +35,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   } | null>(null);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const submittingRef = useRef(false);
 
   if (status.loading) return <Loading />;
@@ -133,7 +134,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                 )}
                 <form onSubmit={login} className="auth-form stack" aria-busy={submitting}>
                   <label htmlFor="login-username"><span>用户名</span><input id="login-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="请输入管理员用户名" autoFocus required /></label>
-                  <label htmlFor="login-password"><span>密码</span><input id="login-password" name="password" type="password" autoComplete="current-password" placeholder="请输入密码" required /></label>
+                  <label htmlFor="login-password"><span>密码</span><div className="password-field"><input id="login-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="请输入密码" required /><button type="button" className="ghost small password-toggle" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>{showPassword ? "隐藏" : "显示"}</button></div></label>
                   <label htmlFor="login-totp"><span>六位验证码</span><input id="login-totp" name="totpCode" inputMode="numeric" enterKeyHint="done" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="000000" required /></label>
                   <button type="submit" disabled={submitting}>{submitting ? "正在登录…" : "登录归档"} <span aria-hidden="true">→</span></button>
                 </form>

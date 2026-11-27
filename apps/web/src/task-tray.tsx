@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from "react";
 import { api } from "./api.js";
 import type { BackgroundTask } from "./api-types.js";
-import { ErrorBanner, Loading, Modal, formatTaskTime, statusLabel, taskPercent, useLoad } from "./shared-ui.js";
+import { ErrorBanner, Loading, Modal, formatTaskCounts, formatTaskError, formatTaskTime, statusLabel, taskPercent, useLoad } from "./shared-ui.js";
 import { setVisibleInterval } from "./visible-poll.js";
 
 interface Task extends BackgroundTask { kind: string }
@@ -34,12 +34,28 @@ export function TaskProvider({ open, close, children }: { open: boolean; close: 
   return <tasks.Provider value={items}>{children}
     {open && <Modal title="后台任务" onClose={close}>
       <ErrorBanner message={state.error} />
-      {state.loading ? <Loading /> : items.length ? <ul className="task-tray-list">{items.map(task =>
-        <li key={task.kind + task.id}><div><strong>{names[task.kind] ?? task.kind}</strong><span>{statusLabel(task.status)}</span></div>
-          <p>{task.error || task.message}</p>
-          {Number(task.totalCount) > 0 && <div><progress max={100} value={taskPercent(task)} aria-label="任务进度" /><small>{task.processedCount ?? 0} / {task.totalCount}</small></div>}
-          <time>{formatTaskTime(task.updatedAt ?? task.createdAt)}</time>
-        </li>)}</ul> : !state.error && <p className="empty-state">暂无后台任务。发起整理、补采或恢复后可在这里查看进度。</p>}
+      {state.loading ? <Loading /> : items.length ? <ul className="task-tray-list">{items.map(task => {
+        const err = formatTaskError(task.error);
+        const counts = formatTaskCounts(task.processedCount, task.totalCount);
+        const hasAnomaly = task.status === "completed" && String(task.message ?? "").includes("异常");
+        return (
+          <li key={task.kind + task.id}>
+            <div>
+              <strong>{names[task.kind] ?? task.kind}</strong>
+              <span className={hasAnomaly ? "pill partial" : undefined}>{hasAnomaly ? "已完成 · 有异常" : statusLabel(task.status)}</span>
+            </div>
+            <p>{err.summary || task.message}</p>
+            {err.detail && (
+              <details className="task-diag-details">
+                <summary>查看诊断详情</summary>
+                <pre>{err.detail}</pre>
+              </details>
+            )}
+            {Number(task.totalCount) > 0 && <div><progress max={100} value={taskPercent(task)} aria-label="任务进度" /><small>{counts.processed} / {counts.total}</small></div>}
+            <time>{formatTaskTime(task.updatedAt ?? task.createdAt)}</time>
+          </li>
+        );
+      })}</ul> : !state.error && <p className="empty-state">暂无后台任务。发起整理、补采或恢复后可在这里查看进度。</p>}
       <button className="secondary" onClick={state.reload} disabled={state.refreshing}>刷新任务</button>
     </Modal>}
   </tasks.Provider>;

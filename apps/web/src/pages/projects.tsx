@@ -70,6 +70,7 @@ export function Projects() {
   const [projectSearch, setProjectSearch] = useState("");
   const [unclassifiedOffset, setUnclassifiedOffset] = useState(0);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(new Set());
+  const [activeTab, setActiveTab] = useState<"list" | "merge" | "unclassified">("list");
   const projectState = useLoad(
     () => api<PageEnvelope<ProjectGroup>>(`/api/v1/projects?${new URLSearchParams({ limit: "40", offset: String(projectOffset), q: projectSearch })}`),
     [projectOffset, projectSearch],
@@ -436,27 +437,39 @@ export function Projects() {
       <section className="project-metrics">
         <article className="metric">
           <span>项目</span>
-          <strong>{activeCategoryCount}</strong>
-          <small>共 {totalProjectCount} 个项目{archivedProjectCount > 0 ? `，另 ${archivedProjectCount} 个已归档` : ""}</small>
+          <strong>{overviewState.loading ? "…" : activeCategoryCount}</strong>
+          <small>{overviewState.loading ? "正在统计项目…" : `共 ${totalProjectCount} 个项目${archivedProjectCount > 0 ? `，另 ${archivedProjectCount} 个已归档` : ""}`}</small>
         </article>
         <article className="metric">
           <span>已归类会话</span>
-          <strong>{categorizedConversationCount}</strong>
+          <strong>{overviewState.loading ? "…" : categorizedConversationCount}</strong>
           <small>按项目分组展示</small>
         </article>
         <article className="metric">
           <span>待归类会话</span>
-          <strong>{unclassifiedConversationCount}</strong>
+          <strong>{overviewState.loading ? "…" : unclassifiedConversationCount}</strong>
           <small>含仅有建议的会话</small>
         </article>
         <article className="metric">
           <span>标签</span>
-          <strong>{tagCount}</strong>
+          <strong>{overviewState.loading ? "…" : tagCount}</strong>
           <small>可跨项目组合筛选</small>
         </article>
       </section>
 
-      <section className="project-board">
+      <div className="ui-tablist project-section-tabs" role="tablist" aria-label="项目工作区视图">
+        <button type="button" role="tab" aria-selected={activeTab === "list"} className="ui-tab" onClick={() => setActiveTab("list")}>
+          项目列表{!overviewState.loading ? ` (${activeCategoryCount})` : ""}
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "merge"} className="ui-tab" onClick={() => setActiveTab("merge")}>
+          合并建议
+        </button>
+        <button type="button" role="tab" aria-selected={activeTab === "unclassified"} className="ui-tab" onClick={() => setActiveTab("unclassified")}>
+          待归类{!overviewState.loading ? ` (${unclassifiedConversationCount})` : ""}
+        </button>
+      </div>
+
+      {activeTab === "list" && <section className="project-board">
         <div className="section-title-row">
           <div>
             <h2>项目</h2>
@@ -542,7 +555,7 @@ export function Projects() {
                   <summary>
                     <div className="project-group-title">
                       <strong>{project.name}</strong>
-                      <p>{project.description || "暂无描述"}</p>
+                      <p className="line-clamp-2">{project.description || "暂无描述"}</p>
                     </div>
                     <div className="project-group-counts">
                       <span>{conversationCount} 会话</span>
@@ -556,7 +569,7 @@ export function Projects() {
                       className="secondary small"
                       disabled={contextDownload !== null}
                       onClick={() => void downloadProjectContext(project, true)}
-                    >{contextBusy && contextDownload.ai ? "正在生成智能上下文…" : "智能上下文（推荐）"}</button>
+                    >{contextBusy && contextDownload.ai ? "正在生成 PROJECT-CONTEXT.md…" : "生成 PROJECT-CONTEXT.md（智能）"}</button>
                     <button
                       className="ghost small"
                       disabled={contextDownload !== null}
@@ -639,9 +652,9 @@ export function Projects() {
             ? (archivedProjectGroups.length ? "本页匹配的项目均已归档，请查看下方列表。" : "没有找到匹配的项目，请更换关键词或清除搜索。")
             : "本页没有未归档项目。可翻页查看，或创建项目。"} />
         )}
-      </section>
+      </section>}
 
-      {!projectState.loading && archivedProjectGroups.length > 0 && (
+      {activeTab === "list" && !projectState.loading && archivedProjectGroups.length > 0 && (
         <section className="project-board">
           <div className="section-title-row">
             <div>
@@ -710,11 +723,11 @@ export function Projects() {
           </div>
         </section>
       )}
-      <Pagination loading={projectState.loading} pagination={projectState.data?.pagination} onOffsetChange={setProjectOffset} />
+      {activeTab === "list" && <Pagination loading={projectState.loading} pagination={projectState.data?.pagination} onOffsetChange={setProjectOffset} />}
 
-      <ProjectMergeSuggestions reloadKey={mergeSuggestionsReload} onReview={reviewMergeSuggestion} />
+      {activeTab === "merge" && <ProjectMergeSuggestions reloadKey={mergeSuggestionsReload} onReview={reviewMergeSuggestion} />}
 
-      <section className="project-board">
+      {activeTab === "unclassified" && <section className="project-board">
         <div className="section-title-row">
           <div>
             <h2>待归类</h2>
@@ -753,7 +766,7 @@ export function Projects() {
           <Loading label="当前没有待归类会话。" />
         )}
         <Pagination loading={unclassifiedState.loading} pagination={unclassifiedState.data?.pagination} onOffsetChange={setUnclassifiedOffset} />
-      </section>
+      </section>}
 
       {projectDialog === "create" && (
         <Modal

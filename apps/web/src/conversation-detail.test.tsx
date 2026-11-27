@@ -56,13 +56,13 @@ describe("paged archive presentation", () => {
     fixture.detail.messagePagination = { total: 52, offset: 50, limit: 50, hasMore: false };
     fixture.detail.processRanges = [{ first: 102, last: 41000 }];
     const html = render();
-    expect(html).toContain("正文 第 51-52 条，共 52 条");
+    expect(html).toContain("正文分段（共 2500 条原始消息） 第 51-52 条，共 52 条");
     expect(html).toContain("消息 #102–#41000");
     expect(html).not.toContain('id="message-103"');
     expect(html.match(/<article id="message-/g)).toHaveLength(2);
     fixture.detail.messagePagination = { total: 0, offset: 0, limit: 50, hasMore: false };
     fixture.detail.messages = [];
-    expect(render()).toContain("共 0 条正文");
+    expect(render()).toContain("共 0 条正文分段（共 2500 条原始消息）");
   });
 
   it("folds each adjacent Codex run once while retaining individual stored anchors and the page total", () => {

@@ -11,6 +11,7 @@ import { buildConversationListSearch, countActiveConversationListFilters, filter
 import { sourceDeviceFilterLabel, sourceDeviceLabel } from "../source-device.js";
 import { conversationArchiveHref } from "../conversation-archive.js";
 import { ConversationSubagentLink } from "../conversation-lineage.js";
+import { SearchableSelect } from "../searchable-select.js";
 import { formatTaskTime, instanceTimeZone, errorText, useLoad, Loading, ErrorBanner, PageHeader, sourceLabels, captureModeLabels, triggerReasonLabels, formatCount, providerCountsFromRows, providerLabelWithCount, downloadResponse } from "../shared-ui.js";
 
 export function Conversations() {
@@ -68,9 +69,12 @@ export function Conversations() {
   const selectedTagIds = tagIds.split(",").filter(Boolean);
   const from = searchParams.get("from") ?? "";
   const to = searchParams.get("to") ?? "";
-  const limit = 100;
+  const rawLimit = Number(searchParams.get("limit") ?? 100);
+  const limit = [20, 50, 100].includes(rawLimit) ? rawLimit : 100;
   const rawOffset = Number(searchParams.get("offset") ?? 0);
   const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  const sort = searchParams.get("sort") ?? "";
+  const [pageJumpInput, setPageJumpInput] = useState("");
   const cursor = searchParams.get("cursor") ?? "";
   const trail: string[] = Array.isArray(location.state?.cursorTrail) ? location.state.cursorTrail : [];
   const conversationQuery = {
@@ -132,6 +136,8 @@ export function Conversations() {
     if (merged.tagIds) params.set("tagIds", String(merged.tagIds));
     if (merged.from) params.set("from", String(merged.from));
     if (merged.to) params.set("to", String(merged.to));
+    if (Number((merged as Record<string, unknown>).limit ?? limit) !== 100) params.set("limit", String((merged as Record<string, unknown>).limit ?? limit));
+    if (String((merged as Record<string, unknown>).sort ?? sort)) params.set("sort", String((merged as Record<string, unknown>).sort ?? sort));
     if (Number(merged.offset) > 0) params.set("offset", String(merged.offset));
     setSelectedSavedSearchId("");
     setSearchParams(params);
@@ -154,6 +160,35 @@ export function Conversations() {
       Number(selectedTagIds.includes(String(right.id))) -
       Number(selectedTagIds.includes(String(left.id))),
   );
+  const projectFilterOptions = useMemo(
+    () =>
+      (projectsState.data ?? [])
+        .filter((project) => !project.archived || project.id === projectId)
+        .map((project) => ({
+          value: project.id,
+          label: project.name,
+          meta: typeof project.conversationCount === "number" ? `${formatCount(project.conversationCount)} 会话` : undefined,
+        })),
+    [projectsState.data, projectId],
+  );
+  const batchProjectOptions = useMemo(
+    () =>
+      (projectsState.data ?? [])
+        .filter((project) => !project.archived)
+        .map((project) => ({ value: project.id, label: project.name })),
+    [projectsState.data],
+  );
+  const batchTagOptions = useMemo(
+    () =>
+      tags.map((tag) => ({
+        value: String(tag.id),
+        label: String(tag.name ?? ""),
+        meta: typeof tag.conversationCount === "number" ? `${formatCount(tag.conversationCount)} 会话` : undefined,
+      })),
+    [tags],
+  );
+  const activeProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) > 0 || key === provider);
+  const emptyProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) === 0 && key !== provider);
   const activeFilterCount = countActiveConversationListFilters(conversationQuery);
 
   function resetFilters() {
@@ -274,13 +309,53 @@ export function Conversations() {
   }
 
   const extraFilters = activeFilterCount - Number(Boolean(provider)) - Number(Boolean(q));
+  const currentPage = Math.floor(offset / limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(providerTotal / limit));
   function pager(compact = false) {
     if (!cursor && !offset && !state.data?.pagination.hasMore) return null;
     return (
       <div className={compact ? "conversation-pagination pager-compact" : "conversation-pagination"} role="group" aria-label="会话翻页">
+        {!compact && (
+          <label className="pager-limit">
+            <span className="visually-hidden">每页条数</span>
+            <select
+              aria-label="每页条数"
+              value={String(limit)}
+              onChange={(event) => updateQuery({ limit: Number(event.target.value), offset: 0 })}
+            >
+              <option value="20">20 条/页</option>
+              <option value="50">50 条/页</option>
+              <option value="100">100 条/页</option>
+            </select>
+          </label>
+        )}
         <button className="page-step" title={cursor && !trail.length ? "首页" : "上一页"} disabled={state.loading || (!cursor && !offset)} onClick={() => goPage(false)}>
           <ChevronLeft aria-hidden="true" /><span>{cursor && !trail.length ? "首页" : "上一页"}</span>
         </button>
+        {!compact && (
+          <form
+            className="pager-jump"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const target = Math.max(1, Math.min(totalPages, Number(pageJumpInput) || currentPage));
+              setPageJumpInput("");
+              updateQuery({ offset: (target - 1) * limit });
+            }}
+          >
+            <span>第</span>
+            <input
+              type="number"
+              min={1}
+              max={totalPages}
+              aria-label="跳转到页码"
+              placeholder={String(currentPage)}
+              value={pageJumpInput}
+              onChange={(event) => setPageJumpInput(event.target.value)}
+            />
+            <span>/ {totalPages} 页</span>
+            <button type="submit" className="secondary small">跳转</button>
+          </form>
+        )}
         <button className="page-step" title="下一页" disabled={state.loading || !state.data?.pagination.hasMore} onClick={() => goPage(true)}>
           <span>下一页</span><ChevronRight aria-hidden="true" />
         </button>
@@ -331,11 +406,20 @@ export function Conversations() {
               onChange={(event) => updateQuery({ provider: event.target.value, offset: 0 })}
             >
               <option value="">全部平台</option>
-              {Object.entries(providerLabels).map(([key]) => (
+              {activeProviders.map((key) => (
                 <option key={key} value={key}>
                   {providerLabelWithCount(key, providerCounts)}
                 </option>
               ))}
+              {emptyProviders.length > 0 && (
+                <optgroup label="暂无会话的平台">
+                  {emptyProviders.map((key) => (
+                    <option key={key} value={key}>
+                      {providerLabelWithCount(key, providerCounts)}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           <button className="filter-toggle" type="button" aria-expanded={filtersOpen} aria-controls="conversation-extra-filters" onClick={() => setFiltersOpen(open => !open)}>
@@ -388,20 +472,17 @@ export function Conversations() {
               <option value="import">历史导入</option>
             </select>
           </label>
-          <label className="conversation-filter-field conversation-filter-project">
+          <div className="conversation-filter-field conversation-filter-project">
             <span>项目</span>
-            <select
+            <SearchableSelect
+              ariaLabel="按项目筛选"
               value={projectId}
-              onChange={(event) => updateQuery({ projectId: event.target.value, offset: 0 })}
-            >
-              <option value="">全部项目</option>
-              {(projectsState.data ?? []).filter(
-                (project) => !project.archived || project.id === projectId,
-              ).map((project) => (
-                <option key={project.id} value={project.id}>{project.name}</option>
-              ))}
-            </select>
-          </label>
+              onChange={(nextProjectId) => updateQuery({ projectId: nextProjectId, offset: 0 })}
+              options={projectFilterOptions}
+              emptyLabel="全部项目"
+              placeholder="搜索项目…"
+            />
+          </div>
           <div className="conversation-filter-field conversation-filter-tags">
             <span>标签</span>
             <details
@@ -445,7 +526,7 @@ export function Conversations() {
                   )}
                 </div>
                 <div className="tag-filter-options">
-                  {displayedTags.length ? displayedTags.map((tag) => {
+                  {displayedTags.length ? displayedTags.slice(0, 100).map((tag) => {
                     const selected = selectedTagIds.includes(String(tag.id));
                     return (
                       <label className={selected ? "selected" : ""} key={tag.id}>
@@ -472,6 +553,9 @@ export function Conversations() {
                       <strong>没有匹配的标签</strong>
                       <span>换个关键词试试</span>
                     </div>
+                  )}
+                  {displayedTags.length > 100 && (
+                    <div className="tag-filter-more">仅展示前 100 个，请输入关键词精确筛选</div>
                   )}
                 </div>
               </div>
@@ -545,15 +629,25 @@ export function Conversations() {
             </div>
             {batchPanel && <div className="conversation-batch-group batch-action-options" id="batch-action-options">
               {batchPanel === "project" && <>
-                <select aria-label="批量设置项目" value={batchProjectId} onChange={event => setBatchProjectId(event.target.value)}>
-                  <option value="">待归类</option>{(projectsState.data ?? []).filter(project => !project.archived).map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-                </select>
+                <SearchableSelect
+                  ariaLabel="批量设置项目"
+                  value={batchProjectId}
+                  onChange={setBatchProjectId}
+                  options={batchProjectOptions}
+                  emptyLabel="待归类"
+                  placeholder="搜索项目…"
+                />
                 <button className="small" disabled={batchBusy} onClick={() => void batchChange("project", { projectId: batchProjectId || null }, `设置项目为${projectsState.data?.find(project => project.id === batchProjectId)?.name ?? "待归类"}`)}>应用项目</button>
               </>}
               {batchPanel === "tags" && <>
-                <select aria-label="批量操作标签" value={batchTagId} onChange={event => setBatchTagId(event.target.value)}>
-                  <option value="">选择标签</option>{tags.map(tag => <option key={tag.id} value={tag.id}>{tag.name}</option>)}
-                </select>
+                <SearchableSelect
+                  ariaLabel="批量操作标签"
+                  value={batchTagId}
+                  onChange={setBatchTagId}
+                  options={batchTagOptions}
+                  emptyLabel="选择标签"
+                  placeholder="搜索标签…"
+                />
                 {(["add", "remove"] as const).map(operation => {
                   const verb = operation === "add" ? "添加标签" : "移除标签";
                   return <button key={operation} className="secondary small" disabled={batchBusy || !batchTagId}

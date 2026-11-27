@@ -6,7 +6,7 @@ import { setVisibleInterval } from "../visible-poll";
 import { Link, useParams } from "react-router-dom";
 import { api, jsonBody } from "../api.js";
 import { ReportGenerationDetails, ReportRegenerateButton, useReportGeneration } from "../report-generation.js";
-import { PageEnvelope, useLoad, Loading, ErrorBanner, Pagination, PageHeader, isActiveStatus, reportPeriodLabel, statusLabel, statusClass, stageLabel, formatTaskTime, useTaskClock, deferredAiTaskMessage, compactErrorMessage, safeExternalHref } from "../shared-ui.js";
+import { PageEnvelope, useLoad, Loading, ErrorBanner, Pagination, PageHeader, isActiveStatus, reportPeriodLabel, reportKindLabel, statusLabel, statusClass, stageLabel, formatTaskTime, useTaskClock, deferredAiTaskMessage, compactErrorMessage, safeExternalHref } from "../shared-ui.js";
 
 export function Reports() {
   const [offset, setOffset] = useState(0);
@@ -159,7 +159,7 @@ export function Reports() {
         <div className="card-list">
           {state.data!.items.map((report) => (
             <article className="report-card" key={report.id}>
-              <span className="pill">{report.kind}</span>
+              <span className="pill">{reportKindLabel(report.kind)}</span>
               <h3><Link to={`/reports/${report.id}`}>{report.title}</Link></h3>
               <p>{report.summary}</p>
               <time>{formatTaskTime(report.createdAt)}</time>
@@ -191,7 +191,8 @@ export function ReportDetail() {
   if (!state.data || state.data.id !== id) return <ErrorBanner message={state.error} />;
   const report = state.data;
   return <>
-    <PageHeader title={report.title} subtitle={`${report.kind} · ${reportPeriodLabel(report.periodStart, report.periodEnd)}`} actions={<div className="button-group">
+    <Link className="ghost small back-link" to="/reports">← 返回报告列表</Link>
+    <PageHeader title={report.title} subtitle={`${reportKindLabel(report.kind)} · ${reportPeriodLabel(report.periodStart, report.periodEnd)}`} actions={<div className="button-group">
       <ReportRegenerateButton state={generation.state} onRegenerate={generation.regenerate} />
       <a className="button-link secondary" href={`/api/v1/reports/${id}/download`}>下载 Markdown</a>
     </div>} />

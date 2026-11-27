@@ -14,7 +14,8 @@ import { api, jsonBody } from "../api.js";
 import { sourceDeviceLabel } from "../source-device.js";
 import { ConversationArchiveSummary, conversationMessageAnchor, withoutLegacyRevision } from "../conversation-archive.js";
 import { ConversationParentLink, ConversationSubagents } from "../conversation-lineage.js";
-import { errorText, useLoad, Loading, ErrorBanner, Pagination, PageHeader, statusLabel, captureModeLabels, triggerReasonLabels, formatTaskTime, ExportLinks, safeExternalHref } from "../shared-ui.js";
+import { SearchableSelect } from "../searchable-select.js";
+import { errorText, useLoad, Loading, ErrorBanner, Pagination, PageHeader, statusLabel, captureModeLabels, triggerReasonLabels, formatTaskTime, ExportLinks, safeExternalHref, splitSystemContext } from "../shared-ui.js";
 
 export function speakerLabel(message: Pick<ArchivedMessage, "role" | "model">): string {
   switch (message.role) {
@@ -223,7 +224,18 @@ export function ConversationDetail() {
     navigate({ pathname: location.pathname, search: conversationPageSearch(location.search, offset), hash: "" });
   }
   const archiveReview = data.archiveReview;
-  const countLabel = data.processRanges ? "正文" : undefined;
+  const countLabel = data.processRanges
+    ? `正文分段（共 ${archive?.messageCount ?? pagination.total} 条原始消息）`
+    : undefined;
+  const projectOptions = (projectsState.data ?? [])
+    .filter((project) => !project.archived || project.id === data.projectAssignment?.projectId)
+    .map((project) => ({
+      value: project.id,
+      label: `${project.name}${project.archived ? "（已归档）" : ""}`,
+    }));
+  const assignedProject = data.projectAssignment?.projectId
+    ? projectsState.data?.find((project) => project.id === data.projectAssignment?.projectId)
+    : null;
   function transcriptId(message: ArchivedMessage) {
     return presentationOrdinal === message.ordinal ? `presented-${message.ordinal}` : conversationMessageAnchor(message);
   }
@@ -234,7 +246,16 @@ export function ConversationDetail() {
     </details>;
   }
   const canonicalUrl = safeExternalHref(data.conversation.canonicalUrl);
-  return <><ConversationParentLink parent={data.parentConversation ?? null} />
+  return <>
+    <div className="detail-top-nav">
+      <Link className="ghost small back-link" to="/conversations">← 返回会话列表</Link>
+      {assignedProject && (
+        <Link className="pill detail-project-pill" to={`/conversations?projectId=${assignedProject.id}`}>
+          项目：{assignedProject.name} ↗
+        </Link>
+      )}
+    </div>
+    <ConversationParentLink parent={data.parentConversation ?? null} />
     <PageHeader title={data.conversation.title || "未命名会话"} subtitle={`${providerLabels[data.conversation.provider as Provider]} · ${data.conversation.externalSessionId}`} />
     <ErrorBanner message={actionError} />
     <ConversationSubagents key={id} conversations={data.childConversations ?? []} formatTime={formatTaskTime} />
@@ -242,7 +263,7 @@ export function ConversationDetail() {
       <div className="button-group"><ExportLinks path={`/api/v1/conversations/${id}/export`} />
         {canonicalUrl && <a className="button-link" href={canonicalUrl} target="_blank" rel="noopener noreferrer">打开原会话</a>}
         <button className="danger" onClick={() => void removeConversation().catch(reason => setActionError(errorText(reason)))}>移入回收站</button></div>
-    <div className="toolbar conversation-detail-toolbar"><label>项目（选择后人工锁定） <select disabled={projectsState.loading} value={data.projectAssignment?.projectId ?? ""} onChange={(event) => void assignProject(event.target.value)}><option value="">待归类</option>{projectsState.data?.filter((project) => !project.archived || project.id === data.projectAssignment?.projectId).map((project) => <option key={project.id} value={project.id}>{project.name}{project.archived ? "（已归档）" : ""}</option>)}</select></label>{data.projectAssignment?.lockedByUser ? <><span className="pill complete">人工锁定</span><button className="secondary small" onClick={() => void releaseProjectLock()}>交还 AI 调整</button></> : <span className="pill">AI 可动态调整</span>}</div>
+    <div className="toolbar conversation-detail-toolbar"><div className="detail-project-picker"><span>项目（选择后人工锁定）</span><SearchableSelect ariaLabel="选择所属项目" disabled={projectsState.loading} value={data.projectAssignment?.projectId ?? ""} onChange={(nextProjectId) => void assignProject(nextProjectId)} options={projectOptions} emptyLabel="待归类" placeholder="搜索项目…" /></div>{data.projectAssignment?.lockedByUser ? <><span className="pill complete">人工锁定</span><button className="secondary small" onClick={() => void releaseProjectLock()}>交还 AI 调整</button></> : <span className="pill">AI 可动态调整</span>}</div>
     <section className="panel conversation-tags-panel">
       <div className="section-title-row">
         <div><h2>标签</h2><p className="panel-subtitle">人工标签默认锁定；自动整理不会覆盖人工或已锁定关联。</p></div>
@@ -252,14 +273,35 @@ export function ConversationDetail() {
         </form>
       </div>
       <div className="conversation-tag-editor">
-        {(data.tags ?? []).map((tag: Tag) => (
-          <span className={`tag-editor-chip ${tag.lockedByUser ? "locked" : ""}`} key={tag.id}>
-            <Link to={`/conversations?tagIds=${tag.id}`}>{tag.name}</Link>
-            <small>{tag.source === "manual" ? "人工" : `AI ${typeof tag.confidence === "number" ? Math.round(tag.confidence * 100) + "%" : ""}`}</small>
-            <button className="ghost small" onClick={() => void toggleConversationTag(tag)}>{tag.lockedByUser ? "交还 AI 管理" : "人工固定"}</button>
-            <button className="ghost small" onClick={() => void removeConversationTag(tag)}>移除</button>
-          </span>
-        ))}
+        {(data.tags ?? []).map((tag: Tag) => {
+          const sourceInfo = tag.source === "manual" ? "人工添加" : `AI 置信度 ${typeof tag.confidence === "number" ? Math.round(tag.confidence * 100) + "%" : "未知"}`;
+          return (
+            <span
+              className={`tag-editor-chip ${tag.lockedByUser ? "locked" : ""}`}
+              key={tag.id}
+              title={`${sourceInfo}${tag.lockedByUser ? " · 已人工固定" : " · AI 可调整"}`}
+            >
+              <Link to={`/conversations?tagIds=${tag.id}`}>{tag.name}</Link>
+              <button
+                type="button"
+                className="ghost small tag-chip-lock"
+                aria-label={tag.lockedByUser ? "交还 AI 管理" : "人工固定"}
+                title={tag.lockedByUser ? "已人工固定（点击交还 AI 管理）" : "点击人工固定"}
+                onClick={() => void toggleConversationTag(tag)}
+              >
+                {tag.lockedByUser ? "🔒" : "🔓"}
+              </button>
+              <button
+                type="button"
+                className="ghost small tag-chip-remove"
+                aria-label={`移除标签 ${tag.name}`}
+                onClick={() => void removeConversationTag(tag)}
+              >
+                ×
+              </button>
+            </span>
+          );
+        })}
         {!data.tags?.length && <span className="muted">暂无标签</span>}
       </div>
     </section>
@@ -312,6 +354,14 @@ export function ConversationDetail() {
       const sourceTimestamp = messageTime(message.sourceCreatedAt);
       const archivedTimestamp = messageTime(message.createdAt);
       const timestamp = sourceTimestamp || (archivedTimestamp ? `发送时间未知 · 入库 ${archivedTimestamp}` : "发送时间未知");
+      const firstText = message.contentSegments[0]?.content ?? "";
+      const sysCtx = message.role === "user" && firstText ? splitSystemContext(firstText) : { isSystemContext: false, label: "" };
+      if (sysCtx.isSystemContext) {
+        return <details id={transcriptId(message)} data-presentation-ordinal={message.ordinal} className="tool-details system-context-details" key={message.id}>
+          <summary><span>{sysCtx.label}</span><small>消息 #{message.ordinal} · 点击展开</small></summary>
+          <div className="message-segments">{message.contentSegments.map((segment, segmentIndex) => renderPreparedSegment(segment, segment.id ?? `${message.id}-${segmentIndex}`))}</div>
+        </details>;
+      }
       return <article id={transcriptId(message)} data-presentation-ordinal={message.ordinal} className={`message ${message.role} ${sameSpeaker ? "same-speaker" : "speaker-start"}`} key={message.id}>
         {!sameSpeaker && <header className="message-header"><span className="speaker-chip">{speakerLabel(message)}</span><span className="message-meta">#{message.ordinal}{timestamp ? ` · ${timestamp}` : ""}</span></header>}
         <div className="message-segments">{message.contentSegments.map((segment, segmentIndex) => renderPreparedSegment(segment, segment.id ?? `${message.id}-${segmentIndex}`))}</div>

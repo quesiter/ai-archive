@@ -59,7 +59,9 @@ export function importJobMetaText(job: ImportJob): string {
   const { stats, imported, unchanged, total, processed } = importJobStats(job);
   const provider = job.provider
     ? providerLabels[job.provider as Provider] ?? job.provider
-    : "平台检测中";
+    : ["completed", "partial", "failed"].includes(String(job.status))
+      ? "未知平台"
+      : "平台检测中";
   const parts = [
     `来源 ${provider}`,
     total > 0 ? `快照 ${processed}/${total}` : "",

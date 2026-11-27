@@ -39,8 +39,9 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-11-26",version:"V2.5.8",title:"Google Antigravity 本地会话采集"});
-    for (const topic of ["Antigravity", "SQLite", "WAL", "部分归档"]) expect(releaseNotes[0]!.body).toContain(topic);
+    expect(releaseNotes[0]).toMatchObject({date:"2026-11-27",version:"V2.5.9",title:"界面体验与大规模归档性能优化"});
+    expect(releaseNotes[1]).toMatchObject({date:"2026-11-26",version:"V2.5.8",title:"Google Antigravity 本地会话采集"});
+    for (const topic of ["Antigravity", "SQLite", "WAL", "部分归档"]) expect(releaseNotes[1]!.body).toContain(topic);
     const novemberTwentyFirst = releaseNotes.find(note=>note.date === "2026-11-21")!;
     expect(novemberTwentyFirst).toMatchObject({version:"V2.5.7",title:"会话列表、增量采集与消息检索"});
     for (const topic of ["采集", "消息级检索", "备份", "0035"]) expect(novemberTwentyFirst.body).toContain(topic);

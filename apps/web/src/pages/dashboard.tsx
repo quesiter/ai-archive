@@ -169,8 +169,17 @@ export function Dashboard() {
                 return (
                   <div className="category-dashboard-row" key={category.projectId}>
                     <div className="category-dashboard-main">
-                      <strong>{category.projectName}</strong>
-                      <span>{category.description || "暂无描述"}</span>
+                      <Link className="category-dashboard-link" to={`/conversations?projectId=${category.projectId}`}>
+                        <strong>{category.projectName}</strong>
+                        <span aria-hidden="true">→</span>
+                      </Link>
+                      <span className="line-clamp-2">{category.description || "暂无描述"}</span>
+                      {category.description && category.description.length > 100 && (
+                        <details className="inline-rationale">
+                          <summary>查看归类依据</summary>
+                          <p>{category.description}</p>
+                        </details>
+                      )}
                       <div className="category-share-bar">
                         <span style={{ width: `${width}%` }} />
                       </div>

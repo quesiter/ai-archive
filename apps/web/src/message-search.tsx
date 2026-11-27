@@ -25,7 +25,56 @@ export function HighlightText({ text, query, terms }: { text: string; query: str
   return <>{parts.map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part)}</>;
 }
 
-function Hits({ items, query, scoped, numbered, terms }: { items: MessageHit[]; query: string; scoped?: boolean; numbered?: boolean; terms?: string[] | undefined }) {
+function Hits({ items, query, scoped, numbered, terms, grouped = false }: { items: MessageHit[]; query: string; scoped?: boolean; numbered?: boolean; terms?: string[] | undefined; grouped?: boolean }) {
+  if (grouped && !scoped) {
+    const groups: Array<{ conversationId: string; title: string; provider: Provider; hits: MessageHit[] }> = [];
+    const indexByConversation = new Map<string, number>();
+    for (const hit of items) {
+      const existing = indexByConversation.get(hit.conversationId);
+      if (existing !== undefined) {
+        groups[existing]!.hits.push(hit);
+      } else {
+        indexByConversation.set(hit.conversationId, groups.length);
+        groups.push({
+          conversationId: hit.conversationId,
+          title: hit.title || "未命名会话",
+          provider: hit.provider,
+          hits: [hit],
+        });
+      }
+    }
+    return (
+      <ol className="message-hits">
+        {groups.map((group) => {
+          const lead = group.hits[0]!;
+          return (
+            <li key={group.conversationId} className="grouped-hit-card">
+              <Link to={conversationArchiveHref(lead.conversationId, lead, query)}>
+                <small>
+                  {providerLabels[group.provider] ?? group.provider} · {group.title}
+                  {group.hits.length > 1 ? ` · 本页命中 ${group.hits.length} 条` : ` · ${lead.source === "evidence" ? "历史采集" : "消息"} #${lead.displayOrdinal ?? lead.messageOrdinal}`}
+                </small>
+                <span><HighlightText text={lead.excerpt || "查看原消息"} query={query} terms={lead.highlightTerms ?? terms} /></span>
+              </Link>
+              {group.hits.length > 1 && (
+                <div className="grouped-hit-anchors">
+                  {group.hits.map((hit) => (
+                    <Link
+                      key={hit.messageId}
+                      className="pill"
+                      to={conversationArchiveHref(hit.conversationId, hit, query)}
+                    >
+                      #{hit.displayOrdinal ?? hit.messageOrdinal} {hit.role ? (speakers[hit.role] ?? hit.role) : ""}
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    );
+  }
   return <ol className="message-hits">{items.map((hit, index) =>
     <li key={`${hit.conversationId}:${hit.source}:${hit.evidenceOffset ?? hit.presentationOrdinal ?? hit.messageOrdinal}:${hit.messageId}`}>
       <Link to={conversationArchiveHref(hit.conversationId, hit, query)}>
@@ -36,10 +85,11 @@ function Hits({ items, query, scoped, numbered, terms }: { items: MessageHit[]; 
     </li>)}</ol>;
 }
 
-export function MessageResults({ query, mode = "keyword", conversationId, role }: {
-  query: string; mode?: "keyword" | "hybrid"; conversationId?: string | undefined; role?: "user" | undefined;
+export function MessageResults({ query, mode = "keyword", conversationId, role, grouped = false }: {
+  query: string; mode?: "keyword" | "hybrid"; conversationId?: string | undefined; role?: "user" | undefined; grouped?: boolean;
 }) {
   const [offset, setOffset] = useState(0);
+  const [hideTools, setHideTools] = useState(Boolean(conversationId && !role));
   const limit = 30;
   const params = new URLSearchParams({ q: query, limit: String(limit), offset: String(offset), mode,
     ...(conversationId ? { conversationId } : {}), ...(role ? { role } : {}) });
@@ -47,9 +97,21 @@ export function MessageResults({ query, mode = "keyword", conversationId, role }
   const state = useLoad(() => api<{items: MessageHit[]; hasMore: boolean; retrieval?: Retrieval; highlightTerms?: string[]}>(path), [path]);
   if (state.loading) return <Loading label="正在读取消息…" />;
   if (state.error) return <ErrorBanner message={state.error} />;
-  return <>{state.data?.retrieval?.notice && <p className="muted" role="status">{state.data.retrieval.notice}</p>}
-    {state.data?.items.length ? <Hits items={state.data.items} query={query} scoped={Boolean(conversationId)} terms={state.data.highlightTerms ?? state.data.retrieval?.highlightTerms} />
-    : <p className="empty-state">{query ? "没有命中，可以缩短关键词再试。" : role ? "这个会话没有归档你的提问。" : "这个会话尚无消息。"}</p>}
+  const rawItems = state.data?.items ?? [];
+  const items = hideTools ? rawItems.filter((item) => item.role !== "tool" && item.role !== "system") : rawItems;
+  return <>
+    {conversationId && !role && rawItems.length > 0 && (
+      <div className="message-results-toolbar">
+        <span className="muted">本页命中 {items.length} 条{hideTools && rawItems.length !== items.length ? `（已过滤 ${rawItems.length - items.length} 条工具/系统过程）` : ""}</span>
+        <label className="inline-checkbox">
+          <input type="checkbox" checked={hideTools} onChange={(event) => setHideTools(event.target.checked)} />
+          <span>仅看对话正文</span>
+        </label>
+      </div>
+    )}
+    {state.data?.retrieval?.notice && <p className="muted" role="status">{state.data.retrieval.notice}</p>}
+    {items.length ? <Hits items={items} query={query} scoped={Boolean(conversationId)} grouped={grouped} terms={state.data?.highlightTerms ?? state.data?.retrieval?.highlightTerms} />
+    : <p className="empty-state">{query ? "没有命中，可以缩短关键词或取消“仅看对话正文”再试。" : role ? "这个会话没有归档你的提问。" : "这个会话尚无消息。"}</p>}
     {(offset > 0 || state.data?.hasMore) && <div className="dialog-actions"><button className="secondary" disabled={!offset} onClick={() => setOffset(offset - limit)}>上一页</button>
       <button className="secondary" disabled={!state.data?.hasMore} onClick={() => setOffset(offset + limit)}>下一页</button></div>}
   </>;
@@ -59,32 +121,46 @@ export function ArchiveSearch() {
   const [params, setParams] = useSearchParams();
   const query = params.get("q")?.trim() ?? "";
   const mode = params.get("mode") === "hybrid" ? "hybrid" : "keyword";
+  const [activeTab, setActiveTab] = useState<"search" | "ask">("search");
+  const [groupByConversation, setGroupByConversation] = useState(true);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [answer, setAnswer] = useState<{answer: string; sources: MessageHit[]; retrieval?: Retrieval; answered?: boolean} | null>(null);
   return <>
     <PageHeader title="消息检索与问答" />
-    <section className="panel"><form className="search-controls" role="search" onSubmit={event => {
-      event.preventDefault(); const data = new FormData(event.currentTarget);
-      setParams({ q: String(data.get("q") ?? "").trim(), mode: String(data.get("mode") ?? "keyword") });
-    }}>
-      <label htmlFor="archive-search">搜索归档消息<input id="archive-search" key={query} name="q" type="search" required maxLength={500} defaultValue={query} /></label>
-      <label>排序<select key={mode} name="mode" defaultValue={mode}><option value="keyword">全文相关性</option><option value="hybrid">语义与全文</option></select></label><button>搜索</button>
-    </form>
-    {query && <MessageResults key={`${mode}:${query}`} query={query} mode={mode} />}</section>
-    <section className="panel"><h2>向归档提问</h2>
-      <form className="search-controls" onSubmit={async event => {
-        event.preventDefault(); if (!question.trim() || busy) return;
-        setBusy(true); setError(""); setAnswer(null);
-        try { setAnswer(await api("/api/v1/search/ask", { method: "POST", ...jsonBody({ question: question.trim() }) })); }
-        catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
-      }}>
-        <label htmlFor="archive-question">问题<input id="archive-question" value={question} onChange={event => setQuestion(event.target.value)} required maxLength={500} /></label>
-        <button disabled={busy}>{busy ? "正在检索与回答…" : "生成回答"}</button>
-      </form><ErrorBanner message={error} />
-      {answer && <article className="archive-answer">{answer.retrieval?.notice && <p className="muted" role="status">{answer.retrieval.notice}</p>}<ArchiveMarkdown text={answer.answer} />
-        {answer.sources.length > 0 && <><h3>{answer.answered === false ? "相关消息" : "引用消息"}</h3><Hits items={answer.sources} query="" numbered /></>}</article>}
-    </section>
+    <div className="ui-tablist search-mode-tabs" role="tablist" aria-label="检索与问答模式">
+      <button type="button" role="tab" aria-selected={activeTab === "search"} className="ui-tab" onClick={() => setActiveTab("search")}>全文与语义检索</button>
+      <button type="button" role="tab" aria-selected={activeTab === "ask"} className="ui-tab" onClick={() => setActiveTab("ask")}>向归档提问</button>
+    </div>
+    {activeTab === "search" ? (
+      <section className="panel" role="tabpanel" aria-label="全文与语义检索">
+        <form className="search-controls" role="search" onSubmit={event => {
+          event.preventDefault(); const data = new FormData(event.currentTarget);
+          setParams({ q: String(data.get("q") ?? "").trim(), mode: String(data.get("mode") ?? "keyword") });
+        }}>
+          <label htmlFor="archive-search">搜索归档消息<input id="archive-search" key={query} name="q" type="search" required maxLength={500} defaultValue={query} /></label>
+          <label>检索模式<select key={mode} name="mode" defaultValue={mode}><option value="keyword">全文相关性</option><option value="hybrid">语义与全文</option></select></label>
+          <label className="inline-checkbox search-group-toggle"><input type="checkbox" checked={groupByConversation} onChange={(event) => setGroupByConversation(event.target.checked)} /><span>按会话折叠</span></label>
+          <button>搜索</button>
+        </form>
+        {query && <MessageResults key={`${mode}:${query}`} query={query} mode={mode} grouped={groupByConversation} />}
+      </section>
+    ) : (
+      <section className="panel" role="tabpanel" aria-label="向归档提问">
+        <h2>向归档提问</h2>
+        <form className="search-controls" onSubmit={async event => {
+          event.preventDefault(); if (!question.trim() || busy) return;
+          setBusy(true); setError(""); setAnswer(null);
+          try { setAnswer(await api("/api/v1/search/ask", { method: "POST", ...jsonBody({ question: question.trim() }) })); }
+          catch (reason) { setError(errorText(reason)); } finally { setBusy(false); }
+        }}>
+          <label htmlFor="archive-question">问题<input id="archive-question" value={question} onChange={event => setQuestion(event.target.value)} required maxLength={500} placeholder="例如：之前我是怎么配置 Caddy 反向代理的？" /></label>
+          <button disabled={busy}>{busy ? "正在检索与回答…" : "生成回答"}</button>
+        </form><ErrorBanner message={error} />
+        {answer && <article className="archive-answer">{answer.retrieval?.notice && <p className="muted" role="status">{answer.retrieval.notice}</p>}<ArchiveMarkdown text={answer.answer} />
+          {answer.sources.length > 0 && <><h3>{answer.answered === false ? "相关消息" : "引用消息"}</h3><Hits items={answer.sources} query="" numbered /></>}</article>}
+      </section>
+    )}
   </>;
 }

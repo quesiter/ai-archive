@@ -55,13 +55,20 @@ try {
   }
   Copy-Item -LiteralPath $windowsGuide.FullName -Destination (Join-Path $stage "README.md")
   New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
-  Compress-Archive -LiteralPath $stage -DestinationPath $temporaryArchive -CompressionLevel Optimal
+  Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
   $expectedFiles = @{}
   $archiveRootName = Split-Path -Leaf $stage
-  foreach ($file in Get-ChildItem -LiteralPath $stage -File -Recurse) {
-    $relative = $file.FullName.Substring($stage.Length + 1).Replace("\", "/")
-    $expectedFiles["$archiveRootName/$relative"] = $file.FullName
+  $zipOut = [IO.Compression.ZipFile]::Open($temporaryArchive, [IO.Compression.ZipArchiveMode]::Create)
+  try {
+    foreach ($file in Get-ChildItem -LiteralPath $stage -File -Recurse) {
+      $relative = $file.FullName.Substring($stage.Length + 1).Replace("\", "/")
+      $entryName = "$archiveRootName/$relative"
+      $expectedFiles[$entryName] = $file.FullName
+      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zipOut, $file.FullName, $entryName, [IO.Compression.CompressionLevel]::Optimal)
+    }
+  } finally {
+    $zipOut.Dispose()
   }
   $seenNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
   $seenFiles = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)

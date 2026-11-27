@@ -8,7 +8,7 @@ import { ApiError } from "./api.js";
 
 export type { PaginationData, PageEnvelope } from "./api-types.js";
 
-export const WEB_VERSION = "V2.5.8";
+export const WEB_VERSION = "V2.5.9";
 
 export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string) {
   const load = useCallback(loader, dependencies);
@@ -577,4 +577,44 @@ export function safeExternalHref(value: unknown): string | undefined {
     return undefined;
   }
 }
+
+export function formatTaskError(raw: unknown): { summary: string; detail: string } {
+  if (typeof raw !== "string" || !raw.trim()) return { summary: "", detail: "" };
+  const text = raw.trim();
+  const hasSql = /Failed query:|select\s+.+\s+from\s+|insert\s+into\s+|update\s+.+\s+set\s+/i.test(text);
+  if (hasSql) {
+    return { summary: "数据库查询异常，请展开诊断详情查看", detail: text };
+  }
+  if (text.length > 140) {
+    return { summary: `${text.slice(0, 120)}…`, detail: text };
+  }
+  return { summary: text, detail: "" };
+}
+
+export function formatTaskCounts(processed: unknown, total: unknown): { processed: number; total: number } {
+  const safeProcessed = Math.max(0, Math.floor(Number(processed ?? 0) || 0));
+  const safeTotal = Math.max(safeProcessed, Math.floor(Number(total ?? 0) || 0));
+  return { processed: safeProcessed, total: safeTotal };
+}
+
+export function reportKindLabel(kind: unknown): string {
+  const key = String(kind ?? "").trim().toLowerCase();
+  if (key === "weekly") return "周报";
+  if (key === "monthly") return "月报";
+  return String(kind ?? "");
+}
+
+export function splitSystemContext(text: string): { isSystemContext: boolean; label: string } {
+  const trimmed = text.trimStart();
+  if (
+    /^#\s*AGENTS\.md instructions/i.test(trimmed) ||
+    trimmed.startsWith("<INSTRUCTIONS>") ||
+    trimmed.startsWith("<environment_context>") ||
+    (trimmed.includes("<INSTRUCTIONS>") && trimmed.includes("</INSTRUCTIONS>"))
+  ) {
+    return { isSystemContext: true, label: "系统指令与环境上下文（已自动折叠）" };
+  }
+  return { isSystemContext: false, label: "" };
+}
+
 

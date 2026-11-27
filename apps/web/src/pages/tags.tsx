@@ -1,8 +1,9 @@
 import { useDialogs } from "../dialogs.js";
 import type { Tag } from "../api-types.js";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, jsonBody } from "../api.js";
+import { SearchableSelect } from "../searchable-select.js";
 import { useLoad, Loading, ErrorBanner, PageHeader } from "../shared-ui.js";
 
 export function tagCloudWeight(count: unknown, maximum: number): number {
@@ -23,26 +24,45 @@ export function Tags() {
   const dialogs = useDialogs();
   const state = useLoad(() => api<Tag[]>("/api/v1/tags"), [], "/api/v1/tags");
   const [query, setQuery] = useState("");
+  const [mode, setMode] = useState<"top" | "all" | "unused">("top");
+  const [visibleLimit, setVisibleLimit] = useState(100);
   const [message, setMessage] = useState("");
   const [messageTone, setMessageTone] = useState<"success" | "error">("success");
   const [selectedTagId, setSelectedTagId] = useState("");
   const [mergeTargetTagId, setMergeTargetTagId] = useState("");
   const allTags = state.data ?? [];
   const normalizedQuery = normalizedTagLabel(query);
-  const tags = allTags
-    .filter((tag) =>
-      normalizedTagLabel(tag.name).includes(normalizedQuery),
-    )
-    .sort(
-      (left, right) =>
-        Number(right.conversationCount ?? 0) - Number(left.conversationCount ?? 0) ||
-        String(left.name ?? "").localeCompare(String(right.name ?? ""), "zh-CN"),
-    );
+  const tags = useMemo(() => {
+    return allTags
+      .filter((tag) => {
+        const count = Number(tag.conversationCount ?? 0);
+        if (mode === "unused" && count > 0) return false;
+        if (mode === "top" && !normalizedQuery && count <= 0) return false;
+        return normalizedTagLabel(tag.name).includes(normalizedQuery);
+      })
+      .sort(
+        (left, right) =>
+          Number(right.conversationCount ?? 0) - Number(left.conversationCount ?? 0) ||
+          String(left.name ?? "").localeCompare(String(right.name ?? ""), "zh-CN"),
+      );
+  }, [allTags, mode, normalizedQuery]);
+  const visibleTags = tags.slice(0, visibleLimit);
   const selectedTag = tags.find((tag) => String(tag.id) === selectedTagId) ?? null;
-  const mergeTargets = allTags.filter((tag) => String(tag.id) !== selectedTagId);
+  const mergeTargetOptions = useMemo(
+    () =>
+      allTags
+        .filter((tag) => String(tag.id) !== selectedTagId)
+        .sort((left, right) => Number(right.conversationCount ?? 0) - Number(left.conversationCount ?? 0))
+        .map((tag) => ({
+          value: String(tag.id),
+          label: String(tag.name ?? ""),
+          meta: `${Number(tag.conversationCount ?? 0)} 会话`,
+        })),
+    [allTags, selectedTagId],
+  );
   const maximumConversationCount = Math.max(
     0,
-    ...tags.map((tag) => Number(tag.conversationCount ?? 0)),
+    ...visibleTags.map((tag) => Number(tag.conversationCount ?? 0)),
   );
   const usedTagCount = allTags.filter((tag) => Number(tag.conversationCount ?? 0) > 0).length;
   const totalAssignments = allTags.reduce(
@@ -51,20 +71,24 @@ export function Tags() {
   );
 
   useEffect(() => {
-    if (!tags.length) {
+    setVisibleLimit(100);
+  }, [query, mode]);
+
+  useEffect(() => {
+    if (!visibleTags.length) {
       setSelectedTagId("");
       return;
     }
-    if (!tags.some((tag) => String(tag.id) === selectedTagId)) {
-      setSelectedTagId(String(tags[0]?.id ?? ""));
+    if (!visibleTags.some((tag) => String(tag.id) === selectedTagId)) {
+      setSelectedTagId(String(visibleTags[0]?.id ?? ""));
     }
-  }, [query, state.data, selectedTagId]);
+  }, [query, mode, state.data, selectedTagId, visibleLimit]);
 
   useEffect(() => {
-    if (!mergeTargets.some((tag) => String(tag.id) === mergeTargetTagId)) {
-      setMergeTargetTagId(String(mergeTargets[0]?.id ?? ""));
+    if (!mergeTargetOptions.some((tag) => tag.value === mergeTargetTagId)) {
+      setMergeTargetTagId(String(mergeTargetOptions[0]?.value ?? ""));
     }
-  }, [mergeTargetTagId, selectedTagId, state.data]);
+  }, [mergeTargetTagId, selectedTagId, state.data, mergeTargetOptions]);
 
   async function createTag(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -178,39 +202,77 @@ export function Tags() {
           </form>
         </div>
         <div className="tag-search-row">
+          <div className="ui-tablist" role="tablist" aria-label="标签视图">
+            {([
+              ["top", "高频标签"],
+              ["all", `全部 (${allTags.length})`],
+              ["unused", `未使用 (${allTags.length - usedTagCount})`],
+            ] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={mode === key}
+                className="ui-tab"
+                onClick={() => setMode(key)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <input
             aria-label="搜索标签"
+            type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索标签…"
           />
-          <span>{normalizedQuery ? `找到 ${tags.length} 个` : `展示全部 ${tags.length} 个`}</span>
+          <span>
+            {tags.length > visibleTags.length
+              ? `已渲染 ${visibleTags.length} / ${tags.length} 个`
+              : normalizedQuery
+                ? `找到 ${tags.length} 个`
+                : `展示 ${tags.length} 个`}
+          </span>
         </div>
         {message && <div role={messageTone === "error" ? "alert" : "status"} className={`alert ${messageTone}`}>{message}</div>}
-        {state.loading ? <Loading label="加载标签中…" /> : state.error ? <ErrorBanner message={state.error} /> : tags.length ? (
-          <div className="tag-cloud" aria-label="标签词云">
-            {tags.map((tag) => {
-              const count = Number(tag.conversationCount ?? 0);
-              const weight = tagCloudWeight(count, maximumConversationCount);
-              return (
+        {state.loading ? <Loading label="加载标签中…" /> : state.error ? <ErrorBanner message={state.error} /> : visibleTags.length ? (
+          <>
+            <div className="tag-cloud" aria-label="标签词云">
+              {visibleTags.map((tag) => {
+                const count = Number(tag.conversationCount ?? 0);
+                const weight = tagCloudWeight(count, maximumConversationCount);
+                return (
+                  <button
+                    className={`tag-cloud-item ${String(tag.id) === selectedTagId ? "selected" : ""}`}
+                    key={tag.id}
+                    style={{ fontSize: `${(0.86 + weight * 1.25).toFixed(2)}rem` }}
+                    aria-pressed={String(tag.id) === selectedTagId}
+                    aria-label={`${tag.name}，${count} 个会话`}
+                    onClick={() => setSelectedTagId(String(tag.id))}
+                  >
+                    <strong>{tag.name}</strong>
+                    <small>{count}</small>
+                  </button>
+                );
+              })}
+            </div>
+            {tags.length > visibleTags.length && (
+              <div className="tag-load-more">
                 <button
-                  className={`tag-cloud-item ${String(tag.id) === selectedTagId ? "selected" : ""}`}
-                  key={tag.id}
-                  style={{ fontSize: `${(0.86 + weight * 1.25).toFixed(2)}rem` }}
-                  aria-pressed={String(tag.id) === selectedTagId}
-                  aria-label={`${tag.name}，${count} 个会话`}
-                  onClick={() => setSelectedTagId(String(tag.id))}
+                  type="button"
+                  className="secondary small"
+                  onClick={() => setVisibleLimit((current) => current + 100)}
                 >
-                  <strong>{tag.name}</strong>
-                  <small>{count}</small>
+                  加载更多（剩余 {tags.length - visibleTags.length} 个）
                 </button>
-              );
-            })}
-          </div>
+              </div>
+            )}
+          </>
         ) : (
           <div className="tag-cloud-empty">
             <strong>{allTags.length ? "没有匹配的标签" : "还没有标签"}</strong>
-            <span>{allTags.length ? "换个关键词试试。" : "可以在上方创建第一个标签。"}</span>
+            <span>{allTags.length ? "换个关键词或切换视图试试。" : "可以在上方创建第一个标签。"}</span>
           </div>
         )}
       </section>
@@ -224,15 +286,13 @@ export function Tags() {
           <div className="button-group">
             <Link className="button-link" to={`/conversations?tagIds=${selectedTag.id}`}>查看相关会话</Link>
             <button className="secondary" onClick={() => void renameTag(selectedTag)}>重命名</button>
-            <select
-              aria-label="标签合并目标"
+            <SearchableSelect
+              ariaLabel="标签合并目标"
               value={mergeTargetTagId}
-              onChange={(event) => setMergeTargetTagId(event.target.value)}
-            >
-              {mergeTargets.map((tag) => (
-                <option key={tag.id} value={String(tag.id)}>{String(tag.name)}</option>
-              ))}
-            </select>
+              onChange={setMergeTargetTagId}
+              options={mergeTargetOptions}
+              placeholder="搜索目标标签…"
+            />
             <button className="secondary" disabled={!mergeTargetTagId} onClick={() => void mergeTag(selectedTag)}>合并到所选标签</button>
             <button className="danger" onClick={() => void deleteTag(selectedTag)}>删除</button>
           </div>

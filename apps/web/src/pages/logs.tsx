@@ -63,7 +63,11 @@ export function Logs() {
 
   useEffect(() => {
     const timer = setVisibleInterval(() => state.reload(), 5000);
-    return () => window.clearInterval(timer);
+    const activeDevices = (devicesState.data ?? []).filter((device) => !device.revokedAt);
+  const revokedDevices = (devicesState.data ?? []).filter((device) => Boolean(device.revokedAt));
+  const activeProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) > 0 || key === provider);
+  const emptyProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) === 0 && key !== provider);
+  return () => window.clearInterval(timer);
   }, [state.reload]);
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
@@ -86,6 +90,10 @@ export function Logs() {
     (sum, value) => sum + value,
     0,
   );
+  const activeDevices = (devicesState.data ?? []).filter((device) => !device.revokedAt);
+  const revokedDevices = (devicesState.data ?? []).filter((device) => Boolean(device.revokedAt));
+  const activeProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) > 0 || key === provider);
+  const emptyProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) === 0 && key !== provider);
   return (
     <>
       <PageHeader title="日志" subtitle="采集、导入、归类、报告和设备事件" />
@@ -104,9 +112,20 @@ export function Logs() {
           onChange={(event) => updateQuery({ deviceId: event.target.value })}
         >
           <option value="">全部设备</option>
-          {(devicesState.data ?? []).map((device) => (
-            <option key={device.id} value={device.id}>{device.name}</option>
-          ))}
+          {activeDevices.length > 0 && (
+            <optgroup label="活跃设备">
+              {activeDevices.map((device) => (
+                <option key={device.id} value={device.id}>{device.name}（{shortValue(device.id)}）</option>
+              ))}
+            </optgroup>
+          )}
+          {revokedDevices.length > 0 && (
+            <optgroup label="历史/已撤销设备">
+              {revokedDevices.map((device) => (
+                <option key={device.id} value={device.id}>{device.name}（{shortValue(device.id)} · 已撤销）</option>
+              ))}
+            </optgroup>
+          )}
         </select>
         <select
           value={level}
@@ -122,11 +141,20 @@ export function Logs() {
           onChange={(event) => updateQuery({ provider: event.target.value })}
         >
           <option value="">全部平台（{formatCount(providerTotal)}）</option>
-          {Object.entries(providerLabels).map(([key]) => (
+          {activeProviders.map((key) => (
             <option key={key} value={key}>
               {providerLabelWithCount(key, providerCounts)}
             </option>
           ))}
+          {emptyProviders.length > 0 && (
+            <optgroup label="暂无会话的平台">
+              {emptyProviders.map((key) => (
+                <option key={key} value={key}>
+                  {providerLabelWithCount(key, providerCounts)}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
         <select
           value={status}
@@ -224,7 +252,11 @@ export function Logs() {
                 : metadata && typeof metadata.kind === "string"
                   ? metadata.kind
                   : "";
-              return (
+              const activeDevices = (devicesState.data ?? []).filter((device) => !device.revokedAt);
+  const revokedDevices = (devicesState.data ?? []).filter((device) => Boolean(device.revokedAt));
+  const activeProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) > 0 || key === provider);
+  const emptyProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) === 0 && key !== provider);
+  return (
                 <article className={`log-table-row ${item.level ?? "info"}`} key={item.id}>
                   <time>{formatTaskTime(item.createdAt)}</time>
                   <span>{logScopeLabels[String(item.scope)] ?? item.scope}</span>
