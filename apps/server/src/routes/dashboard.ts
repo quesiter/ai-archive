@@ -382,7 +382,12 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
         .from(captureRuns)
         .where(gte(captureRuns.createdAt, since)).groupBy(captureRuns.provider, captureRuns.status),
       db
-        .select()
+        .select({
+          id: reports.id,
+          kind: reports.kind,
+          title: reports.title,
+          createdAt: reports.createdAt,
+        })
         .from(reports)
         .orderBy(desc(reports.createdAt))
         .limit(5),

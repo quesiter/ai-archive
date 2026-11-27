@@ -58,12 +58,12 @@ describe("project list statistics queries", () => {
     expect(query.sql).not.toContain('cp.project_id = "id"');
   });
 
-  it("uses grouped main memberships and child activity for project counts and growth", () => {
+  it("uses project_conversation_rollups for project counts and growth", () => {
     const query = buildProjectListQuery({ limit: 40, offset: 0 }).toSQL();
-    expect(query.sql).toContain("group by ancestry.project_id, ancestry.id");
-    expect(query.sql).toContain("project_memberships.conversation_updated_at >= now() - interval '7 days'");
-    expect(query.sql).toContain("project_memberships.conversation_updated_at >= now() - interval '30 days'");
-    expect(query.sql).toContain('max(greatest(ancestry.conversation_updated_at, "conversations"."updated_at"))');
+    expect(query.sql).toContain("from project_conversation_rollups project_memberships");
+    expect(query.sql).toContain("project_memberships.activity_at >= now() - interval '7 days'");
+    expect(query.sql).toContain("project_memberships.activity_at >= now() - interval '30 days'");
+    expect(query.sql).toContain("max(project_memberships.activity_at)");
   });
 
   it("paginates timeline in SQL and selects only one current revision per conversation", () => {

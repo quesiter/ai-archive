@@ -260,6 +260,13 @@
       "when": 1795219200036,
       "tag": "0036_claude_conversation_titles",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1795740000037,
+      "tag": "0037_capture_runs_reliability_indexes",
+      "breakpoints": true
     }
   ]
 }

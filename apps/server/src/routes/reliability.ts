@@ -8,6 +8,10 @@ import {
 } from "../services/background-tasks.js";
 import { enqueueArchiveIntegrity } from "../services/queue.js";
 
+const RELIABILITY_CACHE_TTL_MS = 20_000;
+let adaptersCache: { value: unknown; expiresAt: number } | null = null;
+let summaryCache: { value: unknown; expiresAt: number } | null = null;
+
 function numeric(value: unknown): number {
   const number = Number(value ?? 0);
   return Number.isFinite(number) ? number : 0;
@@ -34,6 +38,10 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/v1/reliability/adapters", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
+    const now = Date.now();
+    if (adaptersCache && adaptersCache.expiresAt > now) {
+      return adaptersCache.value;
+    }
     const rows = await sqlClient<{
       provider: string;
       adapter_version: string;
@@ -96,7 +104,7 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
       select * from captures full join health using(provider, adapter_version)
       order by greatest(last_capture_at, last_heartbeat_at) desc nulls last
     `;
-    return rows.map((row) => {
+    const result = rows.map((row) => {
       const total24h = numeric(row.total_24h);
       const partialRate24h = total24h
         ? numeric(row.partial_24h) / total24h
@@ -140,10 +148,16 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
         averageMessageCount7d: row.average_messages_7d === null ? null : numeric(row.average_messages_7d),
       };
     });
+    adaptersCache = { value: result, expiresAt: Date.now() + RELIABILITY_CACHE_TTL_MS };
+    return result;
   });
 
   app.get("/api/v1/reliability/summary", async (request, reply) => {
     if (!(await requireWebUser(request, reply))) return;
+    const now = Date.now();
+    if (summaryCache && summaryCache.expiresAt > now) {
+      return summaryCache.value;
+    }
     const [row] = await sqlClient<{
       incomplete_conversations: number;
       recent_capture_failures: number;
@@ -214,10 +228,12 @@ export async function reliabilityRoutes(app: FastifyInstance): Promise<void> {
         severity: "error",
       },
     ];
-    return {
+    const summary = {
       generatedAt: new Date().toISOString(),
       needsAttention: items.reduce((total, item) => total + item.count, 0),
       items,
     };
+    summaryCache = { value: summary, expiresAt: Date.now() + RELIABILITY_CACHE_TTL_MS };
+    return summary;
   });
 }

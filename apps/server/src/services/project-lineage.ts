@@ -50,8 +50,8 @@ export function unclassifiedConversationFilter() {
     isNull(conversations.deletedAt),
     mainConversationFilter(),
     sql`not exists (
-      select 1 from (${projectConversationMembershipQuery()}) membership
-      where membership.conversation_id = ${conversations.id}
+      select 1 from project_conversation_rollups r
+      where r.conversation_id = ${conversations.id}
     )`,
   );
 }

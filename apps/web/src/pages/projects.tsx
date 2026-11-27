@@ -63,7 +63,7 @@ export function ProjectTimeline({
 
 export function Projects() {
   const dialogs = useDialogs();
-  const overviewState = useLoad(() => api<ProjectOverview>("/api/v1/projects/overview"), []);
+  const overviewState = useLoad(() => api<ProjectOverview>("/api/v1/projects/overview"), [], "/api/v1/projects/overview");
   const [mergeSuggestionsReload, setMergeSuggestionsReload] = useState(0);
   const [projectOffset, setProjectOffset] = useState(0);
   const [projectSearchInput, setProjectSearchInput] = useState("");
@@ -71,17 +71,25 @@ export function Projects() {
   const [unclassifiedOffset, setUnclassifiedOffset] = useState(0);
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(new Set());
   const [activeTab, setActiveTab] = useState<"list" | "merge" | "unclassified">("list");
+  const [projectDialog, setProjectDialog] = useState<"create" | "merge" | null>(null);
   const projectState = useLoad(
     () => api<PageEnvelope<ProjectGroup>>(`/api/v1/projects?${new URLSearchParams({ limit: "40", offset: String(projectOffset), q: projectSearch })}`),
     [projectOffset, projectSearch],
   );
+  const loadUnclassified = activeTab === "unclassified";
   const unclassifiedState = useLoad(
-    () => api<PageEnvelope<ProjectConversation>>(`/api/v1/unclassified?limit=40&offset=${unclassifiedOffset}`),
-    [unclassifiedOffset],
+    () => loadUnclassified
+      ? api<PageEnvelope<ProjectConversation>>(`/api/v1/unclassified?limit=40&offset=${unclassifiedOffset}`)
+      : Promise.resolve(null as PageEnvelope<ProjectConversation> | null),
+    [loadUnclassified, unclassifiedOffset],
   );
+  const loadProjectOptions = projectDialog === "merge" || activeTab === "merge";
   const projectOptionsState = useLoad(
-    () => api<ProjectOption[]>("/api/v1/projects/options"),
-    [], "/api/v1/projects/options",
+    () => loadProjectOptions
+      ? api<ProjectOption[]>("/api/v1/projects/options")
+      : Promise.resolve([] as ProjectOption[]),
+    [loadProjectOptions],
+    loadProjectOptions ? "/api/v1/projects/options" : undefined,
   );
   const [error, setError] = useState("");
   const [classificationMessage, setClassificationMessage] = useState("");
@@ -94,7 +102,6 @@ export function Projects() {
   const [mergeTargetId, setMergeTargetId] = useState("");
   const [mergeTargetName, setMergeTargetName] = useState("");
   const [mergeMessage, setMergeMessage] = useState("");
-  const [projectDialog, setProjectDialog] = useState<"create" | "merge" | null>(null);
   const [contextDownload, setContextDownload] = useState<{
     projectId: string;
     ai: boolean;

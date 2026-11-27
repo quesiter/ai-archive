@@ -99,7 +99,17 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     }).parse(request.query);
     const [[totalRow], items] = await Promise.all([
       db.select({ total: count() }).from(reports),
-      db.select().from(reports).orderBy(desc(reports.createdAt)).limit(query.limit).offset(query.offset),
+      db.select({
+        id: reports.id,
+        kind: reports.kind,
+        periodStart: reports.periodStart,
+        periodEnd: reports.periodEnd,
+        title: reports.title,
+        summary: reports.summary,
+        createdAt: reports.createdAt,
+        emailStatus: reports.emailStatus,
+        emailError: reports.emailError,
+      }).from(reports).orderBy(desc(reports.createdAt)).limit(query.limit).offset(query.offset),
     ]);
     const total = Number(totalRow?.total ?? 0);
     return {

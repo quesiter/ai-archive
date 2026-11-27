@@ -34,9 +34,6 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
       .select({
         id: tags.id,
         name: tags.name,
-        normalizedName: tags.normalizedName,
-        createdAt: tags.createdAt,
-        updatedAt: tags.updatedAt,
         conversationCount: count(conversationTags.conversationId),
       })
       .from(tags)

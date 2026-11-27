@@ -11,18 +11,22 @@ export function Dashboard() {
   const state = useLoad(
     () => api<DashboardResponse>("/api/v1/dashboard?includeOrganization=false&includeTextStats=false"),
     [],
+    "/api/v1/dashboard?includeOrganization=false&includeTextStats=false",
   );
   const organizationState = useLoad(
     () => api<DashboardOrganization>("/api/v1/dashboard/organization"),
     [],
+    "/api/v1/dashboard/organization",
   );
   const textStatsState = useLoad(
     () => api<DashboardTextStats>("/api/v1/dashboard/text-stats"),
     [],
+    "/api/v1/dashboard/text-stats",
   );
   const reliabilityState = useLoad(
     () => api<ReliabilitySummary>("/api/v1/reliability/summary"),
     [],
+    "/api/v1/reliability/summary",
   );
   if (state.loading) return <Loading />;
   if (state.error) return <ErrorBanner message={state.error} />;

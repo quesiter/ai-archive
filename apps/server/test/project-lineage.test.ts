@@ -39,7 +39,7 @@ describe("project conversation lineage queries", () => {
     const query = dialect.sqlToQuery(unclassifiedConversationFilter()!);
     expect(query.sql).toContain('"conversations"."deleted_at" is null');
     expect(query.sql).toContain("not exists");
-    expect(query.sql).toContain('membership.conversation_id = "conversations"."id"');
-    expect(query.sql).toContain("assignment.project_id is not null and source.deleted_at is null");
+    expect(query.sql).toContain("from project_conversation_rollups r");
+    expect(query.sql).toContain('r.conversation_id = "conversations"."id"');
   });
 });

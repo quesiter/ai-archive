@@ -93,18 +93,18 @@ function liveProjectStatistics() {
   return db
     .select({
       projectId: sql<string>`project_memberships.project_id`.as("project_id"),
-      conversationCount: sql<number>`count(*)::int`.as("conversation_count"),
-      latestActivityAt: sql<Date | null>`max(project_memberships.conversation_updated_at)`.as(
+      conversationCount: sql<number>`count(distinct project_memberships.conversation_id)::int`.as("conversation_count"),
+      latestActivityAt: sql<Date | null>`max(project_memberships.activity_at)`.as(
         "latest_activity_at",
       ),
-      growth7d: sql<number>`count(*) filter (
-        where project_memberships.conversation_updated_at >= now() - interval '7 days'
+      growth7d: sql<number>`count(distinct project_memberships.conversation_id) filter (
+        where project_memberships.activity_at >= now() - interval '7 days'
       )::int`.as("growth_7d"),
-      growth30d: sql<number>`count(*) filter (
-        where project_memberships.conversation_updated_at >= now() - interval '30 days'
+      growth30d: sql<number>`count(distinct project_memberships.conversation_id) filter (
+        where project_memberships.activity_at >= now() - interval '30 days'
       )::int`.as("growth_30d"),
     })
-    .from(sql`(${projectConversationMembershipQuery()}) project_memberships`)
+    .from(sql`project_conversation_rollups project_memberships`)
     .groupBy(sql`project_memberships.project_id`)
     .as("project_conversation_stats");
 }
@@ -347,10 +347,9 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     if (!(await requireWebUser(request, reply))) return;
     const [[projectTotals], [categorized], [unclassified], [tagTotal]] = await Promise.all([
       buildProjectTotalsQuery(),
-      db.select({ value: sql<number>`count(distinct project_memberships.conversation_id)::int` })
-        .from(sql`(${projectConversationMembershipQuery()}) project_memberships`),
+      db.select({ value: sql<number>`count(distinct conversation_id)::int` })
+        .from(sql`project_conversation_rollups`),
       db.select({ value: count() }).from(conversations)
-        .leftJoin(conversationProjects, eq(conversationProjects.conversationId, conversations.id))
         .where(unclassifiedConversationFilter()),
       db.select({ value: count() }).from(tags),
     ]);

@@ -104,10 +104,35 @@ export function Conversations() {
     () => api<ProviderCount[]>("/api/v1/conversations/provider-counts"),
     [], "/api/v1/conversations/provider-counts",
   );
-  const sourceDevicesState = useLoad(() => api<Array<{ key: string; name: string; count: number }>>("/api/v1/conversations/source-devices"), [], "/api/v1/conversations/source-devices");
-  const projectsState = useLoad(() => api<ProjectOption[]>("/api/v1/projects/options"), [], "/api/v1/projects/options");
-  const tagsState = useLoad(() => api<Tag[]>("/api/v1/tags"), [], "/api/v1/tags");
-  const savedSearchesState = useLoad(() => api<SavedSearch[]>("/api/v1/saved-searches"), [], "/api/v1/saved-searches");
+  const needFilterLookups = filtersOpen || selectedCount > 0 || Boolean(sourceDevice || projectId || tagIds);
+  const sourceDevicesState = useLoad(
+    () => needFilterLookups
+      ? api<Array<{ key: string; name: string; count: number }>>("/api/v1/conversations/source-devices")
+      : Promise.resolve([] as Array<{ key: string; name: string; count: number }>),
+    [needFilterLookups],
+    needFilterLookups ? "/api/v1/conversations/source-devices" : undefined,
+  );
+  const projectsState = useLoad(
+    () => needFilterLookups
+      ? api<ProjectOption[]>("/api/v1/projects/options")
+      : Promise.resolve([] as ProjectOption[]),
+    [needFilterLookups],
+    needFilterLookups ? "/api/v1/projects/options" : undefined,
+  );
+  const tagsState = useLoad(
+    () => needFilterLookups
+      ? api<Tag[]>("/api/v1/tags")
+      : Promise.resolve([] as Tag[]),
+    [needFilterLookups],
+    needFilterLookups ? "/api/v1/tags" : undefined,
+  );
+  const savedSearchesState = useLoad(
+    () => needFilterLookups
+      ? api<SavedSearch[]>("/api/v1/saved-searches")
+      : Promise.resolve([] as SavedSearch[]),
+    [needFilterLookups],
+    needFilterLookups ? "/api/v1/saved-searches" : undefined,
+  );
 
 
   function updateQuery(next: Record<string, string | number>) {

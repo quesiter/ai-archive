@@ -41,6 +41,16 @@ services:
     image: ${POSTGRES_IMAGE:-postgres:17-alpine}
     restart: unless-stopped
     cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - work_mem=16MB
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - autovacuum_vacuum_scale_factor=0.05
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-archive}
       POSTGRES_USER: ${POSTGRES_USER:-archive}

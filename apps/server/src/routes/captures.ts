@@ -50,7 +50,20 @@ export async function captureRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: "Idempotency-Key must be at most 512 characters" });
     }
     try {
+      const startedAt = Date.now();
       const result = await ingestCapture(request.body, device.id, idempotencyKey);
+      const durationMs = Date.now() - startedAt;
+      if (durationMs >= 1_000) {
+        const bodyObj = request.body as Record<string, unknown> | null;
+        request.log.warn({
+          durationMs,
+          conversationId: result.conversationId,
+          provider: typeof bodyObj?.provider === "string" ? bodyObj.provider : undefined,
+          captureMode: result.captureMode,
+          messageCount: result.messageCount,
+          deviceId: device.id,
+        }, "Slow capture ingest");
+      }
       const candidate = request.body as Record<string, unknown> | null;
       if (!result.unchanged) {
         await writeOperationLog({

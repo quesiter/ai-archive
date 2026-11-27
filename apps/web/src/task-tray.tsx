@@ -26,11 +26,13 @@ export function useTaskRefresh(kind: string, reload: () => void) {
 
 export function TaskProvider({ open, close, children }: { open: boolean; close: () => void; children: ReactNode }) {
   const state = useLoad(() => api<{items: Task[]}>("/api/v1/tasks", { priority: "low" }), []);
-  useEffect(() => {
-    const timer = setVisibleInterval(state.reload, 5000);
-    return () => window.clearInterval(timer);
-  }, [state.reload]);
   const items = state.data?.items ?? [];
+  const hasActiveTask = items.some((task) => task.status === "queued" || task.status === "running" || task.status === "processing");
+  const pollIntervalMs = open || hasActiveTask ? 5_000 : 45_000;
+  useEffect(() => {
+    const timer = setVisibleInterval(state.reload, pollIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [state.reload, pollIntervalMs]);
   return <tasks.Provider value={items}>{children}
     {open && <Modal title="后台任务" onClose={close}>
       <ErrorBanner message={state.error} />

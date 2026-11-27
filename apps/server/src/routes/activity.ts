@@ -65,6 +65,11 @@ function taskProgress(task: typeof backgroundTasks.$inferSelect): number {
   );
 }
 
+function capErrorText(value: string | null | undefined): string | null | undefined {
+  if (typeof value !== "string" || value.length <= 1_200) return value;
+  return `${value.slice(0, 1_200)}…`;
+}
+
 function providerLabel(provider: Provider): string {
   return providerLabels[provider] ?? provider;
 }
@@ -131,8 +136,7 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
         updatedAt: task.updatedAt,
         createdAt: task.createdAt,
         completedAt: task.completedAt,
-        error: task.error,
-        stats: task.stats,
+        error: capErrorText(task.error),
         href: task.kind === "storage_redaction" ? "/settings" : "/projects",
       })),
       ...runs.map((run) => {
@@ -164,8 +168,7 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
           updatedAt: run.updatedAt,
           createdAt: run.createdAt,
           completedAt: run.completedAt,
-          error: run.error,
-          stats,
+          error: capErrorText(run.error),
           href: "/reports",
         };
       }),
@@ -189,8 +192,7 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
           updatedAt: job.updatedAt,
           createdAt: job.createdAt,
           completedAt: job.completedAt,
-          error: job.error,
-          stats,
+          error: capErrorText(job.error),
           href: "/imports",
         };
       }),
@@ -214,11 +216,6 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
               createdAt: latestCaptureAnomaly.createdAt,
               completedAt: latestCaptureAnomaly.createdAt,
               error: failedCaptures > 0 ? "存在采集失败，请查看日志" : null,
-              stats: {
-                partial: partialCaptures,
-                failed: failedCaptures,
-                providers: captureProviders,
-              },
               href: "/logs?scope=capture",
             },
           ]
