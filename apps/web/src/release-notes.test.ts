@@ -39,12 +39,19 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-11-27",version:"V2.5.9",title:"界面体验与大规模归档性能优化"});
-    expect(releaseNotes[1]).toMatchObject({date:"2026-11-26",version:"V2.5.8",title:"Google Antigravity 本地会话采集"});
-    for (const topic of ["Antigravity", "SQLite", "WAL", "部分归档"]) expect(releaseNotes[1]!.body).toContain(topic);
+    expect(releaseNotes[0]).toMatchObject({date:"2026-11-30",version:"V2.6.0",title:"项目整理任务刷新修复"});
+    for (const topic of ["立即刷新", "45 秒", "隐藏标签页", "窄屏"]) expect(releaseNotes[0]!.body).toContain(topic);
+    const novemberTwentySeventh = releaseNotes.find(note => note.date === "2026-11-27")!;
+    expect(novemberTwentySeventh).toMatchObject({version:"V2.5.9",title:"界面体验与大规模归档性能优化"});
+    for (const topic of ["七个指标排成单行", "0037", "按需请求"]) expect(novemberTwentySeventh.body).toContain(topic);
+    const novemberTwentySixth = releaseNotes.find(note => note.date === "2026-11-26")!;
+    expect(novemberTwentySixth).toMatchObject({version:"V2.5.8",title:"Google Antigravity 本地会话采集"});
+    for (const topic of ["Antigravity", "SQLite", "WAL", "部分归档"]) expect(novemberTwentySixth.body).toContain(topic);
     const novemberTwentyFirst = releaseNotes.find(note=>note.date === "2026-11-21")!;
     expect(novemberTwentyFirst).toMatchObject({version:"V2.5.7",title:"会话列表、增量采集与消息检索"});
     for (const topic of ["采集", "消息级检索", "备份", "0035"]) expect(novemberTwentyFirst.body).toContain(topic);
+    const novemberEighteenth = releaseNotes.find(note => note.date === "2026-11-18")!;
+    for (const topic of ["自动填充", "dialog"]) expect(novemberEighteenth.body).toContain(topic);
     const novemberThird = releaseNotes.find(note => note.date === "2026-11-03")!;
     expect(novemberThird).toMatchObject({version:"V2.5.3",title:"项目合并范围与来源目录识别"});
     for (const topic of ["会话数", "来源工作目录", "workingDirectory", "0031"]) expect(novemberThird.body).toContain(topic);

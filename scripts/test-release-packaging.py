@@ -123,6 +123,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
         self.write("release/ai-archiveextension-V1.0.0-chrome.zip", b"stale")
         self.write("release/.tmp-windows-sync-interrupted.zip", b"partial")
         self.write(".tmp-diagnostic.sql", b"private diagnostic")
+        self.write(".claude/settings.local.json", b"private local settings")
         self.write("deploy/.env.production", b"private runtime secret")
         self.write("deploy/.env.synology.example", b"safe sample")
         nas.build(self.output)
@@ -132,6 +133,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
         self.assertNotIn("release/ai-archiveextension-V1.0.0-chrome.zip", names)
         self.assertNotIn("release/.tmp-windows-sync-interrupted.zip", names)
         self.assertNotIn(".tmp-diagnostic.sql", names)
+        self.assertNotIn(".claude/settings.local.json", names)
         self.assertNotIn("deploy/.env.production", names)
         self.assertIn("deploy/.env.synology.example", names)
 
@@ -196,8 +198,8 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
     def test_nas_verifier_rejects_excluded_files_links_and_duplicates(self):
         nas.build(self.output)
         original = self.output.read_bytes()
-        for name, link in [("./.env", False), ("./deploy/.env.production", False), ("./.tmp-secret", False), ("./../outside", False),
-                           ("./linked-file", True), ("./package.json", False)]:
+        for name, link in [("./.env", False), ("./deploy/.env.production", False), ("./.claude/settings.local.json", False),
+                           ("./.tmp-secret", False), ("./../outside", False), ("./linked-file", True), ("./package.json", False)]:
             with self.subTest(member=name, link=link):
                 self.output.write_bytes(self.append_tar_member(original, name, link=link))
                 with self.assertRaisesRegex(ValueError, "Excluded|Unsafe|links|Duplicate"):
@@ -254,11 +256,16 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell packaging integration")
 class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
-    def run_packager(self, compress_override=""):
+    def run_packager(self, fault=None):
         script = self.root / "scripts/package-windows-sync.ps1"
-        script.write_bytes((SCRIPTS / "package-windows-sync.ps1").read_bytes())
+        source = (SCRIPTS / "package-windows-sync.ps1").read_text(encoding="utf-8")
+        if fault is not None:
+            marker, replacement = fault
+            self.assertEqual(source.count(marker), 1)
+            source = source.replace(marker, replacement)
+        script.write_text(source, encoding="utf-8-sig")
         quoted = str(script).replace("'", "''")
-        command = "function global:pnpm { $global:LASTEXITCODE = 0 }; " + compress_override + " & '" + quoted + "'"
+        command = "function global:pnpm { $global:LASTEXITCODE = 0 }; & '" + quoted + "'"
         return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
@@ -277,21 +284,19 @@ class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
 
     def test_windows_compression_failure_does_not_replace_previous_release(self):
         self.write(self.windows_name, b"previous valid release")
-        override = ('function global:Compress-Archive { param($LiteralPath,$DestinationPath,$CompressionLevel) '
-                    '[IO.File]::WriteAllText($DestinationPath,"partial archive"); throw "simulated compression failure" };')
-        result = self.run_packager(override)
+        marker = "      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile("
+        result = self.run_packager((marker, '      throw "simulated compression failure"\n' + marker))
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("simulated compression failure", result.stderr)
         self.assertEqual((self.root / self.windows_name).read_bytes(), b"previous valid release")
         self.assertEqual(list((self.root / "release").glob(".tmp-windows-sync-*")), [])
 
     def test_windows_verification_failure_does_not_replace_previous_release(self):
         self.write(self.windows_name, b"previous valid release")
-        override = ('function global:Compress-Archive { param($LiteralPath,$DestinationPath,$CompressionLevel) '
-                    'Add-Type -AssemblyName System.IO.Compression.FileSystem; '
-                    '$zip=[IO.Compression.ZipFile]::Open($DestinationPath,[IO.Compression.ZipArchiveMode]::Create); '
-                    '$null=$zip.CreateEntry("unexpected.txt"); $zip.Dispose() };')
-        result = self.run_packager(override)
+        marker = "  } finally {\n    $zipOut.Dispose()"
+        result = self.run_packager((marker, '    $null = $zipOut.CreateEntry("unexpected.txt")\n' + marker))
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected Windows archive file: unexpected.txt", result.stderr)
         self.assertEqual((self.root / self.windows_name).read_bytes(), b"previous valid release")
         self.assertEqual(list((self.root / "release").glob(".tmp-windows-sync-*")), [])
 

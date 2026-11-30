@@ -17,6 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED_DIRECTORIES = {
+    ".claude",
     ".e2e-data",
     ".codex-tmp",
     ".git",

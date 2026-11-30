@@ -4,7 +4,7 @@ import type { ProjectOverview, ProjectGroup, ProjectConversation, ProjectMergeRe
 import type { PageEnvelope as TypedPageEnvelope, ProjectOption, TimelineItem } from "../api-types.js";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { ProjectMergeSuggestions, prepareSuggestedMerge, type ProjectMergeSuggestion } from "../project-merge-suggestions.js";
-import { useTaskRefresh } from "../task-tray.js";
+import { useTaskListReload, useTaskRefresh } from "../task-tray.js";
 import { Link } from "react-router-dom";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
@@ -63,6 +63,7 @@ export function ProjectTimeline({
 
 export function Projects() {
   const dialogs = useDialogs();
+  const reloadTaskList = useTaskListReload();
   const overviewState = useLoad(() => api<ProjectOverview>("/api/v1/projects/overview"), [], "/api/v1/projects/overview");
   const [mergeSuggestionsReload, setMergeSuggestionsReload] = useState(0);
   const [projectOffset, setProjectOffset] = useState(0);
@@ -204,7 +205,7 @@ export function Projects() {
       setClassificationMessage(task.message ?? statusLabel(task.status));
       if (!isActiveStatus(task.status)) reloadProjectsData();
     }).catch(reason => setError(reason instanceof Error ? reason.message : String(reason)));
-  });
+  }, classificationTask?.id ?? null);
 
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -246,6 +247,7 @@ export function Projects() {
           ? "已有项目与标签整理任务正在运行，已切换到当前任务进度"
           : payload.task.message ?? "已加入队列，等待 Worker 接手",
       );
+      reloadTaskList();
     } catch (reason) {
       setClassificationMessage(reason instanceof Error ? reason.message : String(reason));
     }
