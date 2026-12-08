@@ -2,7 +2,7 @@ import { asc, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireAdminUser } from "../http.js";
 import { redactionRules } from "../schema.js";
 import {
   getPublicSettings,
@@ -92,7 +92,7 @@ export function securityPackStatus(
 
 export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/settings", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const storedRedactionRules = await db
       .select()
       .from(redactionRules)
@@ -110,7 +110,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.put("/api/v1/settings", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const input = z.record(z.string(), z.string().max(20_000)).parse(request.body);
     for (const key of Object.keys(input)) {
       if (!ALLOWED_SETTINGS.has(key)) {
@@ -136,7 +136,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/settings/llm/test", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const input = z
       .object({
         baseURL: z.string().max(2_000).optional(),
@@ -156,7 +156,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/settings/email/test", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const input = z.object({
       host: z.string().max(253).default(""),
       port: z.string().max(5).default(""),
@@ -177,7 +177,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/redaction-rules", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const input = z
       .object({
         pattern: z.string().min(1).max(1_000),
@@ -202,7 +202,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: { id: string } }>(
     "/api/v1/redaction-rules/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      if (!(await requireAdminUser(request, reply))) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = z
         .object({ enabled: z.boolean() })
@@ -221,7 +221,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/redaction-rules/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      if (!(await requireAdminUser(request, reply))) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       await db.delete(redactionRules).where(eq(redactionRules.id, params.id));
       invalidateRedactionRules();
@@ -230,7 +230,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.post("/api/v1/redaction-rules/test", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const input = z
       .object({
         text: z.string().min(1).max(20_000),
@@ -264,7 +264,7 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   }
 
   app.post("/api/v1/redaction-rules/security-pack", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     for (const template of SECURITY_RULE_PACK) {
       validateCustomRedactionPattern(template.pattern);
     }
@@ -300,12 +300,12 @@ export async function settingsRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/redaction/storage-cleanup", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     return reply.code(202).send(await queueStorageCleanup());
   });
 
   app.get("/api/v1/redaction/storage-cleanup", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     await failStaleBackgroundTasks("storage_redaction", 24 * 60 * 60_000);
     return {
       task: await getLatestBackgroundTask("storage_redaction"),

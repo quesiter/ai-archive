@@ -1,12 +1,12 @@
 import { sql, type SQL } from "drizzle-orm";
 
-export function searchHeads(conversationId?: string): SQL {
+export function searchHeads(conversationId?: string, userId?: string): SQL {
   return sql`heads as not materialized (
     select c.id as cid,coalesce(c.title,c.external_session_id) as title,c.provider,r.id as head_id,
       r.storage_kind,r.base_revision_id,r.archive_review is not null as reviewed
     from conversations c join conversation_summaries s on s.conversation_id=c.id
     join conversation_revisions r on r.id=s.revision_id
-    where c.deleted_at is null ${conversationId ? sql`and c.id=${conversationId}` : sql``}
+    where c.deleted_at is null ${conversationId ? sql`and c.id=${conversationId}` : sql``} ${userId ? sql`and c.user_id=${userId}` : sql``}
   ), legacy as (
     select h.cid,h.head_id as id,h.base_revision_id,0 as depth,array[h.head_id] as path
     from heads h where h.storage_kind='delta'

@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { createReadStream } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import {
@@ -55,7 +55,8 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/devices", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     return db
       .select({
         id: devices.id,
@@ -76,6 +77,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
         revokedAt: devices.revokedAt,
       })
       .from(devices)
+      .where(eq(devices.userId, user.id))
       .orderBy(desc(devices.createdAt));
   });
 
@@ -165,10 +167,11 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.post("/api/v1/pairing-codes", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     try {
       const input = CreateCodeSchema.parse(request.body);
-      const code = await createPairingCode(input);
+      const code = await createPairingCode({ ...input, userId: user.id });
       await writeOperationLog({
         scope: "device",
         message: `配对码已生成：${input.name}`,
@@ -185,13 +188,14 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: { id: string } }>(
     "/api/v1/devices/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const { id } = z.object({ id: z.guid() }).parse(request.params);
       const input = z.object({ name: z.string().min(1).max(128) }).parse(request.body);
       const [device] = await db
         .update(devices)
         .set({ name: input.name })
-        .where(eq(devices.id, id))
+        .where(and(eq(devices.id, id), eq(devices.userId, user.id)))
         .returning({
           id: devices.id,
           name: devices.name,
@@ -216,12 +220,13 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/devices/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const { id } = z.object({ id: z.guid() }).parse(request.params);
       const [existing] = await db
         .select({ id: devices.id, revokedAt: devices.revokedAt })
         .from(devices)
-        .where(eq(devices.id, id))
+        .where(and(eq(devices.id, id), eq(devices.userId, user.id)))
         .limit(1);
       if (!existing) return reply.code(404).send({ error: "Device not found" });
       // Revocation is idempotent; retain this row for historical source attribution.
@@ -229,7 +234,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
         await db
           .update(devices)
           .set({ revokedAt: new Date() })
-          .where(eq(devices.id, id));
+          .where(and(eq(devices.id, id), eq(devices.userId, user.id)));
         await writeOperationLog({
           scope: "device",
           message: "设备已解除配对，历史来源记录保留",

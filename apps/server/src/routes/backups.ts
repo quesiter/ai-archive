@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db.js";
 import { config } from "../config.js";
-import { requireWebUser } from "../http.js";
+import { requireAdminUser } from "../http.js";
 import { createBackupArchiveStream, MAX_BACKUP_COMPRESSED_BYTES } from "../services/backup.js";
 import { verifyBackupStream } from "../services/backup-stream.js";
 import { safeStoredError, writeOperationLog } from "../services/operation-log.js";
@@ -29,7 +29,7 @@ function isBackupFilename(name: string) {
 
 export async function backupRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/backups/export", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const archive = await createBackupArchiveStream();
     archive.stream.once("error", (error) => {
       request.log.error(
@@ -53,7 +53,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/backups/verify", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const part = await request.file({ limits: { fileSize: MAX_BACKUP_COMPRESSED_BYTES } });
     if (!part) return reply.code(400).send({ error: "Backup file is required" });
     if (!isBackupFilename(part.filename)) return reply.code(400).send({ error: "Expected a JSON, NDJSON or gzip backup" });
@@ -67,7 +67,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/backups/import", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const part = await request.file({ limits: { fileSize: MAX_BACKUP_COMPRESSED_BYTES } });
     if (!part) return reply.code(400).send({ error: "Backup file is required" });
     if (!isBackupFilename(part.filename)) return reply.code(400).send({ error: "Expected a JSON, NDJSON or gzip backup" });
@@ -101,7 +101,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/backups/restores", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     return {
       items: await listRestoreJobs(),
       failedRetentionDays: config.RESTORE_FAILED_RETENTION_DAYS,
@@ -109,7 +109,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get<{ Params: { id: string } }>("/api/v1/backups/restores/:id", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const { id } = z.object({ id: z.guid() }).parse(request.params);
     const job = await getRestoreJob(id);
     if (!job) return reply.code(404).send({ error: "Restore job not found" });
@@ -117,7 +117,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.delete<{ Params: { id: string } }>("/api/v1/backups/restores/:id", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const { id } = z.object({ id: z.guid() }).parse(request.params);
     if (!(await cancelRestoreJob(id))) {
       return reply.code(409).send({ error: "Restore cannot be cancelled after data replacement starts" });
@@ -128,7 +128,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/backups/restores/:id/staged-file",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      if (!(await requireAdminUser(request, reply))) return;
       const { id } = z.object({ id: z.guid() }).parse(request.params);
       const result = await deleteFailedRestoreStagedFile(id);
       if (result === "not_found") return reply.code(404).send({ error: "Restore job not found" });
@@ -150,7 +150,7 @@ export async function backupRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.post<{ Params: { id: string } }>("/api/v1/backups/restores/:id/retry", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const { id } = z.object({ id: z.guid() }).parse(request.params);
     const retryResult = await retryRestoreJob(id);
     if (retryResult === "not_found") return reply.code(404).send({ error: "Restore job not found" });

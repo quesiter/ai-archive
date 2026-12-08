@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { ProviderSchema } from "@ai-archive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireAdminUser } from "../http.js";
 import { devices, operationLogs } from "../schema.js";
 import { literalContainsPattern } from "../services/search-pattern.js";
 import { parseInstanceDateBoundary } from "../services/timezone.js";
@@ -35,7 +35,7 @@ export function operationLogDeviceId(log: {
 
 export async function logRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/logs", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const query = z
       .object({
         limit: z.coerce.number().int().min(1).max(200).default(80),

@@ -7,7 +7,7 @@ import { semanticCandidates } from "./semantic-search.js";
 
 type SearchInput = {
   q: string; limit: number; offset: number; mode: "keyword" | "hybrid";
-  conversationId?: string | undefined; role?: string | undefined;
+  userId?: string | undefined; conversationId?: string | undefined; projectId?: string | undefined; role?: string | undefined;
 };
 type Hit = {
   conversationId: string; title: string; provider: string; revisionId: string;
@@ -33,7 +33,7 @@ const physicalBody = sql`(select string_agg(s.content,chr(10) order by s.ordinal
   from message_segments s where s.message_id=m.id)`;
 
 async function outline(input: SearchInput) {
-  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId)}, physical as (
+  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId)}, physical as (
     select distinct on (m.ordinal) m.id,m.ordinal,m.role from (
       select h.head_id as id,0 as depth from heads h where h.storage_kind<>'delta'
       union all select l.id,l.depth from legacy l
@@ -93,8 +93,12 @@ export async function searchMessages(input: SearchInput, forAnswer = false) {
   const actual = matchText(sql`a.content`,sql`to_tsvector('simple',a.content)`,input.q,relaxed);
   const roleScope = input.role ? sql`(m.role=${input.role} or h.reviewed or exists (
     select from conversation_revision_observations o where o.revision_id=h.head_id))` : sql`true`;
+  const projectScope = input.projectId
+    ? sql`exists (select 1 from conversation_projects cp where cp.conversation_id=h.cid and cp.project_id=${input.projectId})`
+    : sql`true`;
+  const scopeFilter = sql`(${roleScope}) and (${projectScope})`;
   const semantic = input.mode === "hybrid"
-    ? await semanticCandidates(input.q, Math.min(2000, Math.max(120,(input.offset + input.limit + 1) * 3)), roleScope)
+    ? await semanticCandidates(input.q, Math.min(2000, Math.max(120,(input.offset + input.limit + 1) * 3)), scopeFilter)
     : undefined;
   const neighbors = semantic?.neighbors;
   const retrieval: Retrieval = { mode: neighbors ? "hybrid" : "keyword", ...(semantic?.notice ? { notice: semantic.notice } : {}) };
@@ -111,8 +115,8 @@ export async function searchMessages(input: SearchInput, forAnswer = false) {
       (row_number() over(partition by o.revision_id order by
         case o.category when 'inactive' then 0 when 'resolved' then 1 else 2 end,o.ordinal)-1)::int
       from matched_heads h join conversation_revision_observations o on o.revision_id=h.head_id`;
-  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId)}, lexical as (
-      select k.id,${lexical.strength} as strength from ${currentSearchChunks} where ${roleScope} and ${lexical.match} ${candidateFilter}
+  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId)}, lexical as (
+      select k.id,${lexical.strength} as strength from ${currentSearchChunks} where ${scopeFilter} and ${lexical.match} ${candidateFilter}
     ), scores as (
       ${neighbors ? sql`select id,sum(weight)::float8 as score,bool_or(is_vector) as is_vector from (
         select id,1.0/(60+rank() over(order by strength desc)) as weight,false as is_vector from lexical

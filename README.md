@@ -2,7 +2,7 @@
 
 知言归藏是个人自托管的 AI 会话归档、历史检索与项目演进系统。它把网页 AI 平台与 OpenClaw、Codex、Claude Code 的会话统一保存到 PostgreSQL，每个会话持续积累一份正文，并提供项目、多标签、全文搜索、时间线、Project Context、周报/月报、导出和备份恢复。
 
-当前源码版本：V2.6.0。
+当前源码版本：V2.7.0。
 
 ## 核心能力
 
@@ -38,7 +38,7 @@ pnpm dev:web
 | apps/server | API、Worker、迁移与运行监控 |
 | apps/web | React 管理后台 |
 | apps/extension | Chrome 采集插件 |
-| apps/openclaw-sync | Windows/macOS 本地同步代理 |
+| apps/local-sync | Windows/macOS 本地同步代理（含 MCP Bridge 与 Wiki 导出） |
 | packages/contracts | 共享 Zod 协议 |
 | deploy | Docker Compose、镜像与群晖环境样例 |
 | docs | 当前设计、使用、部署和历史变更 |

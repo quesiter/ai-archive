@@ -1,7 +1,7 @@
 import {
   Activity, ArchiveRestore, CalendarClock, ChartColumn, ClipboardList,
   Ellipsis, Folder, House, Inbox, ListTodo, LogOut, MessagesSquare, MonitorSmartphone,
-  Search, Settings as SettingsIcon, Tags as TagsIcon, Trash2, type LucideIcon,
+  Search, Settings as SettingsIcon, Tags as TagsIcon, Trash2, Users as UsersIcon, type LucideIcon,
 } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -24,6 +24,7 @@ const ActivityPage = lazy(() => import("./pages/activity.js").then(module => ({ 
 const Trash = lazy(() => import("./pages/trash.js").then(module => ({ default: module.Trash })));
 const Devices = lazy(() => import("./pages/devices.js").then(module => ({ default: module.Devices })));
 const Settings = lazy(() => import("./pages/settings.js").then(module => ({ default: module.Settings })));
+const Users = lazy(() => import("./pages/users.js").then(module => ({ default: module.Users })));
 const ChangelogPage = lazy(() => import("./pages/changelog.js").then(module => ({ default: module.ChangelogPage })));
 const RecapturePage = lazy(() => import("./recapture-panel.js").then(module => ({ default: module.RecapturePage })));
 
@@ -134,7 +135,15 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                 )}
                 <form onSubmit={login} className="auth-form stack" aria-busy={submitting}>
                   <label htmlFor="login-username"><span>用户名</span><input id="login-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="请输入管理员用户名" autoFocus required /></label>
-                  <label htmlFor="login-password"><span>密码</span><div className="password-field"><input id="login-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="请输入密码" required /><button type="button" className="ghost small password-toggle" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-pressed={showPassword} onClick={() => setShowPassword(value => !value)}>{showPassword ? "隐藏" : "显示"}</button></div></label>
+                  <div className="password-group">
+                    <label htmlFor="login-password"><span>密码</span></label>
+                    <div className="password-field">
+                      <input id="login-password" name="password" type={showPassword ? "text" : "password"} autoComplete="current-password" placeholder="请输入密码" required />
+                      <button type="button" className="password-toggle" aria-label={showPassword ? "隐藏密码" : "显示密码"} aria-controls="login-password" onClick={() => setShowPassword(value => !value)}>
+                        {showPassword ? "隐藏" : "显示"}
+                      </button>
+                    </div>
+                  </div>
                   <label htmlFor="login-totp"><span>六位验证码</span><input id="login-totp" name="totpCode" inputMode="numeric" enterKeyHint="done" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="000000" required /></label>
                   <button type="submit" disabled={submitting}>{submitting ? "正在登录…" : "登录归档"} <span aria-hidden="true">→</span></button>
                 </form>
@@ -154,20 +163,34 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   );
 }
 
-const navigation: Array<{ group: string; links: Array<[string, string, LucideIcon]> }> = [
-  { group: "工作区", links: [
-    ["/", "总览", House], ["/conversations", "会话", MessagesSquare], ["/search", "检索问答", Search],
-    ["/projects", "项目", Folder], ["/tags", "标签", TagsIcon], ["/reports", "报告", ChartColumn],
-  ] },
-  { group: "采集", links: [
-    ["/recapture", "批量补采", ArchiveRestore], ["/imports", "导入", Inbox], ["/devices", "设备", MonitorSmartphone],
-  ] },
-  { group: "管理", links: [
-    ["/activity", "活动", Activity], ["/logs", "日志", ClipboardList], ["/trash", "回收站", Trash2], ["/settings", "设置", SettingsIcon],
-  ] },
-];
+interface CurrentUserInfo {
+  id: string;
+  username: string;
+  displayName?: string | null;
+  role: "admin" | "member";
+}
 
-function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => void }) {
+function buildNavigation(isAdmin: boolean): Array<{ group: string; links: Array<[string, string, LucideIcon]> }> {
+  return [
+    { group: "工作区", links: [
+      ["/", "总览", House], ["/conversations", "会话", MessagesSquare], ["/search", "检索问答", Search],
+      ["/projects", "项目", Folder], ["/tags", "标签", TagsIcon], ["/reports", "报告", ChartColumn],
+    ] },
+    { group: "采集", links: [
+      ["/recapture", "批量补采", ArchiveRestore], ["/imports", "导入", Inbox], ["/devices", "设备", MonitorSmartphone],
+    ] },
+    { group: "管理", links: [
+      ["/activity", "活动", Activity],
+      ...(isAdmin ? [["/users", "用户管理", UsersIcon] as [string, string, LucideIcon], ["/logs", "日志", ClipboardList] as [string, string, LucideIcon]] : []),
+      ["/trash", "回收站", Trash2],
+      ...(isAdmin ? [["/settings", "设置", SettingsIcon] as [string, string, LucideIcon]] : []),
+    ] },
+  ];
+}
+
+function Shell({ children, currentUser, onLogout }: { children: ReactNode; currentUser: CurrentUserInfo | null; onLogout: () => void }) {
+  const isAdmin = currentUser?.role === "admin";
+  const navigation = buildNavigation(isAdmin);
   const [panel, setPanel] = useState<"commands" | "tasks" | "menu" | null>(null);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
@@ -213,7 +236,7 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
       <a className="skip-link" href="#main-content">跳到主要内容</a>
       <aside className="sidebar">
         <div className="sidebar-brand"><img className="sidebar-brand-mark" src="/brand/logo-64.webp" alt="" width="38" height="38" />
-          <div className="sidebar-brand-copy"><strong>知言归藏</strong><small>个人 AI 会话归档</small></div></div>
+          <div className="sidebar-brand-copy"><strong>知言归藏</strong><small>{currentUser ? `${currentUser.displayName || currentUser.username} · ${currentUser.role === "admin" ? "管理员" : "成员"}` : "个人 AI 会话归档"}</small></div></div>
         {commandsButton()}
         {menu()}
         <div className="sidebar-meta">
@@ -248,21 +271,24 @@ function Shell({ children, onLogout }: { children: ReactNode; onLogout: () => vo
 
 export default function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
+  const [currentUser, setCurrentUser] = useState<CurrentUserInfo | null>(null);
   const [authError, setAuthError] = useState("");
   const navigate = useNavigate();
 
-  useEffect(() => {
+  function refreshMe() {
     let cancelled = false;
-    void api<{ instance?: { timezone?: string } }>("/api/v1/auth/me")
+    void api<{ user?: CurrentUserInfo; instance?: { timezone?: string } }>("/api/v1/auth/me")
       .then(result => {
         if (cancelled) return;
         setInstanceTimeZone(result.instance?.timezone);
+        setCurrentUser(result.user ?? null);
         setAuthenticated(true);
         setAuthError("");
       })
       .catch(reason => {
         if (cancelled) return;
         if (reason instanceof ApiError && reason.status === 401) {
+          setCurrentUser(null);
           setAuthenticated(false);
           return;
         }
@@ -271,10 +297,13 @@ export default function App() {
           : "无法连接服务器，请检查网络、反向代理和服务状态");
       });
     return () => { cancelled = true; };
-  }, []);
+  }
+
+  useEffect(() => refreshMe(), []);
 
   async function logout() {
     await api("/api/v1/auth/logout", { method: "POST" });
+    setCurrentUser(null);
     setAuthenticated(false);
     navigate("/");
   }
@@ -284,9 +313,9 @@ export default function App() {
     <button onClick={() => window.location.reload()}>重新连接</button>
   </section></main>;
   if (authenticated === null) return <Loading />;
-  if (!authenticated) return <AuthScreen onAuthenticated={() => setAuthenticated(true)} />;
+  if (!authenticated) return <AuthScreen onAuthenticated={() => { refreshMe(); }} />;
 
-  return <Shell onLogout={() => void logout()}>
+  return <Shell currentUser={currentUser} onLogout={() => void logout()}>
     <Suspense fallback={<Loading />}>
       <Routes>
         <Route path="/" element={<Dashboard />} />
@@ -302,9 +331,10 @@ export default function App() {
         <Route path="/reports/:id" element={<ReportDetail />} />
         <Route path="/imports" element={<Imports />} />
         <Route path="/devices" element={<Devices />} />
-        <Route path="/logs" element={<Logs />} />
+        <Route path="/users" element={currentUser?.role === "admin" ? <Users /> : <Navigate to="/" replace />} />
+        <Route path="/logs" element={currentUser?.role === "admin" ? <Logs /> : <Navigate to="/" replace />} />
         <Route path="/trash" element={<Trash />} />
-        <Route path="/settings" element={<Settings />} />
+        <Route path="/settings" element={currentUser?.role === "admin" ? <Settings /> : <Navigate to="/" replace />} />
         <Route path="/changelog" element={<ChangelogPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

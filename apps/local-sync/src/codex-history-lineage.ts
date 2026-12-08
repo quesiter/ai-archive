@@ -1,5 +1,6 @@
 import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
+import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
 import { createInterface } from "node:readline";
 import fg from "fast-glob";
 import { codexParentSessionId } from "./parser.js";
@@ -46,11 +47,10 @@ export async function uploadCodexHistoryLineage(input: {
 }) {
   const totals = { updated: 0, unchanged: 0, notFound: 0, rejected: 0 };
   for (let offset = 0; offset < input.relations.length; offset += 500) {
-    const response = await fetch(`${input.serverUrl.replace(/\/$/, "")}/api/v1/captures/codex-lineage`, {
+    const response = await fetchArchive(archiveOrigins(input.serverUrl), "/api/v1/captures/codex-lineage", {
       method: "POST", headers: { Authorization: `Bearer ${input.deviceToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({ relations: input.relations.slice(offset, offset + 500) }),
-      signal: AbortSignal.timeout(60_000),
-    });
+    }, { timeoutMs: 60_000 });
     if (response.status === 401) throw new AuthenticationRevoked();
     if (!response.ok) throw new Error(`Codex history lineage upload failed: HTTP ${response.status}`);
     const result = await response.json() as Record<string, unknown>;

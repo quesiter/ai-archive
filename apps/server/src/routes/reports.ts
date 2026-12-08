@@ -14,11 +14,12 @@ function safeReportFilename(value: string): string {
   return value.normalize("NFKC").replace(/[<>:"/\\|?*\u0000-\u001F]/g, "-").replace(/\s+/g, " ").trim().slice(0, 100) || "report";
 }
 
-async function queueAnalysisRun(kind: "weekly" | "monthly") {
+async function queueAnalysisRun(kind: "weekly" | "monthly", userId: string) {
   const { windowStart, windowEnd } = analysisWindow(kind, new Date());
   let [run] = await db
     .insert(analysisRuns)
     .values({
+      userId,
       kind,
       status: "queued",
       windowStart,
@@ -27,7 +28,7 @@ async function queueAnalysisRun(kind: "weekly" | "monthly") {
       updatedAt: new Date(),
     })
     .onConflictDoNothing({
-      target: [analysisRuns.kind, analysisRuns.windowStart, analysisRuns.windowEnd],
+      target: [analysisRuns.userId, analysisRuns.kind, analysisRuns.windowStart, analysisRuns.windowEnd],
     })
     .returning();
   if (run) return { run, shouldEnqueue: true };
@@ -37,6 +38,7 @@ async function queueAnalysisRun(kind: "weekly" | "monthly") {
     .from(analysisRuns)
     .where(
       and(
+        eq(analysisRuns.userId, userId),
         eq(analysisRuns.kind, kind),
         eq(analysisRuns.windowStart, windowStart),
         eq(analysisRuns.windowEnd, windowEnd),
@@ -67,8 +69,12 @@ async function queueAnalysisRun(kind: "weekly" | "monthly") {
 
 export async function reportRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>("/api/v1/reports/:id/regenerate", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const { id } = z.object({ id: z.guid() }).parse(request.params);
+    const [owned] = await db.select({ id: reports.id }).from(reports)
+      .where(and(eq(reports.id, id), eq(reports.userId, user.id))).limit(1);
+    if (!owned) return reply.code(404).send({ error: "Report not found" });
     try {
       const result = await queueReportRegeneration(id);
       if (!result) return reply.code(404).send({ error: "Report not found" });
@@ -80,11 +86,13 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get<{ Params: { id: string } }>("/api/v1/reports/:id/generation", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const { id } = z.object({ id: z.guid() }).parse(request.params);
-    const [report] = await db.select().from(reports).where(eq(reports.id, id)).limit(1);
+    const [report] = await db.select().from(reports).where(and(eq(reports.id, id), eq(reports.userId, user.id))).limit(1);
     if (!report) return reply.code(404).send({ error: "Report not found" });
     const [run] = await db.select().from(analysisRuns).where(and(
+      eq(analysisRuns.userId, user.id),
       eq(analysisRuns.kind, report.kind),
       eq(analysisRuns.windowStart, report.periodStart),
       eq(analysisRuns.windowEnd, report.periodEnd),
@@ -92,13 +100,14 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
     return { run: run ?? null };
   });
   app.get("/api/v1/reports", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       offset: z.coerce.number().int().min(0).default(0),
     }).parse(request.query);
     const [[totalRow], items] = await Promise.all([
-      db.select({ total: count() }).from(reports),
+      db.select({ total: count() }).from(reports).where(eq(reports.userId, user.id)),
       db.select({
         id: reports.id,
         kind: reports.kind,
@@ -109,7 +118,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         createdAt: reports.createdAt,
         emailStatus: reports.emailStatus,
         emailError: reports.emailError,
-      }).from(reports).orderBy(desc(reports.createdAt)).limit(query.limit).offset(query.offset),
+      }).from(reports).where(eq(reports.userId, user.id)).orderBy(desc(reports.createdAt)).limit(query.limit).offset(query.offset),
     ]);
     const total = Number(totalRow?.total ?? 0);
     return {
@@ -119,7 +128,8 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/analysis/runs", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z
       .object({
         kind: z.enum(["weekly", "monthly"]).optional(),
@@ -127,7 +137,7 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
         offset: z.coerce.number().int().min(0).default(0),
       })
       .parse(request.query);
-    const where = query.kind ? eq(analysisRuns.kind, query.kind) : undefined;
+    const where = and(eq(analysisRuns.userId, user.id), query.kind ? eq(analysisRuns.kind, query.kind) : undefined);
     const [[totalRow], items] = await Promise.all([
       db.select({ total: count() }).from(analysisRuns).where(where),
       db.select().from(analysisRuns).where(where).orderBy(desc(analysisRuns.createdAt)).limit(query.limit).offset(query.offset),
@@ -142,12 +152,13 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
     "/api/v1/reports/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const [report] = await db
         .select()
         .from(reports)
-        .where(eq(reports.id, params.id))
+        .where(and(eq(reports.id, params.id), eq(reports.userId, user.id)))
         .limit(1);
       if (!report) return reply.code(404).send({ error: "Report not found" });
       return report;
@@ -155,9 +166,10 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.get<{ Params: { id: string } }>("/api/v1/reports/:id/download", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const params = z.object({ id: z.guid() }).parse(request.params);
-    const [report] = await db.select().from(reports).where(eq(reports.id, params.id)).limit(1);
+    const [report] = await db.select().from(reports).where(and(eq(reports.id, params.id), eq(reports.userId, user.id))).limit(1);
     if (!report) return reply.code(404).send({ error: "Report not found" });
     const content = `# ${report.title}\n\n> ${report.summary}\n\n${report.bodyMarkdown}\n`;
     reply.header("Content-Type", "text/markdown; charset=utf-8")
@@ -167,12 +179,13 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post<{ Params: { id: string } }>("/api/v1/reports/:id/email/retry", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const params = z.object({ id: z.guid() }).parse(request.params);
     const [report] = await db.update(reports).set({
       emailStatus: "queued",
       emailError: null,
-    }).where(eq(reports.id, params.id)).returning();
+    }).where(and(eq(reports.id, params.id), eq(reports.userId, user.id))).returning();
     if (!report) return reply.code(404).send({ error: "Report not found" });
     const jobId = await enqueueReportEmail(report.id);
     if (!jobId) {
@@ -183,11 +196,12 @@ export async function reportRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/analysis/run", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = z
       .object({ kind: z.enum(["weekly", "monthly"]).default("weekly") })
       .parse(request.body ?? {});
-    const { run, shouldEnqueue } = await queueAnalysisRun(input.kind);
+    const { run, shouldEnqueue } = await queueAnalysisRun(input.kind, user.id);
     if (!shouldEnqueue) return reply.code(202).send({ jobId: null, run, alreadyActive: run.status !== "completed" });
     const jobId = await enqueueAnalysis(input.kind, undefined, { runId: run.id,
       ...(typeof run.stats.generationId === "string" ? { generationId: run.stats.generationId } : {}),

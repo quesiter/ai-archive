@@ -19,8 +19,8 @@ const checks = [
   { id: "audit", label: "Production Dependency Audit", args: ["audit", "--prod"] },
   { id: "build", label: "Production Build", args: ["build"] },
   { id: "sync-bundle", label: "Packaged Antigravity WAL Sync", args: [
-    "--filter", "@ai-archive/openclaw-sync", "exec", "vitest", "run", "test/transcript-watcher.test.ts", "-t", "Antigravity", "--maxWorkers=1",
-  ], env: { AI_ARCHIVE_TEST_BUNDLE: fileURLToPath(new URL("../apps/openclaw-sync/dist/index.cjs", import.meta.url)) } },
+    "--filter", "@ai-archive/local-sync", "exec", "vitest", "run", "test/transcript-watcher.test.ts", "-t", "Antigravity", "--maxWorkers=1",
+  ], env: { AI_ARCHIVE_TEST_BUNDLE: fileURLToPath(new URL("../apps/local-sync/dist/index.cjs", import.meta.url)) } },
 ];
 
 if (process.env.RELEASE_QUALIFICATION_E2E === "true") {

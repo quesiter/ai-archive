@@ -1,11 +1,12 @@
 import { captureOrigins } from "./lib/adapters/definitions";
 import { defineConfig } from "wxt";
 import { readFileSync } from "node:fs";
+import { ARCHIVE_DIRECT_ORIGIN, archiveOrigins } from "../../packages/contracts/src/archive-endpoints";
 
 const { version } = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
 const archiveServerOrigin = new URL(
-  process.env.ARCHIVE_SERVER_ORIGIN ?? "https://ai-archive.cuizhaoyang.cn",
+  process.env.ARCHIVE_SERVER_ORIGIN ?? ARCHIVE_DIRECT_ORIGIN,
 ).origin;
 const archiveServerUrl = new URL(archiveServerOrigin);
 if (
@@ -46,7 +47,7 @@ export default defineConfig({
     incognito: "split",
     permissions: ["storage", "alarms", "tabs", "scripting"],
     optional_host_permissions: [
-      hostPermissionPattern(archiveServerOrigin),
+      ...archiveOrigins(archiveServerOrigin).map(hostPermissionPattern),
       ...captureOrigins,
     ],
     icons: {

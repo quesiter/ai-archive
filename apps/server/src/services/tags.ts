@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db.js";
 import { conversationTags, tags } from "../schema.js";
 
@@ -79,7 +79,7 @@ export function normalizeTagSuggestions(
     .slice(0, Math.max(0, limit));
 }
 
-export async function getOrCreateTag(nameInput: string) {
+export async function getOrCreateTag(nameInput: string, userId?: string | null) {
   const normalized = normalizeTagName(nameInput);
   if (!isReusableTagName(normalized.name)) {
     throw Object.assign(new Error("Tag name must be concise and reusable"), {
@@ -89,17 +89,23 @@ export async function getOrCreateTag(nameInput: string) {
   const [created] = await db
     .insert(tags)
     .values({
+      userId: userId ?? null,
       name: normalized.name,
       normalizedName: normalized.normalizedName,
       updatedAt: new Date(),
     })
-    .onConflictDoNothing({ target: tags.normalizedName })
+    .onConflictDoNothing({ target: [tags.userId, tags.normalizedName] })
     .returning();
   if (created) return created;
   const [existing] = await db
     .select()
     .from(tags)
-    .where(eq(tags.normalizedName, normalized.normalizedName))
+    .where(
+      and(
+        userId ? eq(tags.userId, userId) : isNull(tags.userId),
+        eq(tags.normalizedName, normalized.normalizedName),
+      ),
+    )
     .limit(1);
   if (!existing) throw new Error("Failed to resolve tag");
   return existing;

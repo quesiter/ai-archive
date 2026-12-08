@@ -60,7 +60,7 @@ def component_version(component: str) -> str:
 
 def embedded_release_files() -> set[str]:
     chrome_version = component_version("extension")
-    sync_version = component_version("openclaw-sync")
+    sync_version = component_version("local-sync")
     return {
         f"release/ai-archiveextension-{chrome_version}-chrome.zip",
         f"release/ai-conversation-archive-windows-sync-{sync_version}.zip",
@@ -83,7 +83,7 @@ def verify_component(filename: str, data: bytes) -> None:
                 raise ValueError("Build the Chrome extension before packaging")
             compare_files(files, expected, filename)
     else:
-        binary = ROOT / "apps" / "openclaw-sync" / "dist" / "index.cjs"
+        binary = ROOT / "apps" / "local-sync" / "dist" / "index.cjs"
         if not binary.is_file():
             raise ValueError("Build the sync agent before packaging")
         if filename.endswith(".zip"):
@@ -109,7 +109,7 @@ def verify_component(filename: str, data: bytes) -> None:
         else:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                 files = safe_tar_files(archive)
-                prefix = f"macos-sync-{component_version('openclaw-sync')}/"
+                prefix = f"macos-sync-{component_version('local-sync')}/"
                 for member in archive.getmembers():
                     expected_mode = 0o755 if member.isdir() or member.name.endswith("/AI-Archive-Sync.command") else 0o644
                     if member.mode & 0o7777 != expected_mode:

@@ -11,10 +11,12 @@ import { z, ZodError } from "zod";
 import { config } from "./config.js";
 import { sqlClient } from "./db.js";
 import { activityRoutes } from "./routes/activity.js";
+import { accessTokenRoutes } from "./routes/access-tokens.js";
 import { authRoutes } from "./routes/auth.js";
 import { archiveSearchRoutes } from "./routes/search.js";
 import { maintenanceRoutes } from "./routes/maintenance.js";
 import { backupRoutes } from "./routes/backups.js";
+import { codeRefRoutes } from "./routes/code-refs.js";
 import { captureRoutes } from "./routes/captures.js";
 import { recaptureRoutes } from "./routes/recapture.js";
 import { conversationRoutes } from "./routes/conversations.js";
@@ -29,8 +31,12 @@ import { savedSearchRoutes } from "./routes/saved-searches.js";
 import { settingsRoutes } from "./routes/settings.js";
 import { systemStatusRoutes } from "./routes/system-status.js";
 import { tagRoutes } from "./routes/tags.js";
+import { userRoutes } from "./routes/users.js";
 import { APP_VERSION } from "./version.js";
 import { maintenanceRestoreJob } from "./services/restore.js";
+import { redactReadOnlyResponseForCloud } from "./services/access-tokens.js";
+import { encryptPayloadJson } from "./services/crypto.js";
+import { writeOperationLog } from "./services/operation-log.js";
 
 const JSON_BODY_LIMIT = 50 * 1024 * 1024;
 
@@ -53,7 +59,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     origin(origin, callback) {
       if (
         !origin ||
-        origin === config.appOrigin ||
+        config.appOrigins.has(origin) ||
         config.extensionOrigins.has(origin) ||
         (config.NODE_ENV !== "production" && origin.startsWith("http://localhost:"))
       ) {
@@ -140,6 +146,50 @@ export async function buildApp(): Promise<FastifyInstance> {
     });
   });
 
+  app.addHook("onSend", async (request, reply, payload) => {
+    const ro = request.readOnlyAccess;
+    if (!ro || reply.statusCode < 200 || reply.statusCode >= 300) return payload;
+    const contentType = String(reply.getHeader("content-type") ?? "");
+    if (!contentType.includes("application/json") || typeof payload !== "string") {
+      return payload;
+    }
+    try {
+      const parsed = JSON.parse(payload) as unknown;
+      const redacted = await redactReadOnlyResponseForCloud(parsed);
+      const acceptEnc = request.headers["x-archive-accept-enc"];
+      const wantsEncryption =
+        ro.encryptionEnabled ||
+        (typeof acceptEnc === "string" && acceptEnc.toLowerCase() === "aes-256-gcm-v1");
+      if (wantsEncryption && ro.signingSecret) {
+        reply.header("X-Archive-Enc", "aes-256-gcm-v1");
+        return JSON.stringify(encryptPayloadJson(ro.signingSecret, redacted));
+      }
+      return JSON.stringify(redacted);
+    } catch {
+      return payload;
+    }
+  });
+
+  app.addHook("onResponse", async (request, reply) => {
+    const ro = request.readOnlyAccess;
+    if (!ro) return;
+    void writeOperationLog({
+      scope: "system",
+      message: `只读密钥访问：${request.method} ${request.routeOptions.url ?? request.url}`,
+      status: reply.statusCode < 400 ? "ok" : "error",
+      entityType: "access_token",
+      entityId: ro.tokenId,
+      metadata: {
+        keyId: ro.keyId,
+        tokenName: ro.tokenName,
+        statusCode: reply.statusCode,
+        encrypted: Boolean(reply.getHeader("x-archive-enc")),
+      },
+    }).catch(() => {
+      /* non-fatal */
+    });
+  });
+
   app.get("/healthz", async (_request, reply) => {
     try {
       await sqlClient`select 1`;
@@ -202,6 +252,8 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await authRoutes(app);
+  await userRoutes(app);
+  await accessTokenRoutes(app);
   await deviceRoutes(app);
   await captureRoutes(app);
   await recaptureRoutes(app);
@@ -220,6 +272,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await reportRoutes(app);
   await reliabilityRoutes(app);
   await savedSearchRoutes(app);
+  await codeRefRoutes(app);
 
   const webRoot = resolve(config.WEB_DIST);
   if (existsSync(webRoot)) {

@@ -38,7 +38,7 @@ services:
       - ALL
 
   postgres:
-    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg17}
     restart: unless-stopped
     cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
     command:
@@ -92,6 +92,7 @@ services:
       PORT: 8080
       DATABASE_URL: postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      APP_ALTERNATE_ORIGINS: ${APP_ALTERNATE_ORIGINS:-}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
       COOKIE_SECURE: "true"
       TRUST_PROXY: ${TRUST_PROXY:-false}

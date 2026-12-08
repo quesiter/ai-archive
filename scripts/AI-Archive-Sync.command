@@ -3,13 +3,13 @@ set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PORTABLE_AGENT="$SCRIPT_DIR/openclaw-sync.cjs"
-REPO_AGENT="$(CDPATH= cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd)/apps/openclaw-sync/dist/index.cjs"
+REPO_AGENT="$(CDPATH= cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd)/apps/local-sync/dist/index.cjs"
 AGENT="$PORTABLE_AGENT"
 if [ ! -f "$AGENT" ]; then
   AGENT="$REPO_AGENT"
 fi
 
-SERVER_URL="${AI_ARCHIVE_SERVER:-https://ai-archive.gyee.tech:18443}"
+SERVER_URL="${AI_ARCHIVE_SERVER:-https://chatarchive.gyee.tech:18447}"
 CONFIG_PATH="${AI_ARCHIVE_SYNC_CONFIG:-$HOME/.config/ai-archive/openclaw-sync.json}"
 export AI_ARCHIVE_SYNC_CONFIG="$CONFIG_PATH"
 OPENCLAW_ROOT="${AI_ARCHIVE_OPENCLAW_ROOT:-$HOME/.openclaw}"

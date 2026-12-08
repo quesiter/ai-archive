@@ -1,7 +1,7 @@
 """Build one portable BAT containing the tested updater and released sync agent.
 
 First build the helper with:
-pnpm --filter @ai-archive/openclaw-sync exec tsup ../../scripts/repair-codex-history.ts --out-dir ../../.e2e-data/company-helper --no-sourcemap
+pnpm --filter @ai-archive/local-sync exec tsup ../../scripts/repair-codex-history.ts --out-dir ../../.e2e-data/company-helper --no-sourcemap
 """
 from pathlib import Path
 import base64

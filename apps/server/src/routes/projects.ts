@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, inArray, isNull, like, sql } from "drizzle-o
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireWebUser, userIdOf } from "../http.js";
 import { projectMergeSuggestionRoutes } from "./project-merge-suggestions.js";
 import {
   conversationProjects,
@@ -31,6 +31,13 @@ import {
 } from "../services/conversation-export.js";
 import { mergeProjectIntoProject, mergeProjectsIntoProject } from "../services/project-merge.js";
 import { generateProjectContext } from "../services/project-context.js";
+import {
+  createProjectKnowledge,
+  deleteProjectKnowledge,
+  extractProjectKnowledge,
+  listProjectKnowledge,
+  updateProjectKnowledge,
+} from "../services/project-knowledge.js";
 import { conversationChildCount } from "../services/conversation-lineage.js";
 import {
   projectConversationFilter,
@@ -109,9 +116,10 @@ function liveProjectStatistics() {
     .as("project_conversation_stats");
 }
 
-export function buildProjectListFilter(input: { archived?: boolean; q?: string }) {
+export function buildProjectListFilter(input: { archived?: boolean; q?: string; userId?: string }) {
   const query = normalizeProjectName(input.q ?? "").normalizedName;
   return and(
+    input.userId ? eq(projects.userId, input.userId) : undefined,
     input.archived === undefined ? undefined : eq(projects.archived, input.archived),
     query ? like(projects.normalizedName, `%${query.replace(/[\\%_]/g, "\\$&")}%`) : undefined,
   );
@@ -122,6 +130,7 @@ export function buildProjectListQuery(input: {
   offset: number;
   archived?: boolean;
   q?: string;
+  userId?: string;
 }) {
   const statistics = liveProjectStatistics();
   const conversationCount = sql<number>`coalesce(${statistics.conversationCount}, 0)::int`;
@@ -149,7 +158,7 @@ export function buildProjectListQuery(input: {
     .offset(input.offset);
 }
 
-export function buildProjectTotalsQuery() {
+export function buildProjectTotalsQuery(userId?: string) {
   const statistics = liveProjectStatistics();
   return db
     .select({
@@ -160,7 +169,8 @@ export function buildProjectTotalsQuery() {
       )::int`,
     })
     .from(projects)
-    .leftJoin(statistics, sql`"project_conversation_stats"."project_id" = ${projects.id}`);
+    .leftJoin(statistics, sql`"project_conversation_stats"."project_id" = ${projects.id}`)
+    .where(userId ? eq(projects.userId, userId) : undefined);
 }
 
 export function buildProjectTimelineConversationQuery(
@@ -303,7 +313,8 @@ async function loadProjectsOverview() {
 export async function projectRoutes(app: FastifyInstance): Promise<void> {
   await projectMergeSuggestionRoutes(app);
   app.get("/api/v1/projects", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       offset: z.coerce.number().int().min(0).default(0),
@@ -313,7 +324,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     const archived = query.archived === undefined
       ? undefined
       : query.archived === "true";
-    const filter = { q: query.q, ...(archived !== undefined ? { archived } : {}) };
+    const filter = { q: query.q, userId: user.id, ...(archived !== undefined ? { archived } : {}) };
     const where = buildProjectListFilter(filter);
     const [[totalRow], items] = await Promise.all([
       db.select({ total: count() }).from(projects).where(where),
@@ -321,6 +332,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         limit: query.limit,
         offset: query.offset,
         q: query.q,
+        userId: user.id,
         ...(archived === undefined ? {} : { archived }),
       }),
     ]);
@@ -329,7 +341,8 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/projects/options", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const statistics = liveProjectStatistics();
     return db
       .select({
@@ -340,18 +353,21 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       })
       .from(projects)
       .leftJoin(statistics, sql`"project_conversation_stats"."project_id" = ${projects.id}`)
+      .where(eq(projects.userId, user.id))
       .orderBy(asc(projects.name));
   });
 
   app.get("/api/v1/projects/overview", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const [[projectTotals], [categorized], [unclassified], [tagTotal]] = await Promise.all([
-      buildProjectTotalsQuery(),
-      db.select({ value: sql<number>`count(distinct conversation_id)::int` })
-        .from(sql`project_conversation_rollups`),
+      buildProjectTotalsQuery(user.id),
+      db.select({ value: sql<number>`count(distinct r.conversation_id)::int` })
+        .from(sql`project_conversation_rollups r join projects p on p.id = r.project_id`)
+        .where(sql`p.user_id = ${user.id}`),
       db.select({ value: count() }).from(conversations)
-        .where(unclassifiedConversationFilter()),
-      db.select({ value: count() }).from(tags),
+        .where(and(eq(conversations.userId, user.id), unclassifiedConversationFilter())),
+      db.select({ value: count() }).from(tags).where(eq(tags.userId, user.id)),
     ]);
     return {
       totals: {
@@ -366,14 +382,15 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/projects", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = ProjectInputSchema.parse(request.body);
     const normalized = normalizeProjectName(input.name);
     let project: typeof projects.$inferSelect | undefined;
     try {
       [project] = await db
         .insert(projects)
-        .values({ ...input, normalizedName: normalized.normalizedName })
+        .values({ ...input, userId: user.id, normalizedName: normalized.normalizedName })
         .returning();
     } catch (error) {
       if (isUniqueViolation(error)) throw projectConflictError();
@@ -386,7 +403,8 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: { id: string } }>(
     "/api/v1/projects/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = ProjectInputSchema.partial()
         .extend({
@@ -403,11 +421,12 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
           }
         : { ...input, updatedAt: new Date() };
       let project: typeof projects.$inferSelect | undefined;
+      const userId = userIdOf(user);
       try {
         [project] = await db
           .update(projects)
           .set(values)
-          .where(eq(projects.id, params.id))
+          .where(and(eq(projects.id, params.id), userId ? eq(projects.userId, userId) : undefined))
           .returning();
       } catch (error) {
         if (isUniqueViolation(error)) throw projectConflictError();
@@ -422,8 +441,12 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string }; Querystring: { format?: string } }>(
     "/api/v1/projects/:id/export",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, params.id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
       const { format } = ProjectExportQuerySchema.parse(request.query);
       if (format === "xlsx") {
         const xlsx = await createConversationXlsxExport({ projectId: params.id });
@@ -455,8 +478,12 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>(
     "/api/v1/projects/:id/context",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, params.id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
       const input = z.object({ ai: z.boolean().default(true) }).parse(request.body ?? {});
       const context = await generateProjectContext(params.id, input);
       if (!context) return reply.code(404).send({ error: "Project not found" });
@@ -468,19 +495,40 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  app.get<{ Params: { id: string } }>(
+    "/api/v1/projects/:id/context",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const params = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects)
+        .where(and(eq(projects.id, params.id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const context = await generateProjectContext(params.id, { ai: false });
+      if (!context) return reply.code(404).send({ error: "Project not found" });
+      return {
+        projectId: params.id,
+        projectName: context.projectName,
+        markdown: context.markdown,
+      };
+    },
+  );
+
   app.get<{ Params: { id: string }; Querystring: { limit?: number; offset?: number } }>(
     "/api/v1/projects/:id/timeline",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const query = z.object({
         limit: z.coerce.number().int().min(1).max(200).default(100),
         offset: z.coerce.number().int().min(0).default(0),
       }).parse(request.query);
+      const userId = userIdOf(user);
       const [project] = await db
         .select()
         .from(projects)
-        .where(eq(projects.id, params.id))
+        .where(and(eq(projects.id, params.id), userId ? eq(projects.userId, userId) : undefined))
         .limit(1);
       if (!project) return reply.code(404).send({ error: "Project not found" });
       const { conversationRows, total, tagLinks, childCounts } = await db.transaction(async tx => {
@@ -585,7 +633,8 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   app.put<{ Params: { id: string } }>(
     "/api/v1/conversations/:id/project",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = z.object({
         projectId: z.guid().nullable(),
@@ -594,14 +643,14 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       const [conversation] = await db
         .select({ id: conversations.id })
         .from(conversations)
-        .where(and(eq(conversations.id, params.id), isNull(conversations.deletedAt)))
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id), isNull(conversations.deletedAt)))
         .limit(1);
       if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
       if (input.projectId) {
         const [project] = await db
           .select({ id: projects.id })
           .from(projects)
-          .where(and(eq(projects.id, input.projectId), eq(projects.archived, false)))
+          .where(and(eq(projects.id, input.projectId), eq(projects.userId, user.id), eq(projects.archived, false)))
           .limit(1);
         if (!project) return reply.code(400).send({ error: "Project not found" });
       }
@@ -691,12 +740,13 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
   );
 
   app.get("/api/v1/unclassified", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       offset: z.coerce.number().int().min(0).default(0),
     }).parse(request.query);
-    const where = unclassifiedConversationFilter();
+    const where = and(eq(conversations.userId, user.id), unclassifiedConversationFilter());
     const [[totalRow], items] = await Promise.all([
       db.select({ total: count() }).from(conversations)
         .leftJoin(conversationProjects, eq(conversationProjects.conversationId, conversations.id))
@@ -722,4 +772,97 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     const total = Number(totalRow?.total ?? 0);
     return { items, pagination: { total, limit: query.limit, offset: query.offset, hasMore: query.offset + items.length < total } };
   });
+
+  app.get<{ Params: { id: string } }>(
+    "/api/v1/projects/:id/knowledge",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const { id } = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const query = z
+        .object({
+          kind: z.enum(["decision", "pitfall", "open_question", "prompt_template"]).optional(),
+          status: z.enum(["active", "superseded", "resolved"]).optional(),
+        })
+        .parse(request.query);
+      const items = await listProjectKnowledge(id, query);
+      return { items };
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/api/v1/projects/:id/knowledge",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const { id } = z.object({ id: z.guid() }).parse(request.params);
+      const [project] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      if (!project) return reply.code(404).send({ error: "Project not found" });
+      const body = z
+        .object({
+          kind: z.enum(["decision", "pitfall", "open_question", "prompt_template"]),
+          title: z.string().trim().min(1).max(200),
+          summary: z.string().trim().min(1).max(4000),
+          status: z.enum(["active", "superseded", "resolved"]).optional(),
+          evidenceConversationId: z.guid().nullable().optional(),
+          evidenceMessageId: z.string().max(256).nullable().optional(),
+          locked: z.boolean().optional(),
+        })
+        .parse(request.body);
+      const created = await createProjectKnowledge({ projectId: id, ...body, source: "manual" });
+      return reply.code(201).send(created);
+    },
+  );
+
+  app.patch<{ Params: { id: string; itemId: string } }>(
+    "/api/v1/projects/:id/knowledge/:itemId",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const { id, itemId } = z.object({ id: z.guid(), itemId: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const body = z
+        .object({
+          kind: z.enum(["decision", "pitfall", "open_question", "prompt_template"]).optional(),
+          title: z.string().trim().min(1).max(200).optional(),
+          summary: z.string().trim().min(1).max(4000).optional(),
+          status: z.enum(["active", "superseded", "resolved"]).optional(),
+          locked: z.boolean().optional(),
+        })
+        .parse(request.body);
+      const updated = await updateProjectKnowledge(id, itemId, body);
+      if (!updated) return reply.code(404).send({ error: "Knowledge item not found" });
+      return updated;
+    },
+  );
+
+  app.delete<{ Params: { id: string; itemId: string } }>(
+    "/api/v1/projects/:id/knowledge/:itemId",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const { id, itemId } = z.object({ id: z.guid(), itemId: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const deleted = await deleteProjectKnowledge(id, itemId);
+      if (!deleted) return reply.code(404).send({ error: "Knowledge item not found" });
+      return reply.code(204).send();
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/api/v1/projects/:id/knowledge/extract",
+    async (request, reply) => {
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
+      const { id } = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const result = await extractProjectKnowledge(id);
+      return result;
+    },
+  );
 }

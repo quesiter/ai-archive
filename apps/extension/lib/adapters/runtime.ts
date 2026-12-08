@@ -31,6 +31,16 @@ function uniqueTopLevel(elements: HTMLElement[]): HTMLElement[] {
   });
 }
 
+function canReadMessage(element: HTMLElement, definition: AdapterDefinition): boolean {
+  return !element.closest("#ai-archive-floating-indicator") &&
+    !element.closest('textarea, [contenteditable="true"], [role="textbox"], [data-composer-body]') &&
+    !(definition.provider === "chatgpt" &&
+      /^conversation-turn-\d+$/.test(element.getAttribute("data-testid") ?? element.id) &&
+      element.dataset.turn && !["user", "assistant"].includes(element.dataset.turn)) &&
+    visible(element) &&
+    element.hasChildNodes();
+}
+
 function roleHintScore(element: HTMLElement, selectors: string[]): number {
   let score = 0;
   for (const selector of selectors) {
@@ -515,6 +525,13 @@ export function createAdapterRuntime(
       return normalizedConversationTitle(document.title);
     },
     getConversationRoot() {
+      if (definition.provider === "chatgpt" && definition.conversationRootSelector) {
+        const roots = Array.from(document.querySelectorAll<HTMLElement>(definition.conversationRootSelector)).filter(visible);
+        if (roots.length < 2) return roots[0] ?? null;
+        const markers = [...definition.messageSelectors, definition.fallbackMessageSelector].filter(Boolean).join(", ");
+        return roots.find(root => Array.from(root.querySelectorAll<HTMLElement>(markers))
+          .some(element => canReadMessage(element, definition))) ?? roots[0]!;
+      }
       for (const selector of [
         ...(definition.provider === "doubao"
           ? (definition.conversationRootSelector ?? "").split(",").map((part) => part.trim())
@@ -540,16 +557,7 @@ export function createAdapterRuntime(
         let elements: HTMLElement[] = [];
         try {
           elements = uniqueTopLevel(
-            Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(
-              (element) =>
-                !element.closest("#ai-archive-floating-indicator") &&
-                !element.closest('textarea, [contenteditable="true"], [role="textbox"], [data-composer-body]') &&
-                !(definition.provider === "chatgpt" &&
-                  /^conversation-turn-\d+$/.test(element.getAttribute("data-testid") ?? element.id) &&
-                  element.dataset.turn && !["user", "assistant"].includes(element.dataset.turn)) &&
-                visible(element) &&
-                element.hasChildNodes(),
-            ),
+            Array.from(root.querySelectorAll<HTMLElement>(selector)).filter(element => canReadMessage(element, definition)),
           );
         } catch {
           continue;
@@ -560,6 +568,10 @@ export function createAdapterRuntime(
           bestScore = score;
           bestElements = elements;
         }
+      }
+      if (!bestElements.length && definition.fallbackMessageSelector) {
+        return uniqueTopLevel(Array.from(root.querySelectorAll<HTMLElement>(definition.fallbackMessageSelector))
+          .filter(element => canReadMessage(element, definition)));
       }
       return bestElements;
     },
@@ -586,8 +598,11 @@ export function createAdapterRuntime(
         (element.id || undefined);
       if (directId && !positionalChatGptId(directId)) return directId;
       if (definition.provider === "chatgpt") {
-        const searchUnit = element.closest("[data-chatgpt-search-message-ids]");
-        const ids = [...new Set((searchUnit?.getAttribute("data-chatgpt-search-message-ids") ?? "").split(/\s+/).filter(Boolean))];
+        const searchUnit = element.closest("[data-chatgpt-search-message-ids], [data-content-search-message-ids]");
+        const ids = [...new Set([
+          searchUnit?.getAttribute("data-chatgpt-search-message-ids"),
+          searchUnit?.getAttribute("data-content-search-message-ids"),
+        ].join(" ").split(/\s+/).filter(Boolean))];
         // A search unit may repeat its ID for multiple rendered parts. An
         // ambiguous multi-message unit cannot identify a single message.
         if (ids.length === 1) return ids[0];

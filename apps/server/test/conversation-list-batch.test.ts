@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import { describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ select: vi.fn(), selectDistinct: vi.fn(), selectDistinctOn: vi.fn(), transaction: vi.fn(), execute: vi.fn() }));
 vi.mock("../src/db.js", () => ({ db: mocks }));
-vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => true) }));
+vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => true), userIdOf: () => undefined }));
 vi.mock("../src/services/conversation-lineage.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/services/conversation-lineage.js")>(),
   includeConversationAncestors: vi.fn(async (ids: string[]) => ids),

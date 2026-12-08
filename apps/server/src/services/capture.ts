@@ -14,6 +14,7 @@ import {
   type TokenUsage,
 } from "@ai-archive/contracts";
 import { db } from "../db.js";
+import { syncConversationCodeRefs } from "./code-refs.js";
 import { heavyCapture, runCaptureWorker } from "./capture-worker-client.js";
 import {
   archiveHashes, bodyHashState, contentIntegrityHash, legacySnapshotHash, messageFingerprint,
@@ -404,6 +405,7 @@ async function latestBranchRevision(
 async function upsertConversationForSnapshot(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   snapshot: CapturePayloadV1,
+  userId?: string | null,
 ) {
   const legacyTitle = `Claude Code ${snapshot.sessionId.slice(0, 12)}`;
   const missingTitle = !snapshot.title?.trim() || snapshot.title === legacyTitle;
@@ -425,6 +427,7 @@ async function upsertConversationForSnapshot(
   const [conversation] = await tx
     .insert(conversations)
     .values({
+      userId: userId ?? null,
       provider: snapshot.provider,
       externalSessionId: snapshot.sessionId,
       title: title ?? null,
@@ -433,7 +436,7 @@ async function upsertConversationForSnapshot(
       updatedAt: new Date(snapshot.capturedAt),
     })
     .onConflictDoUpdate({
-      target: [conversations.provider, conversations.externalSessionId],
+      target: [conversations.userId, conversations.provider, conversations.externalSessionId],
       set: {
         title: conflictTitle,
         canonicalUrl: snapshot.canonicalUrl ?? sql`${conversations.canonicalUrl}`,
@@ -1392,14 +1395,14 @@ async function extendCanonicalSnapshot(tx: Transaction, conversation: typeof con
 export const captureComputations = { prepare: prepareCapture, summarize: summarizeArchive, merge: accumulatedSnapshot, prefix: extendBody, append: appendFacts, index: indexMessageBatch };
 
 export async function ingestCapture(rawPayload: unknown, deviceId: string | null, idempotencyKey?: string,
-  expectedArchive?: { revisionId: string; contentIntegrityHash: string }): Promise<CaptureReceipt> {
+  expectedArchive?: { revisionId: string; contentIntegrityHash: string }, userId?: string | null): Promise<CaptureReceipt> {
   const parsedPayload = CapturePayloadV1Schema.parse(rawPayload);
   const preparation = { payload: parsedPayload, rules: await loadEnabledCustomRedactionRules() };
   const { payload, requestHash, sourceHash, fullBody } = heavyCapture("appendedMessages" in parsedPayload ? parsedPayload.appendedMessages : parsedPayload.messages)
     ? await runCaptureWorker("prepare", preparation) : prepareCapture(preparation);
-  return db.transaction(async (tx) => {
+  const receipt = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock_shared(847231955)`);
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`conversation:${payload.provider}:${payload.sessionId}`}, 0))`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`conversation:${userId ?? "global"}:${payload.provider}:${payload.sessionId}`}, 0))`);
     if (idempotencyKey?.startsWith("recapture:")) {
       const parts = /^recapture:([0-9a-f-]{36}):([0-9a-f-]{36}):[0-9a-f]{64}$/i.exec(idempotencyKey);
       if (!parts || !deviceId || payload.provider !== "chatgpt" || payload.captureMode !== "full") throw new BatchCaptureExpiredError();
@@ -1454,7 +1457,7 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
         if (replay === "legacy_bypass") { previousRun = undefined; idempotencyKey = undefined; }
       }
     }
-    const { id: conversationId } = await upsertConversationForSnapshot(tx, payload);
+    const { id: conversationId } = await upsertConversationForSnapshot(tx, payload, userId);
     const [conversation] = await tx.select().from(conversations).where(eq(conversations.id, conversationId)).limit(1);
     if (!conversation) throw new Error("Conversation disappeared during capture");
     if (!previousRun) {
@@ -1510,6 +1513,19 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
     });
     return receipt;
   });
+  const isCodingProvider =
+    payload.provider === "codex" ||
+    payload.provider === "claude_code" ||
+    payload.provider === "openclaw" ||
+    payload.provider === "grok_build" ||
+    payload.provider === "antigravity";
+  if (!receipt.unchanged && (payload.workingDirectory || isCodingProvider)) {
+    const msgs = "appendedMessages" in payload ? payload.appendedMessages : payload.messages;
+    await syncConversationCodeRefs(receipt.conversationId, payload.workingDirectory, msgs).catch(() => {
+      /* non-fatal code-ref indexing */
+    });
+  }
+  return receipt;
 }
 
 /** Admin-only repair after a full scan of the original local history files.

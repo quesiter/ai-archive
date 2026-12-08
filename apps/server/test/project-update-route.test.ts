@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ values: {} as Record<string, unknown> }));
 const projectId = "00000000-0000-4000-8000-000000000001";
 
-vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => true) }));
+vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => true), userIdOf: () => undefined }));
 vi.mock("../src/db.js", () => ({
   db: {
     update: () => ({

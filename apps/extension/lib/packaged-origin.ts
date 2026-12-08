@@ -1,3 +1,5 @@
+import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+
 const platformHosts = new Set([
   "chatgpt.com",
   "chat.openai.com",
@@ -35,6 +37,28 @@ export function serverPermissionPattern(origin: string): string {
     ? `[${url.hostname.replace(/^\[|\]$/g, "")}]`
     : url.hostname;
   return `${url.protocol}//${host}/*`;
+}
+
+export function packagedServerOrigins(): readonly string[] {
+  const configured = packagedServerOrigin();
+  return configured ? archiveOrigins(configured) : [];
+}
+
+export function isPackagedServer(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  try {
+    const origin = packagedServerOrigin();
+    return Boolean(origin) && archiveOrigins(new URL(value).origin).includes(origin);
+  } catch {
+    return false;
+  }
+}
+
+export async function archiveRequest(path: string, init: RequestInit, timeoutMs: number, replay = false) {
+  const origins = packagedServerOrigins();
+  const authorized = await Promise.all(origins.map(origin =>
+    browser.permissions.contains({ origins: [serverPermissionPattern(origin)] })));
+  return fetchArchive(origins.filter((_, index) => authorized[index]), path, init, { replay, timeoutMs });
 }
 
 /**

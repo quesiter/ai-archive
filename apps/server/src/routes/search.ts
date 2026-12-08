@@ -8,6 +8,7 @@ import { loadEnabledCustomRedactionRules, redactForCloud } from "../services/red
 const Query = z.object({
   q: z.string().trim().max(500).default(""),
   conversationId: z.guid().optional(),
+  projectId: z.guid().optional(),
   role: z.enum(["user", "assistant", "system", "tool", "unknown"]).optional(),
   mode: z.enum(["keyword", "hybrid"]).default("keyword"),
   limit: z.coerce.number().int().min(1).max(200).default(30),
@@ -20,15 +21,20 @@ function citedNumbers(answer: string) {
 
 export async function archiveSearchRoutes(app: FastifyInstance) {
   app.get("/api/v1/search/messages", async (request, reply) => {
-    if (!await requireWebUser(request, reply)) return;
-    const { items, ...page } = await searchMessages(Query.parse(request.query));
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    const { items, ...page } = await searchMessages({ ...Query.parse(request.query), userId: user.id });
     return { ...page, items: items.map(({ passage: _passage, ...hit }) => hit) };
   });
 
   app.post("/api/v1/search/ask", async (request, reply) => {
-    if (!await requireWebUser(request, reply)) return;
-    const { question } = z.object({ question: z.string().trim().min(1).max(500) }).parse(request.body);
-    const { items, retrieval } = await searchMessages({ q: question, mode: "hybrid", limit: 8, offset: 0 }, true);
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    const { question, projectId } = z.object({
+      question: z.string().trim().min(1).max(500),
+      projectId: z.guid().optional(),
+    }).parse(request.body);
+    const { items, retrieval } = await searchMessages({ q: question, projectId, userId: user.id, mode: "hybrid", limit: 8, offset: 0 }, true);
     const sources = items.map(({ passage: _passage, ...hit }) => hit);
     if (!sources.length) return { answer: "归档中没有找到相关消息。", sources, retrieval, answered: false };
     const rules = await loadEnabledCustomRedactionRules();

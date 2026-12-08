@@ -71,10 +71,11 @@ async function finishIfDone(tx: TransactionSql, jobId: string) {
     (select 1 from recapture_items where job_id=${jobId} and status in ('pending','running'))`;
 }
 
-export async function listRecaptureJobs(): Promise<RecaptureJob[]> {
+export async function listRecaptureJobs(userId?: string): Promise<RecaptureJob[]> {
   const jobs = await sqlClient`select j.id,j.device_id as "deviceId",d.name as "deviceName",j.status,j.message,
     j.last_runner_seen_at as "lastRunnerSeenAt",j.created_at as "createdAt"
     from recapture_jobs j join devices d on d.id=j.device_id
+    ${userId ? sqlClient`where d.user_id=${userId}` : sqlClient``}
     order by (j.status in ('running','paused')) desc,j.created_at desc limit 12`;
   if (!jobs.length) return [];
   const items = await sqlClient`select id,job_id as "jobId",conversation_id as "conversationId",
@@ -89,21 +90,23 @@ export async function listRecaptureJobs(): Promise<RecaptureJob[]> {
   });
 }
 
-export async function createRecaptureJob(deviceId: string, conversationIds?: string[]) {
+export async function createRecaptureJob(deviceId: string, conversationIds?: string[], userId?: string) {
   return locked(deviceId, async (tx) => {
-    const [device] = await tx`select id from devices where id=${deviceId} and kind='chrome_extension' and revoked_at is null`;
+    const [device] = await tx`select id from devices where id=${deviceId} and kind='chrome_extension' and revoked_at is null
+      ${userId ? tx`and user_id=${userId}` : tx``}`;
     if (!device) fail("请选择尚未撤销的 Chrome 扩展设备", 400);
     const [active] = await tx`select id from recapture_jobs where device_id=${deviceId} and status in ('running','paused')`;
     if (active) fail("该设备已有补采队列，请先完成或取消现有队列");
     const selected = await tx`select c.id,c.external_session_id,c.title from conversations c
       join conversation_summaries s on s.conversation_id=c.id join conversation_revisions r on r.id=s.revision_id
       where c.provider='chatgpt' and c.deleted_at is null and r.completeness='partial'
+        ${userId ? tx`and c.user_id=${userId}` : tx``}
         and c.external_session_id ~ '^[a-zA-Z0-9_-]{8,128}$'
         ${conversationIds ? tx`and c.id in ${tx(conversationIds)}` : tx``}
       order by c.updated_at desc,c.id limit 501`;
     if (!selected.length) fail("所选范围内没有可补采的 ChatGPT 不完整会话", 400);
     if (selected.length > 500) fail("一次最多补采 500 条，请先筛选并选择会话", 400);
-    const [job] = await tx`insert into recapture_jobs(device_id,message) values(${deviceId},'等待指定 Chrome 扩展连接；请安装最新扩展并保持浏览器打开') returning id`;
+    const [job] = await tx`insert into recapture_jobs(user_id,device_id,message) values(${userId ?? null},${deviceId},'等待指定 Chrome 扩展连接；请安装最新扩展并保持浏览器打开') returning id`;
     await tx`insert into recapture_items ${tx(selected.map((row, ordinal) => ({
       job_id: job!.id, conversation_id: row.id, external_session_id: row.external_session_id,
       title: row.title ?? "未命名对话", ordinal,
@@ -112,8 +115,9 @@ export async function createRecaptureJob(deviceId: string, conversationIds?: str
   });
 }
 
-export async function changeRecaptureJob(jobId: string, action: "pause" | "resume" | "cancel" | "retry_failed" | "retry_partial" | "retry_skipped" | "skip_current") {
-  const [found] = await sqlClient`select device_id from recapture_jobs where id=${jobId}`;
+export async function changeRecaptureJob(jobId: string, action: "pause" | "resume" | "cancel" | "retry_failed" | "retry_partial" | "retry_skipped" | "skip_current", userId?: string) {
+  const [found] = await sqlClient`select j.device_id from recapture_jobs j join devices d on d.id=j.device_id
+    where j.id=${jobId} ${userId ? sqlClient`and d.user_id=${userId}` : sqlClient``}`;
   if (!found) fail("补采队列不存在", 404);
   return locked(found!.device_id, async (tx) => {
     const [job] = await tx<JobRow[]>`select * from recapture_jobs where id=${jobId} for update`;

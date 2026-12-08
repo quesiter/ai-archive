@@ -35,7 +35,7 @@ describe("recapture API boundaries", () => {
       expect(mocks.create).not.toHaveBeenCalled();
       mocks.create.mockResolvedValue({ id, count: 1 });
       expect((await server.inject({ ...request, headers: { origin: config.appOrigin } })).statusCode).toBe(200);
-      expect(mocks.create).toHaveBeenCalledWith(id, undefined);
+      expect(mocks.create).toHaveBeenCalledWith(id, undefined, id);
     } finally { await server.close(); }
   });
   it("rejects ambiguous scopes and batches over 500 entries", async () => {

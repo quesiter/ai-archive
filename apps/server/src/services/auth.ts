@@ -4,10 +4,13 @@ import * as OTPAuth from "otpauth";
 import type { DeviceKind, PairingClaim } from "@ai-archive/contracts";
 import { db } from "../db.js";
 import {
+  archiveAccessTokens,
+  conversations,
   devices,
   pairingCodes,
   users,
   webSessions,
+  type UserRole,
 } from "../schema.js";
 import {
   decryptSecret,
@@ -54,6 +57,8 @@ export async function bootstrapAdmin(input: {
     await tx.insert(users).values({
       singletonKey: 1,
       username: input.username,
+      displayName: input.username,
+      role: "admin",
       passwordHash,
       totpSecretEncrypted: encryptSecret(secret),
     });
@@ -65,14 +70,18 @@ export async function login(input: {
   username: string;
   password: string;
   totpCode: string;
-}): Promise<{ token: string; expiresAt: Date }> {
+}): Promise<{
+  token: string;
+  expiresAt: Date;
+  user: { id: string; username: string; displayName: string | null; role: UserRole };
+}> {
   const [user] = await db
     .select()
     .from(users)
     .where(eq(users.username, input.username))
     .limit(1);
   const passwordValid = await verify(user?.passwordHash ?? DUMMY_PASSWORD_HASH, input.password);
-  if (!user || !passwordValid) {
+  if (!user || user.disabledAt || !passwordValid) {
     throw new Error("Invalid username, password, or TOTP code");
   }
   const totp = new OTPAuth.TOTP({
@@ -94,22 +103,39 @@ export async function login(input: {
     userId: user.id,
     expiresAt,
   });
-  return { token, expiresAt };
+  return {
+    token,
+    expiresAt,
+    user: {
+      id: user.id,
+      username: user.username,
+      displayName: user.displayName ?? user.username,
+      role: user.role ?? "member",
+    },
+  };
 }
 
 export async function authenticateWebSession(
   token: string | undefined,
   onRenew?: (expiresAt: Date) => void,
-): Promise<{ id: string; username: string } | null> {
+): Promise<{ id: string; username: string; displayName: string | null; role: UserRole } | null> {
   if (!token) return null;
   const [result] = await db
-    .select({ id: users.id, username: users.username, expiresAt: webSessions.expiresAt, sessionId: webSessions.id })
+    .select({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      role: users.role,
+      expiresAt: webSessions.expiresAt,
+      sessionId: webSessions.id,
+    })
     .from(webSessions)
     .innerJoin(users, eq(users.id, webSessions.userId))
     .where(
       and(
         eq(webSessions.tokenHash, sha256(token)),
         gt(webSessions.expiresAt, new Date()),
+        isNull(users.disabledAt),
       ),
     )
     .limit(1);
@@ -122,7 +148,12 @@ export async function authenticateWebSession(
     if (!renewed.length) return null;
     onRenew(expiresAt);
   }
-  return { id: result.id, username: result.username };
+  return {
+    id: result.id,
+    username: result.username,
+    displayName: result.displayName ?? null,
+    role: result.role ?? "admin",
+  };
 }
 
 export async function logout(token: string | undefined): Promise<void> {
@@ -331,10 +362,12 @@ export async function revokeOtherWebSessions(userId: string, currentToken?: stri
 export async function createPairingCode(input: {
   name: string;
   kind: DeviceKind;
+  userId?: string | undefined;
 }): Promise<{ code: string; expiresAt: Date }> {
   const code = randomPairingCode();
   const expiresAt = new Date(Date.now() + 10 * 60_000);
   await db.insert(pairingCodes).values({
+    userId: input.userId ?? null,
     codeHash: sha256(code),
     requestedName: input.name,
     requestedKind: input.kind,
@@ -367,6 +400,7 @@ export async function claimPairingCode(
     const [device] = await tx
       .insert(devices)
       .values({
+        userId: pairing.userId ?? null,
         name,
         kind: input.kind,
         tokenHash: sha256(token),
@@ -379,17 +413,196 @@ export async function claimPairingCode(
 
 export async function authenticateDevice(
   token: string | undefined,
-): Promise<{ id: string; name: string; kind: DeviceKind } | null> {
+): Promise<{ id: string; name: string; kind: DeviceKind; userId: string | null } | null> {
   if (!token) return null;
   const [device] = await db
-    .select({ id: devices.id, name: devices.name, kind: devices.kind })
+    .select({
+      id: devices.id,
+      name: devices.name,
+      kind: devices.kind,
+      userId: devices.userId,
+      userDisabledAt: users.disabledAt,
+    })
     .from(devices)
+    .leftJoin(users, eq(users.id, devices.userId))
     .where(and(eq(devices.tokenHash, sha256(token)), isNull(devices.revokedAt)))
     .limit(1);
-  if (!device) return null;
+  if (!device || device.userDisabledAt) return null;
   await db
     .update(devices)
     .set({ lastSeenAt: new Date() })
     .where(eq(devices.id, device.id));
-  return device;
+  return {
+    id: device.id,
+    name: device.name,
+    kind: device.kind,
+    userId: device.userId ?? null,
+  };
+}
+
+export async function listUsers() {
+  const rows = await db
+    .select({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      role: users.role,
+      disabledAt: users.disabledAt,
+      createdAt: users.createdAt,
+      deviceCount: sql<number>`(select count(*)::int from ${devices} d where d.user_id = ${users.id} and d.revoked_at is null)`,
+      conversationCount: sql<number>`(select count(*)::int from ${conversations} c where c.user_id = ${users.id} and c.deleted_at is null)`,
+    })
+    .from(users)
+    .orderBy(users.createdAt);
+  return rows;
+}
+
+export async function createUserAccount(input: {
+  username: string;
+  displayName?: string | undefined;
+  password: string;
+  role: UserRole;
+}) {
+  const totp = createAdminTotp(input.username);
+  const secret = totp.secret.base32;
+  const passwordHash = await hash(input.password, {
+    memoryCost: 19_456,
+    timeCost: 2,
+    outputLen: 32,
+    parallelism: 1,
+  });
+  const [created] = await db
+    .insert(users)
+    .values({
+      username: input.username.trim(),
+      displayName: input.displayName?.trim() || input.username.trim(),
+      role: input.role,
+      passwordHash,
+      totpSecretEncrypted: encryptSecret(secret),
+    })
+    .returning({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      role: users.role,
+      disabledAt: users.disabledAt,
+      createdAt: users.createdAt,
+    });
+  if (!created) throw new Error("Failed to create user");
+  return { user: created, secret, otpauthUrl: totp.toString() };
+}
+
+async function activeAdminCount(excludeUserId?: string): Promise<number> {
+  const rows = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(
+      and(
+        eq(users.role, "admin"),
+        isNull(users.disabledAt),
+        excludeUserId ? ne(users.id, excludeUserId) : undefined,
+      ),
+    );
+  return rows.length;
+}
+
+export async function updateUserAccount(
+  id: string,
+  patch: {
+    displayName?: string | undefined;
+    role?: UserRole | undefined;
+    disabled?: boolean | undefined;
+  },
+  actorId: string,
+) {
+  const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  if (!target) return null;
+
+  const nextRole = patch.role ?? target.role;
+  const nextDisabledAt =
+    patch.disabled === undefined ? target.disabledAt : patch.disabled ? new Date() : null;
+
+  if (target.role === "admin" && (nextRole !== "admin" || nextDisabledAt !== null)) {
+    if (id === actorId && nextDisabledAt !== null) {
+      throw Object.assign(new Error("不能停用当前正在使用的管理员账号"), { statusCode: 400 });
+    }
+    if ((await activeAdminCount(id)) === 0) {
+      throw Object.assign(new Error("系统必须至少保留一位有效管理员"), { statusCode: 400 });
+    }
+  }
+
+  const [updated] = await db
+    .update(users)
+    .set({
+      displayName: patch.displayName !== undefined ? patch.displayName.trim() : target.displayName,
+      role: nextRole,
+      disabledAt: nextDisabledAt,
+    })
+    .where(eq(users.id, id))
+    .returning({
+      id: users.id,
+      username: users.username,
+      displayName: users.displayName,
+      role: users.role,
+      disabledAt: users.disabledAt,
+      createdAt: users.createdAt,
+    });
+
+  if (nextDisabledAt !== null) {
+    await db.delete(webSessions).where(eq(webSessions.userId, id));
+    await db.update(devices).set({ revokedAt: nextDisabledAt }).where(and(eq(devices.userId, id), isNull(devices.revokedAt)));
+    await db.update(archiveAccessTokens).set({ revokedAt: nextDisabledAt }).where(and(eq(archiveAccessTokens.userId, id), isNull(archiveAccessTokens.revokedAt)));
+  }
+
+  return updated;
+}
+
+export async function resetUserCredentials(
+  id: string,
+  input: { password?: string | undefined; resetTotp?: boolean | undefined },
+): Promise<{ ok: true; secret?: string | undefined; otpauthUrl?: string | undefined } | null> {
+  const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  if (!target) return null;
+
+  const updates: Partial<typeof users.$inferInsert> = {};
+  let secret: string | undefined;
+  let otpauthUrl: string | undefined;
+
+  if (input.password) {
+    updates.passwordHash = await hash(input.password, {
+      memoryCost: 19_456,
+      timeCost: 2,
+      outputLen: 32,
+      parallelism: 1,
+    });
+  }
+  if (input.resetTotp) {
+    const totp = createAdminTotp(target.username);
+    secret = totp.secret.base32;
+    otpauthUrl = totp.toString();
+    updates.totpSecretEncrypted = encryptSecret(secret);
+    updates.pendingTotpSecretEncrypted = null;
+    updates.pendingTotpExpiresAt = null;
+  }
+  if (Object.keys(updates).length > 0) {
+    await db.update(users).set(updates).where(eq(users.id, id));
+    await db.delete(webSessions).where(eq(webSessions.userId, id));
+  }
+  return {
+    ok: true,
+    ...(secret ? { secret, otpauthUrl } : {}),
+  };
+}
+
+export async function deleteUserAccount(id: string, actorId: string): Promise<boolean> {
+  if (id === actorId) {
+    throw Object.assign(new Error("不能删除当前正在登录的账号"), { statusCode: 400 });
+  }
+  const [target] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  if (!target) return false;
+  if (target.role === "admin" && !target.disabledAt && (await activeAdminCount(id)) === 0) {
+    throw Object.assign(new Error("系统必须至少保留一位有效管理员"), { statusCode: 400 });
+  }
+  await db.delete(users).where(eq(users.id, id));
+  return true;
 }

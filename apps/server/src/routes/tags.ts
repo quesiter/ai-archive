@@ -26,7 +26,8 @@ const TagNameSchema = z.object({
 
 export async function tagRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/tags", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z
       .object({ q: z.string().max(100).optional() })
       .parse(request.query);
@@ -38,7 +39,7 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
       })
       .from(tags)
       .leftJoin(conversationTags, eq(conversationTags.tagId, tags.id))
-      .where(query.q ? ilike(tags.name, literalContainsPattern(query.q)) : undefined)
+      .where(and(eq(tags.userId, user.id), query.q ? ilike(tags.name, literalContainsPattern(query.q)) : undefined))
       .groupBy(tags.id)
       .orderBy(desc(count(conversationTags.conversationId)), tags.name);
     return rows.map((row) => ({
@@ -48,23 +49,25 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/tags", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = TagNameSchema.parse(request.body);
-    const tag = await getOrCreateTag(input.name);
+    const tag = await getOrCreateTag(input.name, user.id);
     return reply.code(201).send(tag);
   });
 
   app.patch<{ Params: { id: string } }>(
     "/api/v1/tags/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = TagNameSchema.parse(request.body);
       const normalized = normalizeTagName(input.name);
       const [conflict] = await db
         .select({ id: tags.id })
         .from(tags)
-        .where(eq(tags.normalizedName, normalized.normalizedName))
+        .where(and(eq(tags.userId, user.id), eq(tags.normalizedName, normalized.normalizedName)))
         .limit(1);
       if (conflict && conflict.id !== params.id) {
         return reply.code(409).send({
@@ -78,7 +81,7 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
           normalizedName: normalized.normalizedName,
           updatedAt: new Date(),
         })
-        .where(eq(tags.id, params.id))
+        .where(and(eq(tags.id, params.id), eq(tags.userId, user.id)))
         .returning();
       if (!tag) return reply.code(404).send({ error: "Tag not found" });
       return tag;
@@ -117,11 +120,12 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/tags/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const [tag] = await db
         .delete(tags)
-        .where(eq(tags.id, params.id))
+        .where(and(eq(tags.id, params.id), eq(tags.userId, user.id)))
         .returning();
       if (!tag) return reply.code(404).send({ error: "Tag not found" });
       return reply.code(204).send();
@@ -131,7 +135,8 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>(
     "/api/v1/conversations/:id/tags",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = TagNameSchema.extend({
         lockedByUser: z.boolean().default(true),
@@ -139,12 +144,12 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
       const [conversation] = await db
         .select({ id: conversations.id })
         .from(conversations)
-        .where(and(eq(conversations.id, params.id), isNull(conversations.deletedAt)))
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id), isNull(conversations.deletedAt)))
         .limit(1);
       if (!conversation) {
         return reply.code(404).send({ error: "Conversation not found" });
       }
-      const tag = await getOrCreateTag(input.name);
+      const tag = await getOrCreateTag(input.name, user.id);
       const [link] = await db
         .insert(conversationTags)
         .values({
@@ -172,10 +177,14 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
   app.patch<{ Params: { id: string; tagId: string } }>(
     "/api/v1/conversations/:id/tags/:tagId",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z
         .object({ id: z.guid(), tagId: z.guid() })
         .parse(request.params);
+      const [owned] = await db.select({ id: conversations.id }).from(conversations)
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Conversation not found" });
       const input = z.object({ lockedByUser: z.boolean() }).parse(request.body);
       const now = new Date();
       const [link] = await db
@@ -209,10 +218,14 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string; tagId: string } }>(
     "/api/v1/conversations/:id/tags/:tagId",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z
         .object({ id: z.guid(), tagId: z.guid() })
         .parse(request.params);
+      const [owned] = await db.select({ id: conversations.id }).from(conversations)
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Conversation not found" });
       const [link] = await db
         .delete(conversationTags)
         .where(

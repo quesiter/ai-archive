@@ -1,4 +1,4 @@
-param([switch]$DryRun)
+﻿param([switch]$DryRun)
 
 $ErrorActionPreference = "Stop"
 $archiveStage = $PSScriptRoot
@@ -101,7 +101,7 @@ try {
         throw "历史关系已补齐；现有同步任务使用自定义脚本，未更改该任务。"
       }
       $archiveOldFolder = Split-Path -Parent $archiveOldRunner
-      foreach ($archiveCandidate in @((Join-Path $archiveOldFolder 'openclaw-sync.cjs'), (Join-Path (Split-Path -Parent $archiveOldFolder) 'apps\openclaw-sync\dist\index.cjs'))) {
+      foreach ($archiveCandidate in @((Join-Path $archiveOldFolder 'openclaw-sync.cjs'), (Join-Path (Split-Path -Parent $archiveOldFolder) 'apps\local-sync\dist\index.cjs'))) {
         if (Test-Path -LiteralPath $archiveCandidate -PathType Leaf) { $archiveOldAgentPaths += (Resolve-Path -LiteralPath $archiveCandidate).Path }
       }
     }

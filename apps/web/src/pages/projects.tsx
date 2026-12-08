@@ -61,6 +61,254 @@ export function ProjectTimeline({
   );
 }
 
+interface ProjectKnowledgeItem {
+  id: string;
+  projectId: string;
+  kind: "decision" | "pitfall" | "open_question" | "prompt_template";
+  title: string;
+  summary: string;
+  status: "active" | "superseded" | "resolved";
+  locked: boolean;
+  source: "auto" | "manual";
+  evidenceConversationId: string | null;
+  evidenceTitle?: string | null;
+  updatedAt: string;
+}
+
+const KNOWLEDGE_KIND_LABELS: Record<ProjectKnowledgeItem["kind"], string> = {
+  decision: "决策",
+  pitfall: "踩坑",
+  open_question: "待办",
+  prompt_template: "模板",
+};
+
+const KNOWLEDGE_STATUS_LABELS: Record<ProjectKnowledgeItem["status"], string> = {
+  active: "生效中",
+  superseded: "已更新",
+  resolved: "已解决",
+};
+
+function ProjectKnowledgeAndAsk({
+  projectId,
+  active,
+}: {
+  projectId: string;
+  active: boolean;
+}) {
+  const [statusFilter, setStatusFilter] = useState<string>("active");
+  const [extracting, setExtracting] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [showAdd, setShowAdd] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [askResult, setAskResult] = useState<{
+    answer: string;
+    answered: boolean;
+    sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string }>;
+  } | null>(null);
+
+  const knowledgeState = useLoad(
+    () =>
+      active
+        ? api<{ items: ProjectKnowledgeItem[] }>(
+            `/api/v1/projects/${projectId}/knowledge${statusFilter ? `?status=${statusFilter}` : ""}`,
+          )
+        : Promise.resolve(null as { items: ProjectKnowledgeItem[] } | null),
+    [active, projectId, statusFilter],
+  );
+
+  if (!active) return null;
+
+  async function runExtract() {
+    setExtracting(true);
+    setNotice("");
+    try {
+      const res = await api<{ added: number; superseded: number; notice?: string }>(
+        `/api/v1/projects/${projectId}/knowledge/extract`,
+        { method: "POST", ...jsonBody({}) },
+      );
+      setNotice(res.notice ?? `提炼完成：新增 ${res.added} 条，更新 ${res.superseded} 条。`);
+      knowledgeState.reload();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setExtracting(false);
+    }
+  }
+
+  async function addManual(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setNotice("");
+    try {
+      await api(`/api/v1/projects/${projectId}/knowledge`, {
+        method: "POST",
+        ...jsonBody({
+          kind: String(form.get("kind") ?? "decision"),
+          title: String(form.get("title") ?? "").trim(),
+          summary: String(form.get("summary") ?? "").trim(),
+        }),
+      });
+      event.currentTarget.reset();
+      setShowAdd(false);
+      knowledgeState.reload();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function patchItem(itemId: string, patch: Record<string, unknown>) {
+    await api(`/api/v1/projects/${projectId}/knowledge/${itemId}`, {
+      method: "PATCH",
+      ...jsonBody(patch),
+    });
+    knowledgeState.reload();
+  }
+
+  async function removeItem(itemId: string) {
+    await api(`/api/v1/projects/${projectId}/knowledge/${itemId}`, { method: "DELETE" });
+    knowledgeState.reload();
+  }
+
+  async function askProject(event: FormEvent) {
+    event.preventDefault();
+    if (!question.trim()) return;
+    setAsking(true);
+    try {
+      const res = await api<{
+        answer: string;
+        answered: boolean;
+        sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string }>;
+      }>("/api/v1/search/ask", {
+        method: "POST",
+        ...jsonBody({ question: question.trim(), projectId }),
+      });
+      setAskResult(res);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  const items = knowledgeState.data?.items ?? [];
+
+  return (
+    <div className="project-timeline" style={{ marginTop: 12 }}>
+      <div className="section-title-row">
+        <strong>向本项目提问（Ask Project）</strong>
+      </div>
+      <form onSubmit={(e) => void askProject(e)} style={{ display: "flex", gap: 8, margin: "8px 0" }}>
+        <input
+          type="text"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+          placeholder="例如：这个项目最终选了什么认证方案？遇到过哪些坑？"
+          style={{ flex: 1 }}
+        />
+        <button className="small" type="submit" disabled={asking}>
+          {asking ? "检索回答中…" : "提问"}
+        </button>
+      </form>
+      {askResult && (
+        <div className="panel" style={{ padding: 12, marginBottom: 12 }}>
+          <p style={{ whiteSpace: "pre-wrap", margin: "0 0 8px" }}>{askResult.answer}</p>
+          {askResult.sources.length > 0 && (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12 }}>
+              {askResult.sources.map((src, i) => (
+                <Link key={`${src.conversationId}-${i}`} to={conversationArchiveHref(src.conversationId)}>
+                  [{i + 1}] {src.title || src.provider}
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="section-title-row" style={{ marginTop: 10 }}>
+        <strong>项目知识库（决策 / 踩坑 / 待办 / 模板）</strong>
+        <div className="button-group">
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+            <option value="active">生效中</option>
+            <option value="resolved">已解决</option>
+            <option value="superseded">已更新</option>
+            <option value="">全部状态</option>
+          </select>
+          <button className="secondary small" type="button" onClick={() => setShowAdd((v) => !v)}>
+            {showAdd ? "收起新增" : "手动新增"}
+          </button>
+          <button className="small" type="button" disabled={extracting} onClick={() => void runExtract()}>
+            {extracting ? "提炼中…" : "AI 增量提炼"}
+          </button>
+        </div>
+      </div>
+      {notice && <p className="muted" style={{ margin: "6px 0" }}>{notice}</p>}
+      {showAdd && (
+        <form onSubmit={(e) => void addManual(e)} className="stack compact" style={{ margin: "8px 0" }}>
+          <div style={{ display: "flex", gap: 8 }}>
+            <select name="kind" defaultValue="decision">
+              <option value="decision">决策</option>
+              <option value="pitfall">踩坑</option>
+              <option value="open_question">待办</option>
+              <option value="prompt_template">模板</option>
+            </select>
+            <input name="title" required placeholder="简短标题" style={{ flex: 1 }} />
+          </div>
+          <textarea name="summary" required rows={2} placeholder="结论、原因或解法摘要" />
+          <button className="small" type="submit">保存条目</button>
+        </form>
+      )}
+      {knowledgeState.loading ? (
+        <Loading label="加载项目知识库…" />
+      ) : items.length ? (
+        <div className="run-list">
+          {items.map((item) => (
+            <div className="run-row" key={item.id}>
+              <div>
+                <strong>
+                  [{KNOWLEDGE_KIND_LABELS[item.kind]}] {item.title}
+                </strong>
+                <span>{item.summary}</span>
+                <small>
+                  {KNOWLEDGE_STATUS_LABELS[item.status]} · {item.source === "manual" ? "人工" : "AI"}
+                  {item.locked ? " · 已锁定" : ""}
+                  {item.evidenceConversationId && (
+                    <>
+                      {" · "}
+                      <Link to={conversationArchiveHref(item.evidenceConversationId)}>
+                        来源：{item.evidenceTitle || "查看会话"}
+                      </Link>
+                    </>
+                  )}
+                </small>
+              </div>
+              <div className="button-group">
+                <button className="secondary small" type="button" onClick={() => void patchItem(item.id, { locked: !item.locked })}>
+                  {item.locked ? "解锁" : "锁定"}
+                </button>
+                {item.status === "active" ? (
+                  <button className="secondary small" type="button" onClick={() => void patchItem(item.id, { status: "resolved" })}>
+                    标为已解决
+                  </button>
+                ) : (
+                  <button className="secondary small" type="button" onClick={() => void patchItem(item.id, { status: "active" })}>
+                    恢复生效
+                  </button>
+                )}
+                <button className="danger small" type="button" onClick={() => void removeItem(item.id)}>
+                  删除
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="muted">暂无该状态下的知识条目，可点击“AI 增量提炼”或“手动新增”。</p>
+      )}
+    </div>
+  );
+}
+
 export function Projects() {
   const dialogs = useDialogs();
   const reloadTaskList = useTaskListReload();
@@ -627,6 +875,10 @@ export function Projects() {
                     active={expandedProjectIds.has(projectId)}
                     projectId={projectId}
                   />
+                  <ProjectKnowledgeAndAsk
+                    active={expandedProjectIds.has(projectId)}
+                    projectId={projectId}
+                  />
                 </details>
               );
             })}
@@ -723,6 +975,10 @@ export function Projects() {
                     </div>
                   )}
                   <ProjectTimeline
+                    active={expandedProjectIds.has(projectId)}
+                    projectId={projectId}
+                  />
+                  <ProjectKnowledgeAndAsk
                     active={expandedProjectIds.has(projectId)}
                     projectId={projectId}
                   />

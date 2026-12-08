@@ -91,7 +91,7 @@ Codex 子代理依据原始 `session_meta` 中的子代理来源及父会话 ID 
 
 | 内容 | 路径 |
 | --- | --- |
-| 服务端 | `https://ai-archive.gyee.tech:18443` |
+| 服务端 | 新配对默认使用 `https://chatarchive.gyee.tech:18447`，升级沿用原配置 |
 | Codex | `%USERPROFILE%\.codex` |
 | OpenClaw | `%USERPROFILE%\.openclaw` |
 | Claude Code | `%USERPROFILE%\.claude\projects`。设置了 `CLAUDE_CONFIG_DIR` 时，首次配对使用该目录下的 `projects`。 |

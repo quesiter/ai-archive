@@ -15,7 +15,7 @@ imports/inbox/*
 imports/processed/*
 imports/failed/*
 !imports/**/.gitkeep
-apps/openclaw-sync/.sync-state.json
+apps/local-sync/.sync-state.json
 release/*
 !release/
 !release/ai-archiveextension-*-chrome.zip

@@ -3,18 +3,19 @@ import type { AdapterDefinition } from "./types";
 export const adapterDefinitions: AdapterDefinition[] = [
   {
     provider: "chatgpt",
-    version: "1.2.17",
+    version: "1.2.18",
     hosts: ["chatgpt.com", "chat.openai.com"],
     sessionPatterns: [/\/c\/([^/?#]+)/, /\/g\/[^/]+\/c\/([^/?#]+)/],
-    conversationRootSelector: "main",
+    conversationRootSelector: "main, [role='main'], #thread",
     messageSelectors: [
       "[data-message-author-role]",
       "[data-message-id]",
-      '[data-testid^="conversation-turn-"][data-turn="user"], [data-testid^="conversation-turn-"][data-turn="assistant"]',
+      '[data-testid^="conversation-turn-"][data-turn="user"], [data-testid^="conversation-turn-"][data-turn="assistant"], :is(article, section)[data-turn="user"], :is(article, section)[data-turn="assistant"]',
       '[data-testid^="conversation-turn-"], [id^="conversation-turn-"]',
       '[data-chatgpt-selection-message-id]',
-      '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"]',
+      '[data-chatgpt-search-unit-key$=":user"], [data-chatgpt-search-unit-key$=":assistant"], [data-content-search-unit-key$=":user"], [data-content-search-unit-key$=":assistant"]',
     ],
+    fallbackMessageSelector: '[data-markdown-text-style="user-message"], [data-markdown-text-style="assistant-message"]',
     userHints: ['[data-message-author-role="user"]', '[data-markdown-text-style="user-message"]'],
     assistantHints: ['[data-message-author-role="assistant"]', '[data-markdown-text-style="assistant-message"]'],
     reasoningSelectors: ['[data-message-content-part-type="reasoning"]'],

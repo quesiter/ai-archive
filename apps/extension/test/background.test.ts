@@ -9,7 +9,6 @@ vi.mock("wxt/utils/define-background", () => ({ defineBackground: (main: () => v
 vi.mock("../lib/site-permissions", () => ({ startSitePermissions: vi.fn(), syncSitePermissions: vi.fn() }));
 vi.mock("../lib/batch-background", () => ({ startBatchBackground: vi.fn() }));
 vi.mock("../lib/device-heartbeat", () => ({ startDeviceHeartbeat: vi.fn(), recordAdapterCheck: vi.fn(async () => {}) }));
-vi.mock("../lib/packaged-origin", () => ({ packagedServerOrigin: () => "https://archive.example" }));
 vi.mock("../lib/outbox", () => ({
   enqueue: async (payload: CapturePayloadV1) => {
     const id = payload.sessionId;
@@ -48,6 +47,7 @@ beforeEach(async () => {
   outbox.records.clear();
   statuses = [];
   vi.stubGlobal("CompressionStream", undefined);
+  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
   fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("browser", {
@@ -61,6 +61,7 @@ beforeEach(async () => {
       },
     },
     action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn() },
+    permissions: { contains: vi.fn(async () => true) },
     alarms: { create: vi.fn(), onAlarm: { addListener: vi.fn() } },
   });
   const { default: background } = await import("../entrypoints/background");

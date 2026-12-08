@@ -90,23 +90,35 @@ const createdAt = timestamp("created_at", { withTimezone: true })
   .notNull()
   .defaultNow();
 
+export type UserRole = "admin" | "member";
+
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
-  singletonKey: integer("singleton_key").notNull().default(1),
+  singletonKey: integer("singleton_key"),
   username: text("username").notNull().unique(),
+  displayName: text("display_name"),
+  role: text("role").$type<UserRole>().notNull().default("member"),
   passwordHash: text("password_hash").notNull(),
   totpSecretEncrypted: text("totp_secret_encrypted").notNull(),
   pendingTotpSecretEncrypted: text("pending_totp_secret_encrypted"),
   pendingTotpExpiresAt: timestamp("pending_totp_expires_at", { withTimezone: true }),
+  disabledAt: timestamp("disabled_at", { withTimezone: true }),
   createdAt,
-}, table => [
-  uniqueIndex("users_singleton_key_unique").on(table.singletonKey),
-  check("users_singleton_key_check", sql`${table.singletonKey} = 1`),
-]);
+});
 
 export const archiveAccessTokens = pgTable("archive_access_tokens", {
-  id: uuid("id").primaryKey().defaultRandom(), userId: uuid("user_id").notNull().references(() => users.id,{onDelete:"cascade"}),
-  name: text("name").notNull(), tokenHash: text("token_hash").notNull().unique(), createdAt,
+  id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  keyId: text("key_id").unique(),
+  signingSecretEncrypted: text("signing_secret_encrypted"),
+  encryptionEnabled: boolean("encryption_enabled").notNull().default(false),
+  allowedProjectIds: jsonb("allowed_project_ids").$type<string[] | null>(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt,
 });
 
 export const webSessions = pgTable(
@@ -125,6 +137,7 @@ export const webSessions = pgTable(
 
 export const devices = pgTable("devices", {
   id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   kind: text("kind").$type<DeviceKind>().notNull(),
   tokenHash: text("token_hash").notNull().unique(),
@@ -145,6 +158,7 @@ export const devices = pgTable("devices", {
 
 export const pairingCodes = pgTable("pairing_codes", {
   id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
   codeHash: text("code_hash").notNull().unique(),
   requestedName: text("requested_name").notNull(),
   requestedKind: text("requested_kind").$type<DeviceKind>().notNull(),
@@ -157,6 +171,7 @@ export const conversations = pgTable(
   "conversations",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     provider: text("provider").$type<Provider>().notNull(),
     externalSessionId: text("external_session_id").notNull(),
     isMain: boolean("is_main").notNull().default(true),
@@ -171,10 +186,12 @@ export const conversations = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("conversations_provider_session_uidx").on(
+    uniqueIndex("conversations_user_provider_session_uidx").on(
+      table.userId,
       table.provider,
       table.externalSessionId,
     ),
+    index("conversations_user_updated_idx").on(table.userId, table.updatedAt),
     index("conversations_deleted_at_idx").on(table.deletedAt),
     index("conversations_updated_idx").on(table.updatedAt),
     index("conversations_active_updated_idx").on(table.updatedAt.desc(), table.id.desc()).where(sql`${table.deletedAt} IS NULL`),
@@ -441,6 +458,7 @@ export const captureRuns = pgTable(
 
 export const recaptureJobs = pgTable("recapture_jobs", {
   id: uuid("id").primaryKey().defaultRandom(),
+  userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
   deviceId: uuid("device_id").notNull().references(() => devices.id, { onDelete: "cascade" }),
   status: text("status").notNull().default("running"),
   message: text("message"),
@@ -471,6 +489,7 @@ export const projects = pgTable(
   "projects",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     normalizedName: text("normalized_name").notNull(),
     description: text("description").notNull().default(""),
@@ -481,7 +500,7 @@ export const projects = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("projects_normalized_name_uidx").on(table.normalizedName),
+    uniqueIndex("projects_user_normalized_name_uidx").on(table.userId, table.normalizedName),
     index("projects_name_idx").on(table.name),
   ],
 );
@@ -505,6 +524,7 @@ export const tags = pgTable(
   "tags",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     normalizedName: text("normalized_name").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true })
@@ -513,7 +533,7 @@ export const tags = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("tags_normalized_name_uidx").on(table.normalizedName),
+    uniqueIndex("tags_user_normalized_name_uidx").on(table.userId, table.normalizedName),
     index("tags_name_idx").on(table.name),
   ],
 );
@@ -549,6 +569,7 @@ export const analysisRuns = pgTable(
   "analysis_runs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     kind: text("kind").$type<"weekly" | "monthly" | "manual">().notNull(),
     status: text("status")
       .$type<"queued" | "running" | "completed" | "failed">()
@@ -564,7 +585,8 @@ export const analysisRuns = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("analysis_runs_kind_window_uidx").on(
+    uniqueIndex("analysis_runs_user_kind_window_uidx").on(
+      table.userId,
       table.kind,
       table.windowStart,
       table.windowEnd,
@@ -613,6 +635,7 @@ export const reports = pgTable(
   "reports",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     kind: text("kind").$type<"weekly" | "monthly">().notNull(),
     projectId: uuid("project_id").references(() => projects.id, {
       onDelete: "set null",
@@ -632,7 +655,8 @@ export const reports = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("reports_kind_period_uidx").on(
+    uniqueIndex("reports_user_kind_period_uidx").on(
+      table.userId,
       table.kind,
       table.periodStart,
       table.periodEnd,
@@ -654,6 +678,7 @@ export const savedSearches = pgTable(
   "saved_searches",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     normalizedName: text("normalized_name").notNull(),
     query: jsonb("query").$type<Record<string, string>>().notNull().default({}),
@@ -663,7 +688,10 @@ export const savedSearches = pgTable(
     createdAt,
   },
   (table) => [
-    uniqueIndex("saved_searches_normalized_name_uidx").on(table.normalizedName),
+    uniqueIndex("saved_searches_user_normalized_name_uidx").on(
+      table.userId,
+      table.normalizedName,
+    ),
   ],
 );
 
@@ -679,6 +707,7 @@ export const importJobs = pgTable(
   "import_jobs",
   {
     id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "cascade" }),
     filename: text("filename").notNull(),
     fileHash: text("file_hash").notNull().unique(),
     provider: text("provider").$type<Provider>(),
@@ -771,5 +800,85 @@ export const operationLogs = pgTable(
     index("operation_logs_scope_created_idx").on(table.scope, table.createdAt),
     index("operation_logs_level_created_idx").on(table.level, table.createdAt),
     index("operation_logs_entity_idx").on(table.entityType, table.entityId),
+  ],
+);
+
+export type ProjectKnowledgeKind =
+  | "decision"
+  | "pitfall"
+  | "open_question"
+  | "prompt_template";
+export type ProjectKnowledgeStatus = "active" | "superseded" | "resolved";
+
+export const projectKnowledgeItems = pgTable(
+  "project_knowledge_items",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    kind: text("kind").$type<ProjectKnowledgeKind>().notNull(),
+    title: text("title").notNull(),
+    summary: text("summary").notNull(),
+    status: text("status")
+      .$type<ProjectKnowledgeStatus>()
+      .notNull()
+      .default("active"),
+    supersededById: uuid("superseded_by_id"),
+    evidenceConversationId: uuid("evidence_conversation_id").references(
+      () => conversations.id,
+      { onDelete: "set null" },
+    ),
+    evidenceMessageId: text("evidence_message_id"),
+    validFrom: timestamp("valid_from", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    validUntil: timestamp("valid_until", { withTimezone: true }),
+    source: text("source").$type<"auto" | "manual">().notNull().default("auto"),
+    locked: boolean("locked").notNull().default(false),
+    createdAt,
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index("project_knowledge_items_project_status_idx").on(
+      table.projectId,
+      table.status,
+      table.kind,
+      table.updatedAt,
+    ),
+    index("project_knowledge_items_evidence_conv_idx").on(
+      table.evidenceConversationId,
+    ),
+  ],
+);
+
+export type CodeRefAction = "read" | "edit" | "write" | "command" | "mention";
+
+export const conversationCodeRefs = pgTable(
+  "conversation_code_refs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    messageId: text("message_id"),
+    repoRoot: text("repo_root"),
+    filePath: text("file_path").notNull(),
+    action: text("action")
+      .$type<CodeRefAction>()
+      .notNull()
+      .default("mention"),
+    toolName: text("tool_name"),
+    createdAt,
+  },
+  (table) => [
+    index("conversation_code_refs_file_idx").on(table.filePath),
+    index("conversation_code_refs_repo_file_idx").on(
+      table.repoRoot,
+      table.filePath,
+    ),
+    index("conversation_code_refs_conv_idx").on(table.conversationId),
   ],
 );

@@ -1,9 +1,10 @@
 {
-  "name": "@ai-archive/openclaw-sync",
-  "version": "2.6.0",
+  "name": "@ai-archive/local-sync",
+  "version": "2.7.0",
   "private": true,
   "type": "module",
   "bin": {
+    "ai-archive-sync": "./dist/index.cjs",
     "ai-archive-openclaw-sync": "./dist/index.cjs"
   },
   "scripts": {

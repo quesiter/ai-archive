@@ -1,6 +1,8 @@
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { adapterForLocation } from "../lib/adapters/runtime";
+import { injectTextIntoChatInput } from "../lib/context-injector";
+import { buildContextCapsule, type ContextCapsule } from "../lib/handoff";
 import { decideCaptureAction } from "../lib/capture-decision";
 import { fullCaptureResult, type CaptureReceipt } from "../lib/capture-result";
 import { createNativeConversationReader, type NativeConversation } from "../lib/native-conversation";
@@ -102,6 +104,11 @@ async function saveConversationState(state: LocalConversationState): Promise<voi
 function createFloatingIndicator(actions: {
   onRetry: () => void;
   onPause: () => Promise<void>;
+  onPackHandoff: () => Promise<ContextCapsule>;
+  onInjectHandoff: () => Promise<string>;
+  onRecallSearch: (q: string) => Promise<Array<{ title: string; excerpt: string; provider: string }>>;
+  onRecallProjects: () => Promise<Array<{ id: string; name: string }>>;
+  onInjectProjectContext: (projectId: string) => Promise<string>;
 }): FloatingIndicator {
   document.getElementById("ai-archive-floating-indicator")?.remove();
   const host = document.createElement("div");
@@ -142,6 +149,15 @@ function createFloatingIndicator(actions: {
         font-family:inherit; font-size:10.5px; font-weight:750; cursor:pointer; }
       button.action.secondary { background:#e6f4f1; color:#147461; }
       button.action:disabled { opacity:.45; cursor:not-allowed; }
+      .bridge { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(34,105,100,.12); }
+      .bridge-title { font-size: 11px; font-weight: 780; color: #17343b; margin-bottom: 6px; display:flex; justify-content:space-between; }
+      .bridge-row { display:flex; gap:6px; margin-bottom:6px; }
+      .bridge-input { flex:1; min-width:0; border:1px solid rgba(34,105,100,.22); border-radius:6px; padding:5px 7px; font-size:11px; background:#fff; color:#17343b; }
+      .bridge-note { font-size:10px; color:#60787d; margin:4px 0; min-height:14px; overflow-wrap:anywhere; }
+      .recall-list { display:flex; flex-direction:column; gap:4px; max-height:140px; overflow:auto; margin-top:4px; }
+      .recall-item { text-align:left; border:1px solid rgba(34,105,100,.14); border-radius:6px; padding:5px 7px; background:#fff; cursor:pointer; font-size:10.5px; color:#17343b; }
+      .recall-item:hover { background:#eef8f5; }
+      .recall-item strong { display:block; font-size:10.5px; color:#0a7564; }
       @media (max-width: 520px) { .shell { top: 74px; } .panel { right: 50px; width: min(282px, calc(100vw - 64px)); } }
     </style>
     <div class="shell">
@@ -157,6 +173,23 @@ function createFloatingIndicator(actions: {
           <span>上次同步</span><span class="last">-</span>
         </div>
         <div class="actions"><button class="action retry" type="button" title="补全历史消息，会滚动页面">完整采集（会滚动）</button><button class="action secondary pause" type="button">暂停本站</button></div>
+        <div class="bridge">
+          <div class="bridge-title"><span>接力与召回</span></div>
+          <div class="bridge-row">
+            <button class="action secondary pack-handoff" type="button">打包本页接力</button>
+            <button class="action secondary inject-handoff" type="button">注入胶囊</button>
+          </div>
+          <div class="bridge-row">
+            <input class="bridge-input recall-query" type="text" placeholder="搜索归档记忆..." />
+            <button class="action recall-btn" type="button">召回</button>
+          </div>
+          <div class="bridge-row">
+            <select class="bridge-input project-select"><option value="">选择项目 Context...</option></select>
+            <button class="action secondary inject-project" type="button">注入</button>
+          </div>
+          <div class="bridge-note"></div>
+          <div class="recall-list" hidden></div>
+        </div>
       </section>
       <button class="toggle" type="button" aria-label="查看知言归藏采集状态" aria-expanded="false"><span>知</span><span class="dot"></span></button>
     </div>`;
@@ -175,6 +208,15 @@ function createFloatingIndicator(actions: {
   const last = shadow.querySelector<HTMLElement>(".last")!;
   const retry = shadow.querySelector<HTMLButtonElement>(".retry")!;
   const pause = shadow.querySelector<HTMLButtonElement>(".pause")!;
+  const packHandoff = shadow.querySelector<HTMLButtonElement>(".pack-handoff")!;
+  const injectHandoff = shadow.querySelector<HTMLButtonElement>(".inject-handoff")!;
+  const recallQuery = shadow.querySelector<HTMLInputElement>(".recall-query")!;
+  const recallBtn = shadow.querySelector<HTMLButtonElement>(".recall-btn")!;
+  const projectSelect = shadow.querySelector<HTMLSelectElement>(".project-select")!;
+  const injectProject = shadow.querySelector<HTMLButtonElement>(".inject-project")!;
+  const bridgeNote = shadow.querySelector<HTMLElement>(".bridge-note")!;
+  const recallList = shadow.querySelector<HTMLElement>(".recall-list")!;
+  let projectsLoaded = false;
   let lastState: CaptureUiState = {
     status: "idle",
     message: "打开会话后自动检查变化。",
@@ -217,6 +259,83 @@ function createFloatingIndicator(actions: {
   toggle.addEventListener("click", () => {
     panel.hidden = !panel.hidden;
     toggle.setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden && !projectsLoaded) {
+      projectsLoaded = true;
+      void actions.onRecallProjects().then((projects) => {
+        projectSelect.innerHTML = `<option value="">选择项目 Context...</option>`;
+        for (const p of projects) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = p.name;
+          projectSelect.append(opt);
+        }
+      }).catch(() => {
+        projectsLoaded = false;
+      });
+    }
+  });
+  packHandoff.addEventListener("click", () => {
+    bridgeNote.textContent = "正在打包当前对话...";
+    void actions.onPackHandoff().then((capsule) => {
+      bridgeNote.textContent = `已打包：${capsule.title}（${capsule.messageCount} 条），可切到其他 AI 页点击“注入胶囊”。`;
+    }).catch((err) => {
+      bridgeNote.textContent = err instanceof Error ? err.message : "打包失败";
+    });
+  });
+  injectHandoff.addEventListener("click", () => {
+    void actions.onInjectHandoff().then((msg) => {
+      bridgeNote.textContent = msg;
+    }).catch((err) => {
+      bridgeNote.textContent = err instanceof Error ? err.message : "注入失败";
+    });
+  });
+  recallBtn.addEventListener("click", () => {
+    const q = recallQuery.value.trim();
+    if (!q) return;
+    bridgeNote.textContent = "正在检索归档...";
+    recallList.hidden = true;
+    void actions.onRecallSearch(q).then((hits) => {
+      recallList.innerHTML = "";
+      if (!hits.length) {
+        bridgeNote.textContent = "未找到匹配的归档记录。";
+        return;
+      }
+      bridgeNote.textContent = `找到 ${hits.length} 条，点击即可注入输入框：`;
+      recallList.hidden = false;
+      for (const hit of hits.slice(0, 5)) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "recall-item";
+        const strong = document.createElement("strong");
+        strong.textContent = `${hit.provider} · ${hit.title || "未命名会话"}`;
+        const span = document.createElement("span");
+        span.textContent = hit.excerpt.slice(0, 90);
+        btn.append(strong, span);
+        btn.addEventListener("click", () => {
+          const snippet = `[归档召回 · ${hit.title}]\n${hit.excerpt}`;
+          void injectTextIntoChatInput(snippet, { provider: lastState.provider as never }).then((res) => {
+            bridgeNote.textContent = res.method === "injected"
+              ? "已注入当前输入框。"
+              : res.method === "clipboard"
+                ? "未找到输入框，已复制到剪贴板。"
+                : "注入失败。";
+          });
+        });
+        recallList.append(btn);
+      }
+    }).catch((err) => {
+      bridgeNote.textContent = err instanceof Error ? err.message : "召回失败";
+    });
+  });
+  injectProject.addEventListener("click", () => {
+    const projectId = projectSelect.value;
+    if (!projectId) return;
+    bridgeNote.textContent = "正在拉取项目上下文...";
+    void actions.onInjectProjectContext(projectId).then((msg) => {
+      bridgeNote.textContent = msg;
+    }).catch((err) => {
+      bridgeNote.textContent = err instanceof Error ? err.message : "注入项目上下文失败";
+    });
   });
   retry.addEventListener("click", () => {
     actions.onRetry();
@@ -417,6 +536,62 @@ export default defineContentScript({
           indicator = createFloatingIndicator({
             onRetry: () => schedule("manual_retry", 0, { forceFull: true }),
             onPause: async () => { runDetached(togglePaused); },
+            onPackHandoff: async () => {
+              const currentAdapter = adapterForLocation(location.href);
+              if (!currentAdapter) throw new Error("当前页面未适配对话提取");
+              const scanned = await scanConversation(currentAdapter);
+              const capsule = buildContextCapsule({
+                title: scanned.title ?? document.title ?? "当前会话",
+                provider: scanned.provider,
+                messages: scanned.messages,
+              });
+              await browser.runtime.sendMessage({ type: "saveHandoffCapsule", capsule });
+              return capsule;
+            },
+            onInjectHandoff: async () => {
+              const resp = (await browser.runtime.sendMessage({
+                type: "getHandoffCapsule",
+              })) as { capsule: ContextCapsule | null };
+              if (!resp?.capsule) return "尚未打包任何接力胶囊，请先在原对话点击“打包本页接力”。";
+              const res = await injectTextIntoChatInput(resp.capsule.formattedPrompt, {
+                provider: lastPublishedState?.provider as never,
+              });
+              return res.method === "injected"
+                ? `已注入胶囊：${resp.capsule.title}`
+                : res.method === "clipboard"
+                  ? "未找到输入框，已将胶囊复制到剪贴板。"
+                  : "注入失败。";
+            },
+            onRecallSearch: async (q) => {
+              const resp = (await browser.runtime.sendMessage({
+                type: "recallSearch",
+                q,
+                limit: 6,
+              })) as { items?: Array<{ title: string; excerpt: string; provider: string }> };
+              return resp?.items ?? [];
+            },
+            onRecallProjects: async () => {
+              const resp = (await browser.runtime.sendMessage({
+                type: "recallProjects",
+              })) as { items?: Array<{ id: string; name: string }> };
+              return resp?.items ?? [];
+            },
+            onInjectProjectContext: async (projectId) => {
+              const resp = (await browser.runtime.sendMessage({
+                type: "recallProjectContext",
+                projectId,
+              })) as { projectName?: string; markdown?: string };
+              if (!resp?.markdown) return "项目上下文为空";
+              const res = await injectTextIntoChatInput(
+                `[项目上下文 · ${resp.projectName ?? ""}]\n\n${resp.markdown.slice(0, 6_000)}`,
+                { provider: lastPublishedState?.provider as never },
+              );
+              return res.method === "injected"
+                ? `已注入项目上下文：${resp.projectName ?? ""}`
+                : res.method === "clipboard"
+                  ? "未找到输入框，已复制项目上下文到剪贴板。"
+                  : "注入失败。";
+            },
           });
         }
         if (lastPublishedState) indicator.update(lastPublishedState);

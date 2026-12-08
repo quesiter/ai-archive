@@ -24,7 +24,7 @@ import {
   retryAllRecords,
   retryRecord,
 } from "../lib/outbox";
-import { packagedServerOrigin } from "../lib/packaged-origin";
+import { archiveRequest, isPackagedServer, packagedServerOrigin } from "../lib/packaged-origin";
 import { fullCaptureResult, type CaptureReceipt } from "../lib/capture-result";
 
 const AUTH_STORAGE_KEYS: Array<keyof AuthStorage> = [
@@ -145,9 +145,8 @@ function flushOutbox(force = false, targetId?: string): Promise<FlushResult> {
 async function performFlushOutbox(force = false, targetId?: string): Promise<FlushResult> {
   const previousOutcome = targetId ? captureOutcomes.get(targetId) : undefined;
   if (previousOutcome) return { sent: 0, remaining: await outboxCount(), ...previousOutcome };
-  const settings = (await browser.storage.local.get("deviceToken")) as ExtensionSettings;
-  const serverUrl = normalizedServerUrl(packagedServerOrigin());
-  if (!settings.deviceToken) {
+  const settings = await readAuthState();
+  if (!settings.deviceToken || !isPackagedServer(settings.serverUrl)) {
     return { sent: 0, remaining: await outboxCount() };
   }
   let sent = 0;
@@ -165,7 +164,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
       });
       const body = await uploadBody(record);
       const gzip = body.type !== "application/json";
-      const response = await fetch(`${serverUrl}/api/v1/captures`, {
+      const response = await archiveRequest("/api/v1/captures", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${settings.deviceToken}`,
@@ -174,8 +173,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
           "Idempotency-Key": record.id,
         },
         body,
-        signal: AbortSignal.timeout(90_000),
-      });
+      }, 90_000, true);
       if (!response.ok) {
         const payload = (await response.json().catch(() => ({}))) as {
           error?: string;
@@ -344,17 +342,37 @@ export default defineBackground(() => {
     if (message.type === "removeOutboxItem") {
       return remove(message.id).then(() => ({ ok: true }));
     }
+async function recallArchiveFetch<T = unknown>(path: string): Promise<T> {
+  const { readOnlyToken } = (await browser.storage.local.get("readOnlyToken")) as {
+    readOnlyToken?: string;
+  };
+  const token = readOnlyToken?.trim();
+  if (!token) {
+    throw new Error("请先在扩展弹窗中配置只读召回密钥（archive_ro_...）");
+  }
+  const response = await archiveRequest(
+    path,
+    { headers: { Authorization: `Bearer ${token}` } },
+    15_000,
+  );
+  const data = (await response.json()) as T & { error?: string };
+  if (!response.ok) {
+    throw new Error((data as { error?: string }).error ?? `归档查询失败 (${response.status})`);
+  }
+  return data;
+}
+
     if (message.type === "pairDevice") {
       return (async () => {
         const serverUrl = normalizedServerUrl(packagedServerOrigin());
-        const response = await fetch(`${serverUrl}/api/v1/devices/claim`, {
+        const response = await archiveRequest("/api/v1/devices/claim", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             code: message.code,
             kind: message.kind,
           }),
-        });
+        }, 15_000);
         const payload = (await response.json()) as {
           deviceId?: string;
           token?: string;
@@ -376,6 +394,30 @@ export default defineBackground(() => {
         return { ok: true, deviceId: payload.deviceId };
       })();
     }
+    if (message.type === "saveHandoffCapsule") {
+      return browser.storage.local
+        .set({ contextCapsule: message.capsule })
+        .then(() => ({ ok: true }));
+    }
+    if (message.type === "getHandoffCapsule") {
+      return browser.storage.local
+        .get("contextCapsule")
+        .then((res) => ({ capsule: res.contextCapsule ?? null }));
+    }
+    if (message.type === "recallSearch") {
+      const qs = new URLSearchParams({
+        q: message.q,
+        mode: "hybrid",
+        limit: String(message.limit ?? 8),
+      });
+      return recallArchiveFetch(`/api/v1/search/messages?${qs.toString()}`);
+    }
+    if (message.type === "recallProjects") {
+      return recallArchiveFetch("/api/v1/projects?archived=false&limit=30");
+    }
+    if (message.type === "recallProjectContext") {
+      return recallArchiveFetch(`/api/v1/projects/${encodeURIComponent(message.projectId)}/context`);
+    }
     return undefined;
   });
 
@@ -384,24 +426,17 @@ export default defineBackground(() => {
   startDeviceHeartbeat();
   void (async () => {
     const packagedUrl = normalizedServerUrl(packagedServerOrigin());
-    const settings = (await readAuthState()) as Partial<AuthStorage>;
-    if (settings.deviceToken && settings.serverUrl) {
-      let storedUrl = "";
-      try {
-        storedUrl = normalizedServerUrl(settings.serverUrl);
-      } catch {
-        // A malformed legacy address is treated as a server change.
-      }
-      if (storedUrl !== packagedUrl) {
-        await clearAuthState();
-        await setStatus({
-          status: "failed",
-          message: "归档服务地址已更新，请使用新的配对码重新配对",
-          updatedAt: new Date().toISOString(),
-        });
-        return;
-      }
-    } else if (settings.deviceToken) {
+    const settings = await readAuthState();
+    if (settings.deviceToken && settings.serverUrl && !isPackagedServer(settings.serverUrl)) {
+      await clearAuthState();
+      await setStatus({
+        status: "failed",
+        message: "归档服务地址已更新，请使用新的配对码重新配对",
+        updatedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    if (settings.deviceToken && (!settings.serverUrl || settings.serverUrl !== packagedUrl)) {
       await writeAuthState({
         serverUrl: packagedUrl,
         deviceId: settings.deviceId ?? "",

@@ -1,4 +1,4 @@
-import { and, count, desc, gte, isNull, sql } from "drizzle-orm";
+import { and, count, desc, eq, gte, isNull, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db.js";
 import { requireWebUser } from "../http.js";
@@ -351,7 +351,8 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/dashboard", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = (request.query ?? {}) as {
       includeOrganization?: string;
       includeTextStats?: string;
@@ -368,9 +369,9 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       captures24h,
       recentReports,
     ] = await Promise.all([
-      db.select({ value: count() }).from(projects),
-      db.select({ value: count() }).from(tags),
-      db.select({ value: count() }).from(devices).where(isNull(devices.revokedAt)),
+      db.select({ value: count() }).from(projects).where(eq(projects.userId, user.id)),
+      db.select({ value: count() }).from(tags).where(eq(tags.userId, user.id)),
+      db.select({ value: count() }).from(devices).where(and(eq(devices.userId, user.id), isNull(devices.revokedAt))),
       includeOrganization ? loadDashboardOrganization() : Promise.resolve(null),
       includeTextStats ? loadDashboardTextStats() : Promise.resolve(null),
       db
@@ -389,6 +390,7 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
           createdAt: reports.createdAt,
         })
         .from(reports)
+        .where(eq(reports.userId, user.id))
         .orderBy(desc(reports.createdAt))
         .limit(5),
     ]);

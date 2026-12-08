@@ -17,7 +17,7 @@ describe("persistent web sessions", () => {
   it("extends existing sessions to 90 days and refreshes the browser expiry", async () => {
     mocks.rows = [{ id: "admin", username: "admin", sessionId: "session", expiresAt: new Date(Date.now() + 30 * 86400000) }];
     const renew = vi.fn();
-    expect(await authenticateWebSession("token", renew)).toEqual({ id: "admin", username: "admin" });
+    expect(await authenticateWebSession("token", renew)).toEqual({ id: "admin", username: "admin", displayName: null, role: "admin" });
     const expiry = mocks.set.mock.calls[0]![0].expiresAt as Date;
     expect(expiry.getTime() - Date.now()).toBeGreaterThan(WEB_SESSION_MAX_AGE * 1000 - 1000);
     expect(renew).toHaveBeenCalledWith(expiry);

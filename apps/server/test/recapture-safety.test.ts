@@ -26,7 +26,7 @@ function fixture() {
     const text = strings.join("$").replace(/\s+/g, " ").trim();
     if (text.startsWith("select pg_advisory")) return [];
     if (text.startsWith("with attempted_results")) { safetyReads++; return [safety]; }
-    if (text.startsWith("select device_id from recapture_jobs")) return [{ device_id: deviceId }];
+    if (text.startsWith("select device_id from recapture_jobs") || text.startsWith("select j.device_id from recapture_jobs")) return [{ device_id: deviceId }];
     if (text.startsWith("select * from recapture_jobs")) return [job];
     if (text.startsWith("select id from devices")) return [{ id: deviceId }];
     if (text.startsWith("select id from recapture_jobs")) return [];

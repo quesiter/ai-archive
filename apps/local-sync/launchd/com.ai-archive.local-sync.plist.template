@@ -3,7 +3,7 @@
 <plist version="1.0">
   <dict>
     <key>Label</key>
-    <string>com.ai-archive.openclaw-sync</string>
+    <string>com.ai-archive.local-sync</string>
     <key>ProgramArguments</key>
     <array>
       <string>__NODE__</string>
@@ -26,8 +26,8 @@
     <key>ProcessType</key>
     <string>Background</string>
     <key>StandardOutPath</key>
-    <string>__LOG_DIR__/openclaw-sync.log</string>
+    <string>__LOG_DIR__/local-sync.log</string>
     <key>StandardErrorPath</key>
-    <string>__LOG_DIR__/openclaw-sync.error.log</string>
+    <string>__LOG_DIR__/local-sync.error.log</string>
   </dict>
 </plist>

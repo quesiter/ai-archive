@@ -64,7 +64,7 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const input = LoginSchema.parse(request.body);
       const result = await login(input);
       setWebSessionCookie(reply, result.token, result.expiresAt);
-      return { user: { username: input.username }, expiresAt: result.expiresAt };
+      return { user: result.user, expiresAt: result.expiresAt };
     } catch {
       request.log.warn("administrator login rejected");
       return reply.code(401).send({ error: "Invalid username, password, or TOTP code" });

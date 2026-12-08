@@ -31,10 +31,10 @@ describe("UUID route parameter validation", () => {
   beforeAll(async () => {
     const { buildApp } = await import("../src/app.js");
     app = await buildApp();
-  });
+  }, 30_000);
 
   afterAll(async () => {
-    await app.close();
+    await app?.close();
   });
 
   const invalidRoutes: Array<["GET" | "POST" | "PUT" | "PATCH" | "DELETE", string]> = [

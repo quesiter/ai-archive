@@ -26,7 +26,7 @@ EXPECTED_FILES = {
 
 
 def current_version() -> str:
-    package = json.loads((ROOT / "apps" / "openclaw-sync" / "package.json").read_text(encoding="utf-8"))
+    package = json.loads((ROOT / "apps" / "local-sync" / "package.json").read_text(encoding="utf-8"))
     return f"V{package['version']}"
 
 
@@ -130,7 +130,7 @@ def input_files() -> dict[str, Path]:
         )
     return {
         "AI-Archive-Sync.command": ROOT / "scripts" / "AI-Archive-Sync.command",
-        "openclaw-sync.cjs": ROOT / "apps" / "openclaw-sync" / "dist" / "index.cjs",
+        "openclaw-sync.cjs": ROOT / "apps" / "local-sync" / "dist" / "index.cjs",
         "README-MACOS-SYNC.md": macos_guides[0],
     }
 
@@ -139,7 +139,7 @@ def build_sync_agent() -> None:
     command = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm")
     if command is None:
         raise FileNotFoundError("pnpm is required to build the current sync agent")
-    for package in ("@ai-archive/contracts", "@ai-archive/openclaw-sync"):
+    for package in ("@ai-archive/contracts", "@ai-archive/local-sync"):
         subprocess.run([command, "--filter", package, "build"], cwd=ROOT, check=True)
 
 

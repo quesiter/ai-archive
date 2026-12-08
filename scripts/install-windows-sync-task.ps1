@@ -12,7 +12,7 @@ if ([string]::IsNullOrWhiteSpace($RunnerPath)) {
 $RunnerPath = (Resolve-Path -LiteralPath $RunnerPath).Path
 if (-not $AgentPath) {
   $AgentPath = Join-Path (Split-Path -Parent $RunnerPath) "openclaw-sync.cjs"
-  if (-not (Test-Path -LiteralPath $AgentPath)) { $AgentPath = Join-Path $PSScriptRoot "..\apps\openclaw-sync\dist\index.cjs" }
+  if (-not (Test-Path -LiteralPath $AgentPath)) { $AgentPath = Join-Path $PSScriptRoot "..\apps\local-sync\dist\index.cjs" }
 }
 $AgentPath = (Resolve-Path -LiteralPath $AgentPath).Path
 

@@ -51,7 +51,7 @@ export async function captureRoutes(app: FastifyInstance): Promise<void> {
     }
     try {
       const startedAt = Date.now();
-      const result = await ingestCapture(request.body, device.id, idempotencyKey);
+      const result = await ingestCapture(request.body, device.id, idempotencyKey, undefined, device.userId);
       const durationMs = Date.now() - startedAt;
       if (durationMs >= 1_000) {
         const bodyObj = request.body as Record<string, unknown> | null;

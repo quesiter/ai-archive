@@ -112,6 +112,50 @@ describe("segment and virtual-list behavior", () => {
     expect(messages.map((message) => message.externalMessageId)).toEqual([undefined, "answer-id"]);
   });
 
+  it("finds the conversation when a preceding main landmark contains only the composer", async () => {
+    document.body.innerHTML = `<main><div data-composer-body>
+      <p data-markdown-text-style="user-message">Unsaved draft</p>
+    </div></main><div role="main" id="thread">
+      <div data-content-search-unit-key="fallback-turn-0:0:user" data-content-search-message-ids="question-id">Question</div>
+      <div data-chatgpt-search-unit-key="fallback-turn-0:2:assistant" data-chatgpt-search-message-ids="answer-id">
+        <p>Answer</p><table><tbody><tr><td>Authored table</td></tr></tbody></table>
+      </div>
+    </div>`;
+    vi.stubGlobal("location", new URL("https://chatgpt.com/c/session"));
+    try {
+      const runtime = createAdapterRuntime(adapterDefinitions[0]!);
+      expect(runtime.getConversationRoot()?.id).toBe("thread");
+      expect(await lightweightConversationFingerprint(runtime)).toMatchObject({ messageCount: 2, lastMessageRole: "assistant" });
+      const messages = runtime.extractVisibleMessages();
+      expect(messages.map(message => [message.role, message.externalMessageId])).toEqual([
+        ["user", "question-id"], ["assistant", "answer-id"],
+      ]);
+      expect(messages[1]?.segments[0]?.content).toContain("Authored table");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("falls back to rendered ChatGPT message bodies and excludes the composer", () => {
+    document.body.innerHTML = `<main>
+      <div data-markdown-text-style="user-message">Question</div>
+      <div data-markdown-text-style="assistant-message"><p>Answer</p></div>
+      <div data-composer-body><p data-markdown-text-style="user-message">Draft</p></div>
+    </main>`;
+    const runtime = createAdapterRuntime(adapterDefinitions[0]!);
+    expect(runtime.extractVisibleMessages().map(message => [message.role, message.segments[0]?.content])).toEqual([
+      ["user", "Question"], ["assistant", "Answer"],
+    ]);
+
+    document.body.innerHTML = `<main>
+      <article data-turn="assistant"><div data-markdown-text-style="assistant-message">First part</div>
+        <div data-markdown-text-style="assistant-message">Second part</div></article>
+    </main>`;
+    const messages = runtime.extractVisibleMessages();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.segments[0]?.content).toContain("Second part");
+  });
+
   it.each(["data-testid", "id"])("recognizes ChatGPT %s turns with accessibility speaker headings only", (attribute) => {
     document.body.innerHTML = `<aside><p>Sidebar conversation title</p></aside><main>
       <article ${attribute}="conversation-turn-7"><h6 class="sr-only">ChatGPT said:</h6><div class="markdown"><p>Previous answer</p></div><button>Copy</button></article>

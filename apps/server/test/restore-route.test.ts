@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../src/http.js", () => ({
   requireWebUser: vi.fn(async () => true),
+  requireAdminUser: vi.fn(async () => true),
 }));
 
 vi.mock("../src/db.js", () => ({

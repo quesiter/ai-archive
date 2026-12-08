@@ -1,7 +1,7 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { scanCodexHistoryLineage, uploadCodexHistoryLineage } from "../apps/openclaw-sync/src/codex-history-lineage.js";
+import { scanCodexHistoryLineage, uploadCodexHistoryLineage } from "../apps/local-sync/src/codex-history-lineage.js";
 
 async function main() {
   const args = process.argv.slice(2);

@@ -103,7 +103,7 @@ V2.3.3 的 Codex 历史父子关系补齐无需完整正文重建。先升级服
 | Codex | `$HOME/.codex` |
 | OpenClaw | `$HOME/.openclaw` |
 | Claude Code | `$HOME/.claude/projects`，另加入已存在的 `$HOME/.config/claude/projects` |
-| 服务端 | `https://ai-archive.gyee.tech:18443` |
+| 服务端 | 新配对默认使用 `https://chatarchive.gyee.tech:18447`，升级沿用原配置 |
 | 配置 | `$HOME/.config/ai-archive/openclaw-sync.json` |
 | 状态 | 同目录 `openclaw-sync-state.json` |
 | 状态页 | 同目录 `sync-status.html`，运行或单次扫描后生成，可在本机浏览器查看最近检查、成功同步及跳过文件数 |

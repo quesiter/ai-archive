@@ -1,4 +1,5 @@
 import type { CapturePayloadV1, DeviceKind, Provider } from "@ai-archive/contracts";
+import type { ContextCapsule } from "./handoff";
 import type { NativeConversationReadDiagnostic } from "./native-conversation";
 
 export type ExtensionMessage =
@@ -22,7 +23,12 @@ export type ExtensionMessage =
     }
   | { type: "manualCapture" }
   | { type: "forceFullCapture"; reason: "incremental_base_mismatch" }
-  | { type: "getContentState" };
+  | { type: "getContentState" }
+  | { type: "recallSearch"; q: string; limit?: number }
+  | { type: "recallProjects" }
+  | { type: "recallProjectContext"; projectId: string }
+  | { type: "saveHandoffCapsule"; capsule: ContextCapsule }
+  | { type: "getHandoffCapsule" };
 
 export interface CaptureUiState {
   status:
@@ -60,5 +66,6 @@ export interface ExtensionSettings {
   lastManualCapture?: CaptureUiState;
   nativeReadDiagnostic?: NativeConversationReadDiagnostic & { updatedAt: string };
   authRevoked?: boolean;
+  readOnlyToken?: string;
   batchStatus?: { message: string; jobId?: string; updatedAt: string };
 }

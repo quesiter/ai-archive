@@ -15,7 +15,7 @@ function Get-DefaultValue([string]$Name, [string]$Fallback) {
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $portableAgent = Join-Path $scriptDir "openclaw-sync.cjs"
-$repoAgent = Join-Path (Split-Path -Parent $scriptDir) "apps\openclaw-sync\dist\index.cjs"
+$repoAgent = Join-Path (Split-Path -Parent $scriptDir) "apps\local-sync\dist\index.cjs"
 
 if (Test-Path -LiteralPath $portableAgent) {
   $agent = $portableAgent

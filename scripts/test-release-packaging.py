@@ -41,7 +41,7 @@ class PackagingFixture:
             self.write(name, b"source\n")
         self.write("package.json", b'{"version":"1.0.0"}')
         self.write("apps/extension/package.json", b'{"version":"1.2.3"}')
-        self.write("apps/openclaw-sync/package.json", b'{"version":"1.4.5"}')
+        self.write("apps/local-sync/package.json", b'{"version":"1.4.5"}')
         self.chrome_files = {
             "manifest.json": json.dumps({"version": "1.2.3", "permissions": ["tabs"]}).encode(),
             "background.js": b"current chrome background",
@@ -52,7 +52,7 @@ class PackagingFixture:
         }
         for name, content in self.chrome_files.items():
             self.write("apps/extension/.output/chrome-mv3/" + name, content)
-        self.write("apps/openclaw-sync/dist/index.cjs", b"current sync")
+        self.write("apps/local-sync/dist/index.cjs", b"current sync")
         self.windows_files = {
             "openclaw-sync.cjs": b"current sync",
             "sync-local-windows.bat": b"@echo off\r\n",
@@ -159,7 +159,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
             nas.build(self.output)
 
     def test_stale_sync_binary_or_each_launcher_and_guide_is_rejected(self):
-        sources = ["apps/openclaw-sync/dist/index.cjs", "scripts/AI-Archive-Sync.command",
+        sources = ["apps/local-sync/dist/index.cjs", "scripts/AI-Archive-Sync.command",
                    "docs/11-Windows本地同步代理.md", "docs/12-macOS本地同步代理.md",
                    "scripts/sync-local-windows-portable.bat"]
         sources += ["scripts/" + name for name in self.windows_files if name.endswith(".ps1")]
@@ -250,7 +250,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
         with patch.object(macos.shutil, "which", return_value="pnpm"), patch.object(macos.subprocess, "run") as run:
             macos.build_sync_agent()
         self.assertEqual([call.args[0][2] for call in run.call_args_list],
-                         ["@ai-archive/contracts", "@ai-archive/openclaw-sync"])
+                         ["@ai-archive/contracts", "@ai-archive/local-sync"])
         self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
 

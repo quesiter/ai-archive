@@ -45,7 +45,7 @@ describe("read-only archive tokens", () => {
     app.post("/api/v1/search/rebuild", async (request,reply) => requireWebUser(request,reply));
     const headers = { authorization:"Bearer archive_ro_sample", cookie:"archive_session=valid" };
     try {
-      expect((await app.inject({url:"/api/v1/conversations",headers})).json()).toEqual({id:"owner",username:"reader"});
+      expect((await app.inject({url:"/api/v1/conversations",headers})).json()).toEqual({id:"owner",username:"reader",displayName:null,role:"admin"});
       for (const url of ["/api/v1/tasks","/api/v1/access-tokens"]) {
         expect((await app.inject({url,headers})).statusCode).toBe(403);
       }

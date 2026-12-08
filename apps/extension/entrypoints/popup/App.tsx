@@ -9,6 +9,7 @@ import type {
 import { activeTabState, PAGE_RECONNECT_MESSAGE, type CurrentTabState } from "../../lib/current-tab";
 import {
   packagedServerOrigin,
+  packagedServerOrigins,
   serverPermissionPattern,
 } from "../../lib/packaged-origin";
 
@@ -31,16 +32,22 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [pending, setPending] = useState(0);
   const [retrying, setRetrying] = useState(false);
+  const [needsArchivePermissions, setNeedsArchivePermissions] = useState(false);
+  const [roTokenInput, setRoTokenInput] = useState("");
 
   async function reload(): Promise<void> {
     const [stored, current, queued] = await Promise.all([
-      browser.storage.local.get(["deviceToken", "deviceName", "authRevoked", "pausedHosts", "lastStatus"]) as Promise<ExtensionSettings>,
+      browser.storage.local.get(["deviceToken", "deviceName", "authRevoked", "pausedHosts", "lastStatus", "readOnlyToken"]) as Promise<ExtensionSettings>,
       activeTabState(),
       browser.runtime.sendMessage({ type: "getOutboxCount" } satisfies ExtensionMessage) as Promise<number>,
     ]);
     setSettings(stored);
+    setRoTokenInput(stored.readOnlyToken ?? "");
     setTab(current);
     setPending(queued);
+    const origins = packagedServerOrigins();
+    setNeedsArchivePermissions(Boolean(stored.deviceToken && origins.length > 1 &&
+      !await browser.permissions.contains({ origins: origins.map(serverPermissionPattern) })));
   }
 
   useEffect(() => {
@@ -59,9 +66,8 @@ export default function App() {
     setMessage("");
     try {
       if (!serverUrl) throw new Error("此扩展包没有配置归档服务器地址，请重新构建扩展");
-      const originPattern = serverPermissionPattern(serverUrl);
       const granted = await browser.permissions.request({
-        origins: [originPattern, ...captureOrigins.filter(origin => origin === `https://${tab.hostname}/*`)],
+        origins: [...packagedServerOrigins().map(serverPermissionPattern), ...captureOrigins.filter(origin => origin === `https://${tab.hostname}/*`)],
       });
       if (!granted) throw new Error("需要授权访问归档服务器");
       await browser.runtime.sendMessage({
@@ -76,6 +82,16 @@ export default function App() {
       setMessage(errorLabel(error));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function authorizeArchiveEntries() {
+    try {
+      const granted = await browser.permissions.request({ origins: packagedServerOrigins().map(serverPermissionPattern) });
+      setMessage(granted ? "已授权直连与备用入口，无需重新配对。" : "仍可使用已授权的入口。");
+      await reload();
+    } catch (error) {
+      setMessage(errorLabel(error));
     }
   }
 
@@ -155,6 +171,7 @@ export default function App() {
         </form>
       ) : (
         <>
+          {needsArchivePermissions && <button type="button" onClick={() => void authorizeArchiveEntries()}>授权直连与备用入口</button>}
           <section className={`status ${status.status}`}>
             <div className="status-dot" />
             <div><strong>{({idle:"待机",checking:"检查变化",waiting:"等待生成",skipped:"内容未变化",scanning:"正在采集",queued:"等待上传",syncing:"正在同步",complete:"完整归档",partial:"部分归档",failed:"同步失败"} as Record<string,string>)[status.status]}</strong><p>{status.message}</p><small>{status.provider && `${siteLabel(status.provider)} · `}{status.captureMode === "append" ? "增量 · " : status.captureMode === "full" ? "快照 · " : ""}{new Date(status.updatedAt).toLocaleString()}</small></div>
@@ -162,6 +179,22 @@ export default function App() {
           {status.status === "partial" && <p className="message">未完整原因：{status.incompleteReason || "此次采集未记录具体原因，请重新完整采集以获取诊断。"}</p>}
           <section className="current"><h2>当前页面</h2>{tab.connectionError ? <><p>{tab.connectionError}</p><div className="actions">{tab.siteAuthorized ? <button onClick={() => void refreshPage()}>刷新当前页面</button> : <button disabled={busy} onClick={() => void authorizeCurrentSite()}>授权本站并刷新</button>}</div></> : tab.supported ? <><p><strong>{siteLabel(tab.provider)} · 已授权{paused ? " · 已暂停" : ""}</strong><span className="conversation-title">{tab.title || "标题将在采集时从首个问题生成"}</span>{tab.sessionId ? <code>{tab.sessionId}</code> : <span>请先打开一条已有的对话，等待会话加载完成。</span>}</p><div className="actions"><button disabled={busy || !tab.sessionId || paused} onClick={() => void manualCapture()}>完整采集（会滚动）</button></div></> : <p className="muted">当前页面不在支持列表中</p>}</section>
           <footer><span>待上传 {pending} 条</span><button className="link" disabled={retrying || !pending} onClick={() => void retryUpload()}>{retrying ? "正在重试…" : "重试上传"}</button></footer>
+          <details style={{ marginTop: 8, fontSize: 12 }}>
+            <summary style={{ cursor: "pointer", color: "#147461" }}>浮窗归档召回密钥（可选）</summary>
+            <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+              <input
+                type="password"
+                placeholder="archive_ro_..."
+                value={roTokenInput}
+                onChange={(e) => setRoTokenInput(e.target.value)}
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button
+                type="button"
+                onClick={() => void browser.storage.local.set({ readOnlyToken: roTokenInput.trim() || undefined }).then(() => setMessage("已保存只读召回密钥"))}
+              >保存</button>
+            </div>
+          </details>
         </>
       )}
       <footer><a href={`${serverOrigin}/recapture`} target="_blank" rel="noreferrer">管理批量补采</a><button className="link" onClick={() => void browser.runtime.openOptionsPage()}>站点权限与扩展设置</button></footer>

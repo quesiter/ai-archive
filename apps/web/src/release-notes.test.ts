@@ -39,8 +39,12 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-11-30",version:"V2.6.0",title:"项目整理任务刷新修复"});
-    for (const topic of ["立即刷新", "45 秒", "隐藏标签页", "窄屏"]) expect(releaseNotes[0]!.body).toContain(topic);
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-08",version:"V2.7.0",title:"家庭多用户隔离、加密 MCP/Skill 接入与产品演进"});
+    const decemberSecond = releaseNotes.find(note => note.date === "2026-12-02")!;
+    expect(decemberSecond).toMatchObject({version:"V2.6.3",title:"归档主备入口与登录按钮"});
+    const novemberThirtieth = releaseNotes.find(note => note.date === "2026-11-30")!;
+    expect(novemberThirtieth).toMatchObject({version:"V2.6.0",title:"项目整理任务刷新修复"});
+    for (const topic of ["立即刷新", "45 秒", "隐藏标签页", "窄屏"]) expect(novemberThirtieth.body).toContain(topic);
     const novemberTwentySeventh = releaseNotes.find(note => note.date === "2026-11-27")!;
     expect(novemberTwentySeventh).toMatchObject({version:"V2.5.9",title:"界面体验与大规模归档性能优化"});
     for (const topic of ["七个指标排成单行", "0037", "按需请求"]) expect(novemberTwentySeventh.body).toContain(topic);

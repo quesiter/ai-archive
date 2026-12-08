@@ -1,6 +1,6 @@
 import type { RecaptureNext } from "@ai-archive/contracts";
 import { BatchRecaptureHttpError, createBatchRunner, type BatchRunnerState, type BatchSafetyState } from "./batch-capture";
-import { packagedServerOrigin } from "./packaged-origin";
+import { archiveRequest, isPackagedServer } from "./packaged-origin";
 
 export function startBatchBackground() {
   // Incognito split contexts share local storage with the regular extension.
@@ -35,15 +35,15 @@ export function startBatchBackground() {
     now: Date.now,
   });
   async function request(path: string, body: unknown) {
-    const { deviceToken } = await browser.storage.local.get("deviceToken");
-    if (!deviceToken) {
+    const { deviceToken, serverUrl } = await browser.storage.local.get(["deviceToken", "serverUrl"]);
+    if (!deviceToken || !isPackagedServer(serverUrl)) {
       if (path === "report") throw new BatchRecaptureHttpError("批量补采设备未配对，请重新配对后继续上报", 401);
       return { job: null, task: null };
     }
-    const response = await fetch(`${packagedServerOrigin()}/api/v1/recapture/${path}`, {
+    const response = await archiveRequest(`/api/v1/recapture/${path}`, {
       method: "POST", headers: { Authorization: `Bearer ${deviceToken}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body), signal: AbortSignal.timeout(15_000),
-    });
+      body: JSON.stringify(body),
+    }, 15_000);
     const data = await response.json();
     if (!response.ok) throw new BatchRecaptureHttpError(response.status === 401 ? "批量补采设备授权失效，请重新配对" : data.error ?? "批量补采连接中断", response.status);
     return data;

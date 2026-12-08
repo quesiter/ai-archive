@@ -61,13 +61,13 @@ if ($BuildFromSource) {
     if (-not $pnpm) { throw "pnpm is required for a source build." }
     Invoke-Checked $pnpm.Source @("install")
     Invoke-Checked $pnpm.Source @("--filter", "@ai-archive/contracts", "build")
-    Invoke-Checked $pnpm.Source @("--filter", "@ai-archive/openclaw-sync", "build")
+    Invoke-Checked $pnpm.Source @("--filter", "@ai-archive/local-sync", "build")
   } finally { Pop-Location }
 }
 
 if (-not (Test-Path -LiteralPath $AgentPath)) { throw "Sync agent was not found: $AgentPath" }
 $AgentPath = (Resolve-Path -LiteralPath $AgentPath).Path
-$serverUrl = Get-EnvDefault "AI_ARCHIVE_SERVER" "https://ai-archive.cuizhaoyang.cn"
+$serverUrl = Get-EnvDefault "AI_ARCHIVE_SERVER" "https://chatarchive.gyee.tech:18447"
 $configPath = Get-EnvDefault "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
 $openClawRoot = Get-EnvDefault "AI_ARCHIVE_OPENCLAW_ROOT" (Join-Path $env:USERPROFILE ".openclaw")
 $codexRoot = Get-EnvDefault "AI_ARCHIVE_CODEX_ROOT" (Join-Path $env:USERPROFILE ".codex")

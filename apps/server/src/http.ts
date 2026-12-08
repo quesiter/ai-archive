@@ -1,9 +1,17 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { db } from "./db.js";
-import { sql } from "drizzle-orm";
-import { sha256 } from "./services/crypto.js";
+import type { UserRole } from "./schema.js";
 import { config } from "./config.js";
 import { authenticateDevice, authenticateWebSession, WEB_SESSION_MAX_AGE } from "./services/auth.js";
+import {
+  authenticateReadOnlyAccessRequest,
+  type ReadOnlyAccessContext,
+} from "./services/access-tokens.js";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    readOnlyAccess?: ReadOnlyAccessContext;
+  }
+}
 
 export const SESSION_COOKIE = "archive_session";
 export function setWebSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
@@ -15,13 +23,35 @@ export function setWebSessionCookie(reply: FastifyReply, token: string, expiresA
 const SAFE_WEB_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 const READ_ONLY_ARCHIVE_ROUTES = new Set([
-  "/api/v1/conversations",
-  "/api/v1/conversations/:id",
-  "/api/v1/conversations/:id/evidence",
-  "/api/v1/search/messages",
-  "/api/v1/reports",
-  "/api/v1/reports/:id",
+  "GET /api/v1/conversations",
+  "GET /api/v1/conversations/:id",
+  "GET /api/v1/conversations/:id/evidence",
+  "GET /api/v1/search/messages",
+  "POST /api/v1/search/ask",
+  "GET /api/v1/projects",
+  "GET /api/v1/projects/:id/context",
+  "GET /api/v1/projects/:id/knowledge",
+  "GET /api/v1/code-refs",
+  "GET /api/v1/reports",
+  "GET /api/v1/reports/:id",
 ]);
+
+const READ_ONLY_RATE_LIMIT_MAX = 60;
+const READ_ONLY_RATE_WINDOW_MS = 60_000;
+const readOnlyRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkReadOnlyRateLimit(tokenId: string): boolean {
+  const now = Date.now();
+  const bucket = readOnlyRateBuckets.get(tokenId);
+  if (!bucket || bucket.resetAt <= now) {
+    if (readOnlyRateBuckets.size > 2_000) readOnlyRateBuckets.clear();
+    readOnlyRateBuckets.set(tokenId, { count: 1, resetAt: now + READ_ONLY_RATE_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= READ_ONLY_RATE_LIMIT_MAX) return false;
+  bucket.count += 1;
+  return true;
+}
 
 export function bearerToken(request: FastifyRequest): string | undefined {
   const header = request.headers.authorization;
@@ -46,6 +76,7 @@ export function isAllowedWebMutation(input: {
   origin?: string | string[] | undefined;
   referer?: string | string[] | undefined;
   secFetchSite?: string | string[] | undefined;
+  requestOrigin?: string | undefined;
 }): boolean {
   if (SAFE_WEB_METHODS.has(input.method.toUpperCase())) return true;
   const fetchSite = Array.isArray(input.secFetchSite)
@@ -53,7 +84,8 @@ export function isAllowedWebMutation(input: {
     : input.secFetchSite;
   if (fetchSite === "cross-site") return false;
   const claimedOrigin = headerOrigin(input.origin) ?? headerOrigin(input.referer);
-  return claimedOrigin === config.appOrigin;
+  const requestOrigin = input.requestOrigin ?? config.appOrigin;
+  return claimedOrigin === requestOrigin && config.appOrigins.has(requestOrigin);
 }
 
 export async function requireSameOrigin(
@@ -66,6 +98,9 @@ export async function requireSameOrigin(
       origin: request.headers.origin,
       referer: request.headers.referer,
       secFetchSite: request.headers["sec-fetch-site"],
+      requestOrigin: config.appOrigins.size > 1
+        ? `${request.protocol}://${request.host.toLowerCase()}`
+        : config.appOrigin,
     })
   ) {
     return true;
@@ -74,24 +109,69 @@ export async function requireSameOrigin(
   return false;
 }
 
+function hasReadOnlyCredentials(request: FastifyRequest): boolean {
+  if (
+    request.headers["x-archive-key-id"] ||
+    request.headers["x-archive-timestamp"] ||
+    request.headers["x-archive-nonce"] ||
+    request.headers["x-archive-signature"]
+  ) {
+    return true;
+  }
+  const token = bearerToken(request);
+  return Boolean(token?.startsWith("archive_ro_"));
+}
+
+export interface AuthenticatedWebUser {
+  id: string;
+  username: string;
+  displayName?: string | null;
+  role?: UserRole;
+}
+
+export function userIdOf(user: unknown): string | undefined {
+  return user && typeof user === "object" && "id" in user && typeof (user as { id?: unknown }).id === "string"
+    ? (user as { id: string }).id
+    : undefined;
+}
+
 export async function requireWebUser(
   request: FastifyRequest,
   reply: FastifyReply,
-): Promise<{ id: string; username: string } | null> {
-  const accessToken = bearerToken(request);
-  if (accessToken?.startsWith("archive_ro_")) {
-    if (request.method !== "GET" || !READ_ONLY_ARCHIVE_ROUTES.has(request.routeOptions.url ?? "")) {
-      await reply.code(403).send({ error: "此令牌仅可读取归档会话、消息搜索和报告" });
+): Promise<AuthenticatedWebUser | null> {
+  if (hasReadOnlyCredentials(request)) {
+    const routeKey = `${request.method.toUpperCase()} ${request.routeOptions.url ?? ""}`;
+    if (!READ_ONLY_ARCHIVE_ROUTES.has(routeKey)) {
+      await reply.code(403).send({ error: "此只读访问密钥无权访问该接口" });
       return null;
     }
-    const [owner] = await db.execute<{
-      id: string;
-      username: string;
-    }>(sql`select u.id,u.username from archive_access_tokens t
-      join users u on u.id=t.user_id where t.token_hash=${sha256(accessToken)}`);
-    if (owner) return owner;
-    await reply.code(401).send({ error: "只读令牌无效" });
-    return null;
+  }
+  const roAuth = await authenticateReadOnlyAccessRequest(request);
+  if (roAuth) {
+    if ("error" in roAuth) {
+      await reply.code(roAuth.statusCode).send({ error: roAuth.error });
+      return null;
+    }
+    if (!checkReadOnlyRateLimit(roAuth.context.tokenId)) {
+      await reply.code(429).send({ error: "只读访问频率超出限制，请稍后重试" });
+      return null;
+    }
+    if (roAuth.context.allowedProjectIds) {
+      const allowed = new Set(roAuth.context.allowedProjectIds);
+      const params = (request.params as Record<string, unknown> | null) ?? {};
+      const query = (request.query as Record<string, unknown> | null) ?? {};
+      const body = (request.body as Record<string, unknown> | null) ?? {};
+      const routeUrl = request.routeOptions.url ?? "";
+      const projectId = routeUrl.startsWith("/api/v1/projects/:id")
+        ? params.id
+        : query.projectId ?? body.projectId;
+      if (typeof projectId === "string" && projectId && !allowed.has(projectId)) {
+        await reply.code(403).send({ error: "此只读访问密钥无权访问该项目" });
+        return null;
+      }
+    }
+    request.readOnlyAccess = roAuth.context;
+    return roAuth.context.user;
   }
   const token = request.cookies[SESSION_COOKIE];
   const user = await authenticateWebSession(token, (expiresAt) => {
@@ -105,10 +185,23 @@ export async function requireWebUser(
   return user;
 }
 
+export async function requireAdminUser(
+  request: FastifyRequest,
+  reply: FastifyReply,
+): Promise<AuthenticatedWebUser | null> {
+  const user = await requireWebUser(request, reply);
+  if (!user) return null;
+  if (request.readOnlyAccess || user.role !== "admin") {
+    await reply.code(403).send({ error: "需要管理员权限" });
+    return null;
+  }
+  return user;
+}
+
 export async function requireDevice(
   request: FastifyRequest,
   reply: FastifyReply,
-): Promise<{ id: string; name: string; kind: string } | null> {
+): Promise<{ id: string; name: string; kind: string; userId: string | null } | null> {
   const device = await authenticateDevice(bearerToken(request));
   if (!device) {
     await reply.code(401).send({ error: "Valid device token required" });

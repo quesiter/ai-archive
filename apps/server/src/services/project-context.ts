@@ -14,6 +14,7 @@ import {
 import { completeStructured } from "./llm.js";
 import { redactForCloud } from "./redaction.js";
 import { loadAnalysisMaterials } from "./analysis-materials.js";
+import { listProjectKnowledge } from "./project-knowledge.js";
 
 const ContextResponseSchema = z.object({
   currentContextMarkdown: z.string().min(1).max(80_000),
@@ -202,6 +203,35 @@ export async function generateProjectContext(
         `- [${markdownLabel(item.title)}](${conversationHref(item.conversationId)}) · ${markdownLabel(item.provider)} · ${dateKey(item.capturedAt)}`,
     )
     .join("\n");
+  const activeKnowledge = await listProjectKnowledge(projectId, { status: "active" }).catch(() => []);
+  const formatKnowledgeGroup = (kind: string, heading: string) => {
+    const items = activeKnowledge.filter((item) => item.kind === kind);
+    if (!items.length) return "";
+    return [
+      `### ${heading}`,
+      "",
+      ...items.map((item) => {
+        const evidence = item.evidenceConversationId
+          ? ` ([来源](${conversationHref(item.evidenceConversationId)}))`
+          : "";
+        return `- **${markdownLabel(item.title)}**：${markdownText(item.summary)}${evidence}`;
+      }),
+      "",
+    ].join("\n");
+  };
+  const knowledgeSection = activeKnowledge.length
+    ? [
+        "## 项目知识库（决策 / 踩坑 / 待办 / 模板）",
+        "",
+        formatKnowledgeGroup("decision", "核心决策"),
+        formatKnowledgeGroup("pitfall", "踩坑与解法"),
+        formatKnowledgeGroup("open_question", "待办与未决问题"),
+        formatKnowledgeGroup("prompt_template", "可复用提示词模板"),
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "";
+
   const markdown = [
     `# ${markdownLabel(project.name)}`,
     "",
@@ -222,6 +252,7 @@ export async function generateProjectContext(
     timeline.length
       ? timeline.slice(0, 10).map((item) => `- ${dateKey(item.capturedAt)} · ${markdownLabel(item.provider)} · ${markdownLabel(item.title)}`).join("\n")
       : "暂无活动。",
+    ...(knowledgeSection ? ["", knowledgeSection] : []),
     "",
     "## 历史讨论索引",
     "",

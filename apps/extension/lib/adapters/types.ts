@@ -13,6 +13,7 @@ export interface AdapterDefinition {
   sessionQueryKeys?: string[];
   conversationRootSelector?: string;
   messageSelectors: string[];
+  fallbackMessageSelector?: string;
   userHints: string[];
   assistantHints: string[];
   reasoningSelectors?: string[];

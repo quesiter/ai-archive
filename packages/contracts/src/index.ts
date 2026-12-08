@@ -300,6 +300,8 @@ export type ConversationOrganizationSuggestion = z.infer<
   typeof ConversationOrganizationSuggestionSchema
 >;
 
+export { archiveOrigins, fetchArchive } from "./archive-endpoints.js";
+
 export function flattenMessageText(message: CaptureMessage): string {
   return message.segments
     .map((segment) =>

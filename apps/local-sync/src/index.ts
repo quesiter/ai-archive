@@ -1,5 +1,12 @@
 #!/usr/bin/env node
 import { writeSyncStatus, statusPagePath } from "./sync-status.js";
+import {
+  defaultMcpBridgeConfigPath,
+  saveMcpBridgeConfig,
+} from "./mcp-client.js";
+import { runMcpStdioServer } from "./mcp-server.js";
+import { exportWikiToDirectory } from "./wiki-export.js";
+import { connectLocalAiClients, runQueryCommand } from "./ai-connect.js";
 import { atomicJson, pruneMissingFiles, SyncStateStore } from "./sync-state.js";
 import { createHash, type Hash } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
@@ -8,6 +15,7 @@ import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { homedir, platform, release } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { existsSync } from "node:fs";
 import { gzip } from "node:zlib";
 import fg from "fast-glob";
 import { readTranscript } from "./transcript-reader.js";
@@ -19,6 +27,7 @@ import { EmptyGrokBuildTranscriptError, GROK_BUILD_ADAPTER_VERSION, parseGrokBui
 import { ANTIGRAVITY_ADAPTER_VERSION, EmptyAntigravityTranscriptError } from "./antigravity.js";
 import { antigravitySourceInfo, readAntigravityDatabase } from "./antigravity-db.js";
 import { z } from "zod";
+import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
 import type {
   CaptureDeltaV1,
   CapturePayloadV1,
@@ -47,10 +56,20 @@ import {
 } from "./sync-runtime.js";
 
 const gzipAsync = promisify(gzip);
+const defaultConfigDir = join(homedir(), ".config", "ai-archive");
+const preferredConfigPath = join(defaultConfigDir, "local-sync.json");
+const legacyConfigPath = join(defaultConfigDir, "openclaw-sync.json");
 const configPath =
   process.env.AI_ARCHIVE_SYNC_CONFIG ??
-  join(homedir(), ".config", "ai-archive", "openclaw-sync.json");
-const statePath = join(dirname(configPath), "openclaw-sync-state.json");
+  (!existsSync(preferredConfigPath) && existsSync(legacyConfigPath)
+    ? legacyConfigPath
+    : preferredConfigPath);
+const preferredStatePath = join(dirname(configPath), "local-sync-state.json");
+const legacyStatePath = join(dirname(configPath), "openclaw-sync-state.json");
+const statePath =
+  !existsSync(preferredStatePath) && existsSync(legacyStatePath)
+    ? legacyStatePath
+    : preferredStatePath;
 const stateStore = new SyncStateStore<string | LocalFileState>(statePath);
 let lastSafetyFilterNotice = "";
 let lastOpenClawSourceNotice = "";
@@ -62,7 +81,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.6.0";
+const SYNC_AGENT_VERSION = "V2.7.0";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -565,7 +584,7 @@ async function sendCaptureOnce(
   idempotencyKey: string,
   encoded: ArrayBuffer,
 ): Promise<CaptureUploadResult> {
-  const response = await fetch(`${config.serverUrl.replace(/\/$/, "")}/api/v1/captures`, {
+  const response = await fetchArchive(archiveOrigins(config.serverUrl), "/api/v1/captures", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${config.deviceToken}`,
@@ -574,7 +593,7 @@ async function sendCaptureOnce(
       "Idempotency-Key": idempotencyKey,
     },
     body: encoded,
-  });
+  }, { replay: true, timeoutMs: 180_000 });
   if (response.status === 401) {
     void response.body?.cancel().catch(() => undefined);
     throw new AuthenticationRevoked();
@@ -652,7 +671,7 @@ async function sendHeartbeat(input: {
   skippedFiles: number;
   lastError?: { at: string; code: string };
 }): Promise<void> {
-  const response = await fetch(`${input.config.serverUrl.replace(/\/$/, "")}/api/v1/devices/heartbeat`, {
+  const response = await fetchArchive(archiveOrigins(input.config.serverUrl), "/api/v1/devices/heartbeat", {
     method: "POST",
     headers: {
       Authorization: `Bearer ${input.config.deviceToken}`,
@@ -668,7 +687,7 @@ async function sendHeartbeat(input: {
       trackedFiles: input.trackedFiles,
       skippedFiles: input.skippedFiles,
     }),
-  });
+  }, { replay: true, timeoutMs: 15_000 });
   if (response.status === 401) throw new AuthenticationRevoked();
   if (!response.ok) throw new Error(`Device heartbeat failed with status ${response.status}`);
 }
@@ -1497,9 +1516,9 @@ function normalizedServerUrl(value: string): string {
 async function logVersionHandshake(serverUrl: string): Promise<void> {
   console.log(`Local sync agent version: ${SYNC_AGENT_VERSION}`);
   try {
-    const response = await fetch(`${serverUrl}/healthz`, {
+    const response = await fetchArchive(archiveOrigins(serverUrl), "/healthz", {
       headers: { Accept: "application/json" },
-    });
+    }, { replay: true, timeoutMs: 5_000 });
     const payload = (await response.json().catch(() => null)) as {
       version?: unknown;
     } | null;
@@ -1556,11 +1575,11 @@ async function pair(args: string[]): Promise<void> {
   }
   const normalizedUrl = normalizedServerUrl(serverUrl);
   await logVersionHandshake(normalizedUrl);
-  const response = await fetch(`${normalizedUrl}/api/v1/devices/claim`, {
+  const response = await fetchArchive(archiveOrigins(normalizedUrl), "/api/v1/devices/claim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code, kind: "openclaw_sync" }),
-  });
+  }, { timeoutMs: 15_000 });
   const payload = (await response.json()) as {
     deviceId?: string;
     token?: string;
@@ -1590,15 +1609,45 @@ function printUsage(): void {
   console.log(`知言归藏本地同步 ${SYNC_AGENT_VERSION}
 
 Usage:
-  ai-archive-openclaw-sync pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok] [--with-antigravity | --antigravity-root /path/to/.gemini/antigravity]
-  ai-archive-openclaw-sync pair --preserve-config --code ABCD1234
-  ai-archive-openclaw-sync ensure-claude-root
-  ai-archive-openclaw-sync status
-  ai-archive-openclaw-sync run [--recent-days 14] [--skip-initial-scan]
-  ai-archive-openclaw-sync rebuild [--recent-days 14] [--max-files 500]
-  ai-archive-openclaw-sync rebuild --recent-days 0 --max-files 0
-  ai-archive-openclaw-sync full-rebuild
+  ai-archive-sync pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok] [--with-antigravity | --antigravity-root /path/to/.gemini/antigravity]
+  ai-archive-sync pair --preserve-config --code ABCD1234
+  ai-archive-sync ensure-claude-root
+  ai-archive-sync status
+  ai-archive-sync run [--recent-days 14] [--skip-initial-scan]
+  ai-archive-sync rebuild [--recent-days 14] [--max-files 500]
+  ai-archive-sync rebuild --recent-days 0 --max-files 0
+  ai-archive-sync full-rebuild
+  ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]
+  ai-archive-sync query <search|projects|context|knowledge|code|conversation|reports> ...
+  ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--encrypt]
+  ai-archive-sync mcp
+  ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]
 `);
+}
+
+async function initMcpBridge(args: string[]): Promise<void> {
+  const serverUrl = optionValue(args, "--server") ?? "";
+  const keyId = optionValue(args, "--key-id");
+  const signingSecret = optionValue(args, "--secret");
+  const token = optionValue(args, "--token");
+  const encryptResponse = !args.includes("--no-encrypt");
+  if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
+    throw new Error(
+      "Usage: ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]",
+    );
+  }
+  const target = defaultMcpBridgeConfigPath();
+  await saveMcpBridgeConfig(
+    {
+      serverUrl,
+      ...(keyId ? { keyId } : {}),
+      ...(signingSecret ? { signingSecret } : {}),
+      ...(token ? { token } : {}),
+      encryptResponse,
+    },
+    target,
+  );
+  console.log(`MCP bridge config written to ${target} (encrypt=${encryptResponse})`);
 }
 
 async function main(): Promise<void> {
@@ -1619,6 +1668,45 @@ async function main(): Promise<void> {
     await rebuild(args);
   } else if (command === "full-rebuild") {
     await rebuild(["--full", "--reset-state", ...args]);
+  } else if (command === "mcp-init") {
+    await initMcpBridge(args);
+  } else if (command === "connect") {
+    const serverUrl = optionValue(args, "--server") ?? "";
+    const keyId = optionValue(args, "--key-id");
+    const signingSecret = optionValue(args, "--secret");
+    const token = optionValue(args, "--token");
+    const encryptResponse = !args.includes("--no-encrypt");
+    const dryRun = args.includes("--dry-run");
+    if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
+      throw new Error(
+        "Usage: ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]",
+      );
+    }
+    const result = await connectLocalAiClients({
+      serverUrl,
+      keyId,
+      signingSecret,
+      token,
+      encryptResponse,
+      dryRun,
+    });
+    console.log(`${dryRun ? "[dry-run] " : ""}Credentials saved: ${result.configPath}`);
+    for (const s of result.skillsInstalled) console.log(`Skill installed: ${s}`);
+    for (const m of result.mcpConfigured) console.log(`MCP configured: ${m}`);
+    for (const sk of result.skipped) console.log(`Skipped: ${sk}`);
+  } else if (command === "query") {
+    const result = await runQueryCommand(args);
+    console.log(JSON.stringify(result, null, 2));
+  } else if (command === "mcp") {
+    await runMcpStdioServer();
+  } else if (command === "export-wiki") {
+    const outDir = optionValue(args, "--out");
+    const projectId = optionValue(args, "--project");
+    if (!outDir) {
+      throw new Error("Usage: ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]");
+    }
+    const summary = await exportWikiToDirectory({ outDir, projectId });
+    console.log(`Exported ${summary.projectsExported} projects and ${summary.reportsExported} reports to ${summary.outDir}`);
   } else {
     throw new Error(`Unknown command: ${command}`);
   }

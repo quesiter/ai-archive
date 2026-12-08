@@ -1,6 +1,5 @@
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-vi.mock("../lib/packaged-origin", () => ({ packagedServerOrigin: () => "https://archive.example" }));
 import { adapterDefinitions } from "../lib/adapters/definitions";
 vi.mock("../lib/outbox", () => ({ outboxCount: async () => 7 }));
 import { startDeviceHeartbeat } from "../lib/device-heartbeat";
@@ -14,8 +13,10 @@ beforeEach(() => {
   auth = { deviceToken: "test-device-token", serverUrl: "https://archive.example" };
   fetchMock=vi.fn(async () => new Response("{}", { status: 200 })); create=vi.fn();
   vi.stubGlobal("fetch",fetchMock);
+  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
   vi.stubGlobal("browser", {
     runtime: { getManifest: () => ({ version: "2.4.88" }), getPlatformInfo: async () => ({ os: "win" }) },
+    permissions: { contains: vi.fn(async () => true) },
     storage: { local: { get: async () => auth }, onChanged: { addListener: (fn: typeof changed) => { changed=fn; } } },
     alarms: { get: vi.fn(async () => undefined), create, onAlarm: { addListener: (fn: typeof alarm) => { alarm=fn; } } },
   });

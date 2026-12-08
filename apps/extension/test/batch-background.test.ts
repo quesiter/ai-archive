@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../lib/packaged-origin", () => ({ packagedServerOrigin: () => "https://archive.example" }));
 import { startBatchBackground } from "../lib/batch-background";
 import { batchTaskUrl, type BatchRunnerState } from "../lib/batch-capture";
 afterEach(() => { vi.clearAllTimers(); vi.unstubAllGlobals(); vi.useRealTimers(); });
@@ -35,11 +34,14 @@ function pendingReportBrowser() {
   const state: BatchRunnerState = { task: { jobId: "job", itemId: "item", sessionId: "session-123",
     leaseToken: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Source", url: "https://chatgpt.com/c/session-123", startedAt: new Date().toISOString() },
     tabId: 7, result: { captureId: "pending-receipt" } };
-  const stored: Record<string, unknown> = { deviceToken: "synthetic-device-token", batchRunner: state };
+  const stored: Record<string, unknown> = { deviceToken: "synthetic-device-token", serverUrl: "https://archive.example", batchRunner: state };
   const close = vi.fn(async () => {});
+  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
   vi.stubGlobal("browser", {
     alarms: { get: vi.fn(async () => ({ name: "batch-recapture" })), create: vi.fn(), onAlarm: { addListener: vi.fn() } },
-    storage: { local: { get: vi.fn(async (key: string) => ({ [key]: structuredClone(stored[key]) })),
+    permissions: { contains: vi.fn(async () => true) },
+    storage: { local: { get: vi.fn(async (key: string | string[]) =>
+      Object.fromEntries((Array.isArray(key) ? key : [key]).map(name => [name, structuredClone(stored[name])]))),
       set: vi.fn(async (value: Record<string, unknown>) => { Object.assign(stored, structuredClone(value)); }) } },
     tabs: { get: vi.fn(async () => ({ url: batchTaskUrl(state.task), status: "complete" })),
       sendMessage: vi.fn(async () => ({ ok: true })), remove: close },

@@ -5,6 +5,11 @@ import {
   getBackgroundTask,
   getLatestBackgroundTask,
 } from "./background-tasks.js";
+import { eq } from "drizzle-orm";
+import { db } from "../db.js";
+import { projects } from "../schema.js";
+import { extractProjectKnowledge } from "./project-knowledge.js";
+import { getBooleanSetting } from "./settings.js";
 import { writeOperationLog } from "./operation-log.js";
 import {
   enqueueNightlyAiMaintenance,
@@ -85,6 +90,16 @@ export async function runNightlyAiMaintenance(
   if (task && (task.status === "queued" || task.status === "running")) {
     await scheduleNext(input);
     return { stage: input.stage, waiting: true };
+  }
+  if (task?.status === "completed" && await getBooleanSetting("knowledge.autoExtract", false)) {
+    const activeProjects = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.archived, false))
+      .limit(10);
+    for (const p of activeProjects) {
+      await extractProjectKnowledge(p.id).catch(() => { /* non-fatal */ });
+    }
   }
   await writeOperationLog({
     scope: "analysis",

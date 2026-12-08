@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireAdminUser } from "../http.js";
 import { archiveAccessTokens as tokens } from "../schema.js";
 import { randomToken, sha256 } from "../services/crypto.js";
 import { maintenanceRestoreJob } from "../services/restore.js";
@@ -11,7 +11,7 @@ import { setSettings } from "../services/settings.js";
 
 export async function maintenanceRoutes(app: FastifyInstance) {
   app.get("/api/v1/tasks", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const restore = await maintenanceRestoreJob();
     if (restore) {
       const items =
@@ -39,11 +39,11 @@ export async function maintenanceRoutes(app: FastifyInstance) {
     return { items };
   });
   app.get("/api/v1/backups/schedule", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     return backupSchedule();
   });
   app.put("/api/v1/backups/schedule", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const schedule = z
       .object({ enabled: z.boolean(), hour: z.number().int().min(0).max(23) })
       .parse(request.body);
@@ -52,34 +52,5 @@ export async function maintenanceRoutes(app: FastifyInstance) {
       ["backup.hour", String(schedule.hour)],
     ]);
     return schedule;
-  });
-  app.get("/api/v1/access-tokens", async (request, reply) => {
-    const user = await requireWebUser(request, reply);
-    if (!user) return;
-    return {
-      items: await db
-        .select({ id: tokens.id, name: tokens.name, createdAt: tokens.createdAt })
-        .from(tokens)
-        .where(eq(tokens.userId, user.id))
-        .orderBy(desc(tokens.createdAt)),
-    };
-  });
-  app.post("/api/v1/access-tokens", async (request, reply) => {
-    const user = await requireWebUser(request, reply);
-    if (!user) return;
-    const { name } = z.object({ name: z.string().trim().min(1).max(100) }).parse(request.body);
-    const token = "archive_ro_" + randomToken();
-    const [row] = await db
-      .insert(tokens)
-      .values({ userId: user.id, name, tokenHash: sha256(token) })
-      .returning({ id: tokens.id });
-    return reply.header("Cache-Control", "no-store").code(201).send({ id: row!.id, token });
-  });
-  app.delete("/api/v1/access-tokens/:id", async (request, reply) => {
-    const user = await requireWebUser(request, reply);
-    if (!user) return;
-    const { id } = z.object({ id: z.guid() }).parse(request.params);
-    await db.delete(tokens).where(and(eq(tokens.id, id), eq(tokens.userId, user.id)));
-    return reply.code(204).send();
   });
 }

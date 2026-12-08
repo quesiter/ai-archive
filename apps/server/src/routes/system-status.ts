@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { config } from "../config.js";
 import { sqlClient } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireAdminUser } from "../http.js";
 import { measureImportStorage, type DirectoryUsage } from "../services/project-storage.js";
 import { projectStorageAlert, systemAlerts } from "../services/system-status.js";
 import { APP_VERSION } from "../version.js";
@@ -131,7 +131,7 @@ async function databaseStatus() {
 
 export async function systemStatusRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/system/status", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    if (!(await requireAdminUser(request, reply))) return;
     const [host, database, imports] = await Promise.all([
       hostStatus(),
       databaseStatus(),

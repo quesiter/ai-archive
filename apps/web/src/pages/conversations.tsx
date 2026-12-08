@@ -766,7 +766,112 @@ export function Conversations() {
       ) : (
         <div className="empty-state"><p>没有匹配的会话</p>{activeFilterCount ? <button className="secondary" onClick={resetFilters}>清除筛选</button> : <Link className="button-link" to="/devices">连接采集设备</Link>}</div>
       )}
+      <CodeRefsLookupPanel />
       </div>
     </div>
+  );
+}
+
+interface CodeRefResultItem {
+  id: string;
+  conversationId: string;
+  title: string | null;
+  provider: string;
+  workingDirectory: string | null;
+  updatedAt: string;
+  repoRoot: string | null;
+  filePath: string;
+  action: string;
+  toolName: string | null;
+}
+
+function CodeRefsLookupPanel() {
+  const [fileInput, setFileInput] = useState("");
+  const [repoInput, setRepoInput] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [backfilling, setBackfilling] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [items, setItems] = useState<CodeRefResultItem[]>([]);
+
+  async function search() {
+    setLoading(true);
+    setNotice("");
+    try {
+      const qs = new URLSearchParams({ limit: "30" });
+      if (fileInput.trim()) qs.set("file", fileInput.trim());
+      if (repoInput.trim()) qs.set("repo", repoInput.trim());
+      const res = await api<{ items: CodeRefResultItem[] }>(`/api/v1/code-refs?${qs.toString()}`);
+      setItems(res.items);
+      if (!res.items.length) setNotice("未找到匹配的代码轨迹记录（可先点击“回填历史索引”）。");
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function backfill() {
+    setBackfilling(true);
+    setNotice("");
+    try {
+      const res = await api<{ scanned: number; indexedRefs: number }>("/api/v1/code-refs/backfill", {
+        method: "POST",
+        ...jsonBody({ limit: 200 }),
+      });
+      setNotice(`已扫描 ${res.scanned} 个会话，建立 ${res.indexedRefs} 条文件路径索引。`);
+      await search();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBackfilling(false);
+    }
+  }
+
+  return (
+    <details className="panel" style={{ marginTop: 16 }}>
+      <summary style={{ cursor: "pointer", fontWeight: 700 }}>
+        代码轨迹反查（按仓库 / 文件路径查找 Coding Agent 历史会话）
+      </summary>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+        <input
+          type="text"
+          value={fileInput}
+          onChange={(e) => setFileInput(e.target.value)}
+          placeholder="文件路径，如 capture.ts 或 src/http.ts"
+          style={{ flex: "1 1 220px" }}
+        />
+        <input
+          type="text"
+          value={repoInput}
+          onChange={(e) => setRepoInput(e.target.value)}
+          placeholder="仓库目录关键词（可选）"
+          style={{ flex: "1 1 180px" }}
+        />
+        <button className="small" type="button" disabled={loading} onClick={() => void search()}>
+          {loading ? "检索中…" : "反查会话"}
+        </button>
+        <button className="secondary small" type="button" disabled={backfilling} onClick={() => void backfill()}>
+          {backfilling ? "回填中…" : "回填历史索引"}
+        </button>
+      </div>
+      {notice && <p className="muted" style={{ marginTop: 8 }}>{notice}</p>}
+      {items.length > 0 && (
+        <div className="run-list" style={{ marginTop: 10 }}>
+          {items.map((item) => (
+            <div className="run-row" key={item.id}>
+              <div>
+                <Link to={conversationArchiveHref(item.conversationId)}>
+                  <strong>{item.title || item.conversationId}</strong>
+                </Link>
+                <span>
+                  {providerLabels[item.provider as Provider] ?? item.provider} · [{item.action}] <code>{item.filePath}</code>
+                </span>
+                <small>{item.repoRoot || item.workingDirectory || "未知目录"} · {formatTaskTime(item.updatedAt)}</small>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
   );
 }

@@ -12,7 +12,7 @@ import {
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../db.js";
-import { requireWebUser } from "../http.js";
+import { requireWebUser, userIdOf } from "../http.js";
 import {
   conversationProjects,
   conversationSummaries,
@@ -103,7 +103,8 @@ function exportMimeType(format: ConversationExportFormat): string {
 
 export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/conversations/provider-counts", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     return db.transaction(async tx => {
       await tx.execute(sql`SET LOCAL jit = off`);
     const rows = await tx
@@ -112,7 +113,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         count: count(),
       })
       .from(conversations)
-      .where(and(isNull(conversations.deletedAt), mainConversationFilter()))
+      .where(and(eq(conversations.userId, user.id), isNull(conversations.deletedAt), mainConversationFilter()))
       .groupBy(conversations.provider);
     return rows.map((row) => ({
       provider: row.provider,
@@ -127,7 +128,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/conversations", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     let query: z.infer<typeof ListQuerySchema>;
     try {
       query = ListQuerySchema.parse(request.query);
@@ -140,7 +142,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     }
     // The ranked page query applies the keyword predicate once and carries
     // the same match scores through parent expansion and pagination.
-    const filters = listFilters({ ...query, q: undefined });
+    const filters = listFilters({ ...query, q: undefined }, userIdOf(user));
     const keyset = query.paginationMode === "cursor" || Boolean(query.cursor);
     const { totalRow, hasExtra, rows, revisionRows, pageTags, pageHits, childCounts } = await db.transaction(
       async (tx) => {
@@ -325,12 +327,13 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/conversations/trash", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const query = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
       offset: z.coerce.number().int().min(0).default(0),
     }).parse(request.query);
-    const where = isNotNull(conversations.deletedAt);
+    const where = and(eq(conversations.userId, user.id), isNotNull(conversations.deletedAt));
     const [[totalRow], items] = await Promise.all([
       db.select({ total: count() }).from(conversations).where(where),
       db.select().from(conversations).where(where).orderBy(desc(conversations.deletedAt)).limit(query.limit).offset(query.offset),
@@ -355,25 +358,27 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/conversations/batch/count", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const { filter } = z.object({ filter: FilterSchema.strict() }).parse(request.body);
     const [row] = await db
       .select({ count: count() })
       .from(conversations)
-      .where(and(...listFilters(filter)));
+      .where(and(...listFilters(filter, user.id)));
     return { count: row!.count };
   });
   app.post("/api/v1/conversations/batch/project", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = z.object({ ...BatchTarget, projectId: z.guid().nullable() }).parse(request.body);
     return db.transaction(
       async (tx) => {
-        const target = await checkedSelection(tx, input);
+        const target = await checkedSelection(tx, input, user.id);
         if (input.projectId) {
           const [project] = await tx
             .select({ id: projects.id })
             .from(projects)
-            .where(and(eq(projects.id, input.projectId), eq(projects.archived, false)))
+            .where(and(eq(projects.id, input.projectId), eq(projects.userId, user.id), eq(projects.archived, false)))
             .limit(1);
           if (!project) return reply.code(400).send({ error: "Project not found or archived" });
         }
@@ -387,7 +392,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     );
   });
   app.post("/api/v1/conversations/batch/tags", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = z
       .object({
         ...BatchTarget,
@@ -397,7 +403,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
       .parse(request.body);
     return db.transaction(
       async (tx) => {
-        const target = await checkedSelection(tx, input);
+        const target = await checkedSelection(tx, input, user.id);
         const uniqueTags = [...new Set(input.tagIds)];
         const [found] = await tx.select({ n: count() }).from(tags).where(inArray(tags.id, uniqueTags));
         if (found?.n !== uniqueTags.length)
@@ -415,11 +421,12 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     );
   });
   app.post("/api/v1/conversations/batch/delete", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = z.object(BatchTarget).parse(request.body);
     return db.transaction(
       async (tx) => {
-        const target = await checkedSelection(tx, input);
+        const target = await checkedSelection(tx, input, user.id);
         await tx.execute(sql`update conversations set deleted_at=now() where id in (${target.ids})`);
         return { updated: target.count };
       },
@@ -427,12 +434,13 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     );
   });
   app.post("/api/v1/conversations/batch/export", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const { format } = ExportQuerySchema.parse(request.query);
     const target = z.object(BatchTarget).parse(request.body);
     const ids = await db.transaction(
       async (tx) => {
-        const selected = await checkedSelection(tx, target);
+        const selected = await checkedSelection(tx, target, user.id);
         return tx.execute<{ id: string }>(selected.ids);
       },
       { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -462,7 +470,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get<{ Params: { id: string } }>("/api/v1/conversations/:id/evidence", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const params = z.object({ id: z.guid() }).parse(request.params);
     const query = z.object({
       limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -470,8 +479,9 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
       messageOrdinal: z.coerce.number().int().min(0).optional(),
       q: z.string().max(500).optional(),
     }).parse(request.query);
+    const userId = userIdOf(user);
     const [conversation] = await db.select({ id: conversations.id }).from(conversations)
-      .where(and(eq(conversations.id, params.id), isNull(conversations.deletedAt))).limit(1);
+      .where(and(eq(conversations.id, params.id), ...(userId ? [eq(conversations.userId, userId)] : []), isNull(conversations.deletedAt))).limit(1);
     if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
     return loadConversationEvidencePage(conversation.id, query);
   });
@@ -479,7 +489,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string } }>(
     "/api/v1/conversations/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const query = z.object({
         revisionId: z.guid().optional(),
@@ -489,12 +500,14 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
         messageOrdinal: z.coerce.number().int().min(0).optional(),
         presentationOrdinal: z.coerce.number().int().min(0).optional(),
       }).parse(request.query);
+      const userId = userIdOf(user);
       const [conversation] = await db
         .select()
         .from(conversations)
         .where(
           and(
             eq(conversations.id, params.id),
+            userId ? eq(conversations.userId, userId) : undefined,
             isNull(conversations.deletedAt),
           ),
         )
@@ -586,8 +599,15 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.get<{ Params: { id: string }; Querystring: { format?: string } }>(
     "/api/v1/conversations/:id/export",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
+      const [owned] = await db
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id), isNull(conversations.deletedAt)))
+        .limit(1);
+      if (!owned) return reply.code(404).send({ error: "Conversation not found" });
       const { format } = ExportQuerySchema.parse(request.query);
       if (format === "xlsx") {
         const xlsx = await createConversationXlsxExport({
@@ -624,9 +644,15 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/conversations/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
-      if (!(await softDeleteConversation(params.id))) {
+      const [owned] = await db
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id)))
+        .limit(1);
+      if (!owned || !(await softDeleteConversation(params.id))) {
         return reply.code(404).send({ error: "Conversation not found" });
       }
       return reply.code(204).send();
@@ -636,9 +662,15 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string } }>(
     "/api/v1/conversations/:id/restore",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
-      if (!(await restoreConversation(params.id))) {
+      const [owned] = await db
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(and(eq(conversations.id, params.id), eq(conversations.userId, user.id)))
+        .limit(1);
+      if (!owned || !(await restoreConversation(params.id))) {
         return reply.code(404).send({ error: "Deleted conversation not found" });
       }
       return { ok: true };
@@ -648,11 +680,12 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/conversations/:id/permanent",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
       const input = z.object({ confirmation: z.literal("DELETE") }).parse(request.body);
       const [deleted] = await db.select({ id: conversations.id }).from(conversations).where(
-        and(eq(conversations.id, params.id), isNotNull(conversations.deletedAt)),
+        and(eq(conversations.id, params.id), eq(conversations.userId, user.id), isNotNull(conversations.deletedAt)),
       ).limit(1);
       if (!deleted || input.confirmation !== "DELETE" || !(await hardDeleteConversation(params.id))) {
         return reply.code(404).send({ error: "Conversation not found" });

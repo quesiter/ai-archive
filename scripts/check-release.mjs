@@ -7,7 +7,7 @@ const read = (path) => readFileSync(resolve(root, path), "utf8");
 const version = JSON.parse(read("package.json")).version;
 const errors = [];
 if (!isCanonicalReleaseVersion(version)) errors.push("version: minor and patch must be 0–9; carry at 10");
-for (const name of ["server", "web", "extension", "openclaw-sync"]) {
+for (const name of ["server", "web", "extension", "local-sync"]) {
   const actual = JSON.parse(read(`apps/${name}/package.json`)).version;
   if (actual !== version) errors.push(`${name}: ${actual} != ${version}`);
 }
@@ -15,7 +15,7 @@ if (JSON.parse(read("packages/contracts/package.json")).version !== version) err
 for (const [file, constant] of [
   ["apps/server/src/version.ts", "APP_VERSION"],
   ["apps/web/src/shared-ui.tsx", "WEB_VERSION"],
-  ["apps/openclaw-sync/src/index.ts", "SYNC_AGENT_VERSION"],
+  ["apps/local-sync/src/index.ts", "SYNC_AGENT_VERSION"],
 ]) {
   if (!read(file).includes(`${constant} = "V${version}"`)) errors.push(`${file}: stale runtime version`);
 }

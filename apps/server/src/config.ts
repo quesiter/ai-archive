@@ -30,6 +30,7 @@ const EnvSchema = z
       .min(1)
       .default("postgres://archive:archive@localhost:5432/archive"),
     APP_ORIGIN: z.string().url().default("http://localhost:5173"),
+    APP_ALTERNATE_ORIGINS: z.string().default(""),
     APP_MASTER_KEY: z.string().optional(),
     COOKIE_SECURE: z
       .string()
@@ -88,6 +89,17 @@ const EnvSchema = z
         message: "APP_ORIGIN must use HTTPS in production",
       });
     }
+    for (const alternate of value.APP_ALTERNATE_ORIGINS.split(",").map((entry) => entry.trim()).filter(Boolean)) {
+      const alternateUrl = URL.parse(alternate);
+      if (alternateUrl?.protocol !== "https:" || alternateUrl.origin !== alternate) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["APP_ALTERNATE_ORIGINS"],
+          message: "Alternate origins must be exact HTTPS origins",
+        });
+        break;
+      }
+    }
     try {
       new Intl.DateTimeFormat("en", { timeZone: value.TZ }).format(new Date(0));
     } catch {
@@ -144,6 +156,10 @@ function resolveMasterKey(): Buffer {
 export const config = {
   ...env,
   appOrigin: new URL(env.APP_ORIGIN).origin,
+  appOrigins: new Set([
+    new URL(env.APP_ORIGIN).origin,
+    ...env.APP_ALTERNATE_ORIGINS.split(",").map((entry) => entry.trim()).filter(Boolean),
+  ]),
   trustProxy: parseTrustProxy(env.TRUST_PROXY),
   extensionOrigins: extensionOrigins(env.EXTENSION_ORIGINS),
   masterKey: resolveMasterKey(),

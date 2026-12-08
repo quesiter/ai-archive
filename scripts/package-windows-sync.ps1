@@ -2,7 +2,7 @@
 
 $ErrorActionPreference = "Stop"
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$syncPackage = Get-Content -LiteralPath (Join-Path $projectRoot "apps\openclaw-sync\package.json") -Raw | ConvertFrom-Json
+$syncPackage = Get-Content -LiteralPath (Join-Path $projectRoot "apps\local-sync\package.json") -Raw | ConvertFrom-Json
 $expectedVersion = "V$($syncPackage.version)"
 if (-not $Version) { $Version = $expectedVersion }
 if ($Version -ne $expectedVersion) { throw "Requested version $Version does not match sync source $expectedVersion" }
@@ -17,7 +17,7 @@ try {
   try {
     pnpm --filter @ai-archive/contracts build
     if ($LASTEXITCODE -ne 0) { throw "contracts build failed" }
-    pnpm --filter @ai-archive/openclaw-sync build
+    pnpm --filter @ai-archive/local-sync build
     if ($LASTEXITCODE -ne 0) { throw "sync agent build failed" }
   } finally { Pop-Location }
 
@@ -27,7 +27,7 @@ try {
   if ($windowsGuides.Count -ne 1) { throw "Expected exactly one numbered Windows guide" }
   $windowsGuide = $windowsGuides[0]
   $files = @(
-    @{ Source = "apps\openclaw-sync\dist\index.cjs"; Target = "openclaw-sync.cjs" },
+    @{ Source = "apps\local-sync\dist\index.cjs"; Target = "openclaw-sync.cjs" },
     @{ Source = "scripts\sync-local-windows-portable.bat"; Target = "sync-local-windows.bat" },
     @{ Source = "scripts\sync-local-windows-core.ps1"; Target = "sync-local-windows-core.ps1" },
     @{ Source = "scripts\repair-windows-sync-pairing.ps1"; Target = "repair-windows-sync-pairing.ps1" },

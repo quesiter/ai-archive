@@ -45,8 +45,9 @@ export const FilterSchema = z.object({
     .refine((value) => /^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isNaN(Date.parse(value)))
     .optional(),
 });
-export function listFilters(query: z.infer<typeof FilterSchema>) {
+export function listFilters(query: z.infer<typeof FilterSchema>, userId?: string) {
   const filters = [isNull(conversations.deletedAt), mainConversationFilter()];
+  if (userId) filters.push(eq(conversations.userId, userId));
   if (query.provider) filters.push(eq(conversations.provider, query.provider));
   if (query.source === "web") filters.push(inArray(conversations.provider, [...webProviders]));
   else if (query.source && query.source !== "historical_import") filters.push(eq(conversations.provider, query.source));
@@ -65,21 +66,26 @@ type BatchInput = {
   filter?: z.infer<typeof FilterSchema> | undefined;
   expectedCount?: number | undefined;
 };
-function selection(input: BatchInput) {
+function selection(input: BatchInput, userId?: string) {
   if (Boolean(input.conversationIds) === Boolean(input.filter))
     throw Object.assign(new Error("请选择会话或指定筛选条件"), { statusCode: 400 });
   if (input.filter && input.expectedCount === undefined)
     throw Object.assign(new Error("请确认匹配会话数量"), { statusCode: 400 });
   return input.filter
-    ? and(...listFilters(input.filter))!
-    : and(isNull(conversations.deletedAt), inArray(conversations.id, input.conversationIds!))!;
+    ? and(...listFilters(input.filter, userId))!
+    : and(
+        isNull(conversations.deletedAt),
+        userId ? eq(conversations.userId, userId) : undefined,
+        inArray(conversations.id, input.conversationIds!),
+      )!;
 }
 
 export async function checkedSelection(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   input: BatchInput,
+  userId?: string,
 ) {
-  const predicate = selection(input);
+  const predicate = selection(input, userId);
   const [row] = await tx.select({ n: count() }).from(conversations).where(predicate);
   const n = row?.n ?? 0;
   if (input.expectedCount !== undefined && n !== input.expectedCount) {

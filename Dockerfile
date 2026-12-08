@@ -6,10 +6,11 @@ WORKDIR /app
 
 COPY package.json pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/contracts/package.json packages/contracts/package.json
+COPY packages/contracts/src/archive-endpoints.ts packages/contracts/src/archive-endpoints.ts
 COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/extension apps/extension
-COPY apps/openclaw-sync/package.json apps/openclaw-sync/package.json
+COPY apps/local-sync/package.json apps/local-sync/package.json
 COPY pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile
 

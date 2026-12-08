@@ -1,4 +1,4 @@
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "../db.js";
@@ -37,15 +37,18 @@ const SavedSearchInputSchema = z.object({
 
 export async function savedSearchRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/saved-searches", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
-    return db.select().from(savedSearches).orderBy(asc(savedSearches.name));
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    return db.select().from(savedSearches).where(eq(savedSearches.userId, user.id)).orderBy(asc(savedSearches.name));
   });
 
   app.post("/api/v1/saved-searches", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
     const input = SavedSearchInputSchema.parse(request.body);
     try {
       const [saved] = await db.insert(savedSearches).values({
+        userId: user.id,
         name: input.name,
         normalizedName: input.name.toLocaleLowerCase("en-US"),
         query: input.query,
@@ -63,9 +66,10 @@ export async function savedSearchRoutes(app: FastifyInstance): Promise<void> {
   app.delete<{ Params: { id: string } }>(
     "/api/v1/saved-searches/:id",
     async (request, reply) => {
-      if (!(await requireWebUser(request, reply))) return;
+      const user = await requireWebUser(request, reply);
+      if (!user) return;
       const params = z.object({ id: z.guid() }).parse(request.params);
-      const [deleted] = await db.delete(savedSearches).where(eq(savedSearches.id, params.id)).returning({ id: savedSearches.id });
+      const [deleted] = await db.delete(savedSearches).where(and(eq(savedSearches.id, params.id), eq(savedSearches.userId, user.id))).returning({ id: savedSearches.id });
       if (!deleted) return reply.code(404).send({ error: "Saved search not found" });
       return reply.code(204).send();
     },
