@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -12,6 +13,31 @@ import { handleMcpJsonRpcRequest, MCP_TOOLS } from "../src/mcp-server.js";
 import { connectLocalAiClients, runQueryCommand } from "../src/ai-connect.js";
 
 describe("local-sync MCP bridge", () => {
+  it("accepts the credential flags shown in the web connection commands", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "archive-mcp-cli-"));
+    const configPath = join(tempDir, "mcp-bridge.json");
+    const flags = ["--server", "https://archive.example.com", "--key-id", "ak_test", "--secret", "sec_test"];
+    const run = (command: string, ...args: string[]) => execFileSync(
+      process.execPath,
+      ["--import", "tsx", "src/index.ts", command, ...flags, ...args],
+      { encoding: "utf8", env: { ...process.env, AI_ARCHIVE_MCP_CONFIG: configPath }, timeout: 5000 },
+    );
+
+    try {
+      expect(run("connect", "--dry-run")).toContain("默认使用简体中文");
+      expect(existsSync(configPath)).toBe(false);
+      expect(run("mcp-init", "--no-encrypt")).toContain("响应加密已关闭");
+      expect(JSON.parse(readFileSync(configPath, "utf8"))).toMatchObject({
+        serverUrl: "https://archive.example.com",
+        keyId: "ak_test",
+        signingSecret: "sec_test",
+        encryptResponse: false,
+      });
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   it("builds HMAC headers and decrypts AES-256-GCM envelopes", () => {
     const cfg = {
       serverUrl: "https://archive.example.com",
@@ -46,6 +72,9 @@ describe("local-sync MCP bridge", () => {
       fetchMock as never,
     );
     expect((initResp?.result as { serverInfo: { name: string } }).serverInfo.name).toBe("zhiyan-archive-mcp");
+    expect(initResp?.result).toMatchObject({
+      instructions: expect.stringMatching(/默认使用简体中文.*用户明确指定其他语言/),
+    });
 
     const listResp = await handleMcpJsonRpcRequest(
       { jsonrpc: "2.0", id: 2, method: "tools/list" },
@@ -98,6 +127,7 @@ describe("local-sync MCP bridge", () => {
       );
       expect(skillText).toContain("name: zhiyan-archive");
       expect(skillText).toContain("query search");
+      expect(skillText).toMatch(/默认使用简体中文.*用户明确指定其他语言/);
 
       const cursorJson = JSON.parse(readFileSync(join(tempHome, ".cursor", "mcp.json"), "utf8")) as {
         mcpServers: Record<string, { command: string; args: string[] }>;

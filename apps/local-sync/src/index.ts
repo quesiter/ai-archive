@@ -4,7 +4,7 @@ import {
   defaultMcpBridgeConfigPath,
   saveMcpBridgeConfig,
 } from "./mcp-client.js";
-import { runMcpStdioServer } from "./mcp-server.js";
+import { ARCHIVE_REPLY_LANGUAGE, runMcpStdioServer } from "./mcp-server.js";
 import { exportWikiToDirectory } from "./wiki-export.js";
 import { connectLocalAiClients, runQueryCommand } from "./ai-connect.js";
 import { atomicJson, pruneMissingFiles, SyncStateStore } from "./sync-state.js";
@@ -81,7 +81,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.7.0";
+const SYNC_AGENT_VERSION = "V2.7.1";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -1619,21 +1619,21 @@ Usage:
   ai-archive-sync full-rebuild
   ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]
   ai-archive-sync query <search|projects|context|knowledge|code|conversation|reports> ...
-  ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--encrypt]
+  ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]
   ai-archive-sync mcp
   ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]
 `);
 }
 
 async function initMcpBridge(args: string[]): Promise<void> {
-  const serverUrl = optionValue(args, "--server") ?? "";
-  const keyId = optionValue(args, "--key-id");
-  const signingSecret = optionValue(args, "--secret");
-  const token = optionValue(args, "--token");
+  const serverUrl = optionValue(args, "server") ?? "";
+  const keyId = optionValue(args, "key-id");
+  const signingSecret = optionValue(args, "secret");
+  const token = optionValue(args, "token");
   const encryptResponse = !args.includes("--no-encrypt");
   if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
     throw new Error(
-      "Usage: ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]",
+      "用法：ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]",
     );
   }
   const target = defaultMcpBridgeConfigPath();
@@ -1647,7 +1647,7 @@ async function initMcpBridge(args: string[]): Promise<void> {
     },
     target,
   );
-  console.log(`MCP bridge config written to ${target} (encrypt=${encryptResponse})`);
+  console.log(`MCP 桥接配置已保存至 ${target}（响应加密${encryptResponse ? "已开启" : "已关闭"}）`);
 }
 
 async function main(): Promise<void> {
@@ -1671,15 +1671,15 @@ async function main(): Promise<void> {
   } else if (command === "mcp-init") {
     await initMcpBridge(args);
   } else if (command === "connect") {
-    const serverUrl = optionValue(args, "--server") ?? "";
-    const keyId = optionValue(args, "--key-id");
-    const signingSecret = optionValue(args, "--secret");
-    const token = optionValue(args, "--token");
+    const serverUrl = optionValue(args, "server") ?? "";
+    const keyId = optionValue(args, "key-id");
+    const signingSecret = optionValue(args, "secret");
+    const token = optionValue(args, "token");
     const encryptResponse = !args.includes("--no-encrypt");
     const dryRun = args.includes("--dry-run");
     if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
       throw new Error(
-        "Usage: ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]",
+        "用法：ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]",
       );
     }
     const result = await connectLocalAiClients({
@@ -1690,10 +1690,11 @@ async function main(): Promise<void> {
       encryptResponse,
       dryRun,
     });
-    console.log(`${dryRun ? "[dry-run] " : ""}Credentials saved: ${result.configPath}`);
-    for (const s of result.skillsInstalled) console.log(`Skill installed: ${s}`);
-    for (const m of result.mcpConfigured) console.log(`MCP configured: ${m}`);
-    for (const sk of result.skipped) console.log(`Skipped: ${sk}`);
+    console.log(`${dryRun ? "凭证将保存到" : "凭证已保存到"}：${result.configPath}`);
+    for (const skill of result.skillsInstalled) console.log(`${dryRun ? "将安装技能" : "已安装技能"}：${skill}`);
+    for (const client of result.mcpConfigured) console.log(`${dryRun ? "将配置 MCP" : "已配置 MCP"}：${client}`);
+    for (const client of result.skipped) console.log(`已跳过：${client}`);
+    console.log(ARCHIVE_REPLY_LANGUAGE);
   } else if (command === "query") {
     const result = await runQueryCommand(args);
     console.log(JSON.stringify(result, null, 2));

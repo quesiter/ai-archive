@@ -9,7 +9,7 @@ import {
   signedArchiveFetch,
   type McpBridgeConfig,
 } from "./mcp-client.js";
-import type { ArchiveFetchFn } from "./mcp-server.js";
+import { ARCHIVE_REPLY_LANGUAGE, type ArchiveFetchFn } from "./mcp-server.js";
 
 export function buildArchiveSkillMarkdown(cliCommand: string): string {
   return `---
@@ -20,6 +20,8 @@ description: Search and recall personal AI conversation history, project decisio
 # 知言归藏 (Zhiyan Archive) 个人长期记忆接入
 
 你可以直接检索用户在「知言归藏」中归档的全部网页端与本地 Agent 历史会话。所有请求均通过本机加密签名通道执行，且已做脱敏处理。
+
+${ARCHIVE_REPLY_LANGUAGE}
 
 ## 1. 优先使用 MCP 工具（如果当前会话已加载 \`zhiyan-archive\` MCP）
 
@@ -310,7 +312,7 @@ export async function connectLocalAiClients(
     if (await mergeJsonMcpServer(claudeJson, "zhiyan-archive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Claude Code (${claudeJson})`);
     } else {
-      skipped.push(`Claude Code (${claudeJson} parse failed)`);
+      skipped.push(`Claude Code（无法解析 ${claudeJson}）`);
     }
   }
 
@@ -320,7 +322,7 @@ export async function connectLocalAiClients(
     if (await mergeJsonMcpServer(cursorMcp, "zhiyan-archive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Cursor (${cursorMcp})`);
     } else {
-      skipped.push(`Cursor (${cursorMcp} parse failed)`);
+      skipped.push(`Cursor（无法解析 ${cursorMcp}）`);
     }
   }
 
@@ -330,7 +332,7 @@ export async function connectLocalAiClients(
     if (await mergeJsonMcpServer(antigravityMcp, "zhiyan-archive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Antigravity (${antigravityMcp})`);
     } else {
-      skipped.push(`Antigravity (${antigravityMcp} parse failed)`);
+      skipped.push(`Antigravity（无法解析 ${antigravityMcp}）`);
     }
   }
 

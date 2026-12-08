@@ -25,6 +25,8 @@ export type ArchiveFetchFn = <T = unknown>(
   options?: { method?: "GET" | "POST"; body?: unknown },
 ) => Promise<T>;
 
+export const ARCHIVE_REPLY_LANGUAGE = "汇报知言归藏接入结果或回答归档检索问题时，默认使用简体中文。用户明确指定其他语言时，使用指定语言。";
+
 export const MCP_TOOLS = [
   {
     name: "search_archive",
@@ -268,9 +270,10 @@ export async function handleMcpJsonRpcRequest(
         result: {
           protocolVersion: requestedVersion,
           capabilities: { tools: {} },
+          instructions: ARCHIVE_REPLY_LANGUAGE,
           serverInfo: {
             name: "zhiyan-archive-mcp",
-            version: "2.7.0",
+            version: "2.7.1",
           },
         },
       };
