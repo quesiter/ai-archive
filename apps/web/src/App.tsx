@@ -1,7 +1,7 @@
 import {
   Activity, ArchiveRestore, CalendarClock, ChartColumn, ClipboardList,
-  Ellipsis, Folder, House, Inbox, ListTodo, LogOut, MessagesSquare, MonitorSmartphone,
-  Search, Settings as SettingsIcon, Tags as TagsIcon, Trash2, Users as UsersIcon, type LucideIcon,
+  ChevronRight, Ellipsis, Folder, House, Inbox, ListTodo, LockKeyhole, LogOut, MessagesSquare, MonitorSmartphone,
+  Search, Settings as SettingsIcon, ShieldCheck, Tags as TagsIcon, Trash2, Users as UsersIcon, type LucideIcon,
 } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
@@ -96,32 +96,35 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
   }
 
   return (
-    <main className="auth-shell">
-      <div className="auth-layout">
-        <section className="auth-brand-panel">
-          <div className="auth-brand-heading">
-            <img className="auth-brand-logo" src="/brand/logo-192.webp" width="104" height="104" alt="" />
-            <span className="auth-brand-kicker">个人 AI 知识归档</span>
-          </div>
+    <div className="auth-shell">
+      <header className="auth-topbar">
+        <div className="auth-brand-heading">
+          <img className="auth-brand-logo" src="/brand/logo-64.webp" width="42" height="42" alt="" />
+          <strong>知言归藏</strong>
+          <span className="auth-brand-kicker">个人 AI 知识归档</span>
+        </div>
+        <small>{WEB_VERSION}</small>
+      </header>
+      <main className="auth-layout">
+        <section className="auth-brand-panel" aria-labelledby="auth-title">
           <div className="auth-brand-copy">
-            <h1>知言归藏</h1>
-            <p className="auth-tagline">汇智能之言，成项目之知。</p>
+            <h1 id="auth-title">汇智能之言，<br /><span>成项目之知。</span></h1>
             <p>把分散在不同 AI 平台与本地工具里的对话，沉淀为可检索、可演进、可复用的项目历史。</p>
           </div>
-          <div className="auth-feature-grid" aria-label="产品能力">
-            <div><span>01</span><strong>完整归档</strong><small>保存跨平台会话与修订</small></div>
-            <div><span>02</span><strong>项目演进</strong><small>用项目、标签与报告组织</small></div>
-            <div><span>03</span><strong>私有部署</strong><small>数据留在自己的服务器</small></div>
-          </div>
-          <small className="auth-version">AI Conversation Archive · {WEB_VERSION}</small>
+          <ul className="auth-archive-map" aria-label="归档工作区功能">
+            <li><MessagesSquare aria-hidden="true" />跨平台会话</li>
+            <li><Folder aria-hidden="true" />项目与标签</li>
+            <li><Search aria-hidden="true" />全文检索</li>
+            <li><ChartColumn aria-hidden="true" />项目报告</li>
+          </ul>
         </section>
 
-        <section className="auth-form-panel">
+        <section className="auth-form-panel" aria-labelledby="auth-form-title">
           <div className="auth-form-content">
             <header className="auth-form-header">
-              <span>{initialized ? "安全登录" : "首次使用"}</span>
-              <h2>{initialized ? "欢迎回来" : "创建管理员"}</h2>
-              <p>{initialized ? "使用管理员账号与六位动态验证码进入归档。" : "创建首个管理员账号，开始建立你的私人 AI 归档。"}</p>
+              <ShieldCheck aria-hidden="true" />
+              <h2 id="auth-form-title">{initialized ? "欢迎回来" : "创建管理员"}</h2>
+              <p>{initialized ? "使用用户名、密码和六位动态验证码进入归档。" : "创建首个管理员账号，开始建立你的私人 AI 归档。"}</p>
             </header>
             <ErrorBanner message={error} />
             {initialized ? (
@@ -134,7 +137,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                   </div>
                 )}
                 <form onSubmit={login} className="auth-form stack" aria-busy={submitting}>
-                  <label htmlFor="login-username"><span>用户名</span><input id="login-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="请输入管理员用户名" autoFocus required /></label>
+                  <label htmlFor="login-username"><span>用户名</span><input id="login-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="请输入用户名" autoFocus required /></label>
                   <div className="password-group">
                     <label htmlFor="login-password"><span>密码</span></label>
                     <div className="password-field">
@@ -145,21 +148,21 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
                     </div>
                   </div>
                   <label htmlFor="login-totp"><span>六位验证码</span><input id="login-totp" name="totpCode" inputMode="numeric" enterKeyHint="done" autoComplete="one-time-code" pattern="[0-9]{6}" minLength={6} maxLength={6} placeholder="000000" required /></label>
-                  <button type="submit" disabled={submitting}>{submitting ? "正在登录…" : "登录归档"} <span aria-hidden="true">→</span></button>
+                  <button type="submit" disabled={submitting}>{submitting ? "正在登录…" : "登录归档"} <ChevronRight aria-hidden="true" /></button>
                 </form>
               </>
             ) : (
               <form onSubmit={bootstrap} className="auth-form stack" aria-busy={submitting}>
                 <label htmlFor="setup-username"><span>用户名</span><input id="setup-username" name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} minLength={3} placeholder="至少 3 个字符" autoFocus required /></label>
                 <label htmlFor="setup-password"><span>密码</span><input id="setup-password" name="password" type="password" autoComplete="new-password" minLength={11} enterKeyHint="done" placeholder="至少 11 个字符" required /></label>
-                <button type="submit" disabled={submitting}>{submitting ? "正在初始化…" : "创建并初始化"} <span aria-hidden="true">→</span></button>
+                <button type="submit" disabled={submitting}>{submitting ? "正在初始化…" : "创建并初始化"} <ChevronRight aria-hidden="true" /></button>
               </form>
             )}
-            <div className="auth-security-note"><span aria-hidden="true">◎</span><p><strong>本地身份保护</strong><small>密码与 TOTP 双重验证，动态响应不缓存。</small></p></div>
           </div>
+          <p className="auth-security-note"><LockKeyhole aria-hidden="true" />私有部署 · 数据留在自己的服务器</p>
         </section>
-      </div>
-    </main>
+      </main>
+    </div>
   );
 }
 
