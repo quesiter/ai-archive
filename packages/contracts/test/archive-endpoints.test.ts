@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { archiveOrigins, fetchArchive } from "../src/archive-endpoints.js";
 
 const direct = "https://chatarchive.gyee.tech:18447";
-const relay = "https://chatarchiverelay.gyee.tech";
+const relay = "https://chatarchiverelay.gyeetech.cn";
+const retiredRelay = "https://chatarchiverelay.gyee.tech";
 const cloudPath = "https://cuizhaoyang.com/_archive-relay";
 const legacy = "https://ai-archive.cuizhaoyang.cn";
 const healthy = () => Response.json({ ok: true });
@@ -11,8 +12,9 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("archive entry failover", () => {
   it("prioritizes home access for the existing deployment and isolates custom servers", () => {
-    expect(archiveOrigins(legacy)).toEqual([direct, cloudPath, relay]);
-    expect(archiveOrigins(direct)).toEqual([direct, cloudPath, relay]);
+    for (const configured of [legacy, retiredRelay, "https://chatarchiverelay.cuizhaoyang.com", direct, relay, cloudPath]) {
+      expect(archiveOrigins(configured)).toEqual([direct, relay, cloudPath]);
+    }
     expect(archiveOrigins("https://archive.invalid")).toEqual(["https://archive.invalid"]);
     expect(archiveOrigins("https://cuizhaoyang.com")).toEqual(["https://cuizhaoyang.com"]);
   });
@@ -49,6 +51,7 @@ describe("archive entry failover", () => {
   it("uses the cloud API path for both health and sync when home access fails", async () => {
     const fetch = vi.fn()
       .mockRejectedValueOnce(new TypeError("home unavailable"))
+      .mockRejectedValueOnce(new TypeError("relay unavailable"))
       .mockResolvedValueOnce(healthy())
       .mockResolvedValueOnce(Response.json({ accepted: true }));
     vi.stubGlobal("fetch", fetch);
@@ -58,7 +61,7 @@ describe("archive entry failover", () => {
     }, { replay: true });
     expect(response.ok).toBe(true);
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      direct + "/healthz", cloudPath + "/healthz", cloudPath + "/api/v1/captures",
+      direct + "/healthz", relay + "/healthz", cloudPath + "/healthz", cloudPath + "/api/v1/captures",
     ]);
   });
 

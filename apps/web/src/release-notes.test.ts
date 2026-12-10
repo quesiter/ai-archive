@@ -39,8 +39,10 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-12-08",version:"V2.7.1",title:"家庭多用户隔离与 MCP 接入体验"});
-    for (const topic of ["只读密钥表单", "默认使用简体中文", "家庭多用户账户", "加密只读 API", "产品演进"]) expect(releaseNotes[0]?.body).toContain(topic);
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-10",version:"V2.7.2",title:"云端备用入口更新"});
+    const decemberEighth = releaseNotes.find(note => note.date === "2026-12-08");
+    expect(decemberEighth).toMatchObject({date:"2026-12-08",version:"V2.7.1",title:"家庭多用户隔离与 MCP 接入体验"});
+    for (const topic of ["只读密钥表单", "默认使用简体中文", "家庭多用户账户", "加密只读 API", "产品演进"]) expect(decemberEighth?.body).toContain(topic);
     const decemberSecond = releaseNotes.find(note => note.date === "2026-12-02")!;
     expect(decemberSecond).toMatchObject({version:"V2.6.3",title:"归档主备入口与登录按钮"});
     const novemberThirtieth = releaseNotes.find(note => note.date === "2026-11-30")!;

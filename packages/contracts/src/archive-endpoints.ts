@@ -1,14 +1,18 @@
 export const ARCHIVE_DIRECT_ORIGIN = "https://chatarchive.gyee.tech:18447";
-const retiredOrigin = "https://ai-archive.cuizhaoyang.cn";
+const retiredOrigins = new Set([
+  "https://ai-archive.cuizhaoyang.cn",
+  "https://chatarchiverelay.gyee.tech",
+  "https://chatarchiverelay.cuizhaoyang.com",
+]);
 const hostedOrigins = [
   ARCHIVE_DIRECT_ORIGIN,
+  "https://chatarchiverelay.gyeetech.cn",
   "https://cuizhaoyang.com/_archive-relay",
-  "https://chatarchiverelay.gyee.tech",
 ] as const;
 
 export function archiveOrigins(configuredUrl: string): readonly string[] {
   const url = configuredUrl.replace(/\/$/, "");
-  return url === retiredOrigin || hostedOrigins.some(origin => origin === url) ? hostedOrigins : [url];
+  return retiredOrigins.has(url) || hostedOrigins.some(origin => origin === url) ? hostedOrigins : [url];
 }
 
 const temporaryStatuses = new Set([502, 503, 504]);

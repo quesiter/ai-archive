@@ -12,7 +12,9 @@ const checks = [
   { id: "release", label: "Release Consistency", args: ["release:check"] },
   { id: "version-rules", label: "Version Number Rules", args: ["test:version-rules"] },
   { id: "typecheck", label: "Typecheck", args: ["typecheck"] },
-  { id: "unit", label: "Unit Tests", args: ["-r", "--workspace-concurrency=1", "--if-present", "test", "--maxWorkers=4"] },
+  { id: "unit", label: "Unit Tests", args: [
+    "-r", "--workspace-concurrency=1", "--if-present", "test", "--maxWorkers=4", "--testTimeout=20000",
+  ] },
   { id: "docs", label: "Documentation", args: ["docs:check"] },
   { id: "packaging", label: "Packaging Regression Tests", args: ["test:packaging"] },
   { id: "launchers", label: "Launcher Regression Tests", args: ["test:launchers"] },

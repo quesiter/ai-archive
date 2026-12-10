@@ -23,6 +23,7 @@ overrides:
   'shell-quote@<=1.8.4': 1.10.0
   'tmp@<0.2.7': 0.2.7
   'uuid@<11.1.1': 11.1.1
+  'css-select>css-what@<8.1.0': 8.1.0
 
 allowBuilds:
   '@node-rs/argon2': true
