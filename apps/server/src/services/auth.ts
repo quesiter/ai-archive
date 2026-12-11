@@ -12,6 +12,7 @@ import {
   webSessions,
   type UserRole,
 } from "../schema.js";
+import { mainConversationFilter } from "./conversation-lineage.js";
 import {
   decryptSecret,
   encryptSecret,
@@ -441,6 +442,8 @@ export async function authenticateDevice(
 }
 
 export async function listUsers() {
+  // Drizzle removes Column qualifiers from single-table projections.
+  const accountId = sql`${sql.identifier("users")}.${sql.identifier(users.id.name)}`;
   const rows = await db
     .select({
       id: users.id,
@@ -449,8 +452,15 @@ export async function listUsers() {
       role: users.role,
       disabledAt: users.disabledAt,
       createdAt: users.createdAt,
-      deviceCount: sql<number>`(select count(*)::int from ${devices} d where d.user_id = ${users.id} and d.revoked_at is null)`,
-      conversationCount: sql<number>`(select count(*)::int from ${conversations} c where c.user_id = ${users.id} and c.deleted_at is null)`,
+      deviceCount: sql<number>`(
+        select count(*)::int from ${devices}
+        where ${devices.userId} = ${accountId} and ${isNull(devices.revokedAt)}
+      )`,
+      conversationCount: sql<number>`(
+        select count(*)::int from ${conversations}
+        where ${conversations.userId} = ${accountId}
+          and ${isNull(conversations.deletedAt)} and ${mainConversationFilter()}
+      )`,
     })
     .from(users)
     .orderBy(users.createdAt);

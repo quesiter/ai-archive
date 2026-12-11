@@ -273,7 +273,7 @@ export async function handleMcpJsonRpcRequest(
           instructions: ARCHIVE_REPLY_LANGUAGE,
           serverInfo: {
             name: "zhiyan-archive-mcp",
-            version: "2.7.5",
+            version: "2.7.6",
           },
         },
       };

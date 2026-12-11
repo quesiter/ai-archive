@@ -4,7 +4,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import Fastify, { type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
@@ -25,6 +25,7 @@ import { sourceReviewBodyHash } from "../src/services/source-review.js";
 import { dashboardOrganizationQuery, dashboardTextStatsQuery } from "../src/routes/dashboard.js";
 import { conversationRoutes } from "../src/routes/conversations.js";
 import { projectRoutes } from "../src/routes/projects.js";
+import { listUsers } from "../src/services/auth.js";
 
 const executedQueries: Array<{query: string; params: unknown[]}> = [];
 const pg = new PGlite({ extensions: { pg_trgm, pgcrypto } });
@@ -57,6 +58,38 @@ beforeAll(async () => {
 afterAll(async () => { await pg.close(); });
 
 describe("archive read models on PostgreSQL", { timeout: 20_000 }, () => {
+  it("counts unrevoked devices and visible main conversations for each account", async () => {
+    const db = state.database;
+    const adminId = randomUUID();
+    const memberId = randomUUID();
+    const now = new Date();
+    await db.insert(schema.users).values([
+      { id: adminId, username: "counts-admin", role: "admin", passwordHash: "test", totpSecretEncrypted: "test" },
+      { id: memberId, username: "counts-member", role: "member", passwordHash: "test", totpSecretEncrypted: "test" },
+    ]);
+    try {
+      await db.insert(schema.devices).values([
+        { userId: adminId, kind: "chrome_extension", name: "Extension", tokenHash: randomUUID() },
+        { userId: adminId, kind: "openclaw_sync", name: "Sync", tokenHash: randomUUID() },
+        { userId: memberId, kind: "chrome_extension", name: "Revoked", tokenHash: randomUUID(), revokedAt: now },
+      ]);
+      const root = randomUUID();
+      await db.insert(schema.conversations).values([
+        { userId: adminId, provider: "chatgpt", externalSessionId: root },
+        { userId: adminId, provider: "chatgpt", externalSessionId: randomUUID(), parentExternalSessionId: root },
+        { userId: adminId, provider: "chatgpt", externalSessionId: randomUUID(), deletedAt: now },
+        { userId: memberId, provider: "chatgpt", externalSessionId: randomUUID() },
+        { userId: memberId, provider: "chatgpt", externalSessionId: randomUUID() },
+      ]);
+
+      const rows = await listUsers();
+      expect(rows.find((row) => row.id === adminId)).toMatchObject({ deviceCount: 2, conversationCount: 1 });
+      expect(rows.find((row) => row.id === memberId)).toMatchObject({ deviceCount: 0, conversationCount: 2 });
+    } finally {
+      await db.delete(schema.users).where(inArray(schema.users.id, [adminId, memberId]));
+    }
+  });
+
   it("updates summary atomically, keeps search_text empty, and pages actual message rows", async () => {
     const source = snapshot();
     const receipt = await ingestCapture(source, null);
