@@ -1,6 +1,6 @@
 # 知言归藏 Windows 本地同步代理
 
-> 更新日期：2026-11-26，发布包和同步内核 `V2.5.8`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
+> 更新日期：2026-12-11，发布包和同步内核 `V2.7.5`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 1. 首次使用
 
 1. 安装 Node.js 22 或 24 LTS，确认 `node` 在 `PATH` 中。
-2. 解压 `ai-conversation-archive-windows-sync-V2.5.8.zip` 到固定目录，例如 `C:\AIArchiveSync`。
+2. 解压 `ai-conversation-archive-windows-sync-V2.7.5.zip` 到固定目录，例如 `C:\AIArchiveSync`。
 3. 在 Web“设备”页创建“OpenClaw/Codex 同步代理”配对码。
 4. 双击 `sync-local-windows.bat`，输入配对码。
 5. 默认先执行近期安全重建，再安装并启动当前用户的隐藏计划任务。
@@ -56,6 +56,12 @@ sync-local-windows.bat full-rebuild
 移动目录时必须复制整个解压文件夹。源码入口和便携包入口均只负责调用同一个 `sync-local-windows-core.ps1`，配对、安全窗口、危险操作确认和安装逻辑不会维护两份；打包 agent/后台脚本仍需与入口同目录，单独复制 `.bat` 不能工作。
 
 若安装时报 `Register-ScheduledTask: Access is denied` / `0x80070005`，表示当前账户无法创建或更新后台任务。原因可能是同名任务属于其他账户或公司策略限制，需由管理员核实。当前账户可以使用 `sync-local-windows.bat run` 手动前台同步；这不会建立登录自启动，也不会修改系统权限。公司明确禁止运行同步软件时应先联系 IT。
+
+### 后台自动更新
+
+安装带发布公钥的 Windows 安装包并启用后台任务后，采集器会通过已配对的 HTTPS 归档服务检查更新。默认约每 15 分钟在同步结束时检查一次，电脑离线时会在恢复同步后继续检查。验证版本、发布签名和文件完整性后，后台任务切换采集程序并继续使用已有配对、采集目录和同步进度。新版启动失败时会恢复上一版，保留失败记录供排查。
+
+已经安装旧版的电脑需要先安装一次支持自动更新的版本。自动更新覆盖 Windows 后台采集的程序本体。发布方在服务端批准更新后，符合条件的电脑自动接收。
 
 ## 3. 默认安全限制
 
@@ -155,7 +161,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 - 网络/5xx：代理从5秒指数退避，最高15分钟、最多6次；429遵循`Retry-After`；其他验证类4xx不无限重试。
 - Web设备状态长期不更新：检查heartbeat请求；正常时会回传V2.4.2、Windows、最近扫描/成功同步/错误和跟踪/跳过文件数。
 
-发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.5.8.zip`，并复用同一core脚本。
+发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.7.5.zip`，并复用同一core脚本。
 
 ## Grok Build CLI 与 Desktop 采集
 

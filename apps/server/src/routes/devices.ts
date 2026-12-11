@@ -5,6 +5,8 @@ import {
   AdapterHeartbeatSchema,
   DeviceKindSchema,
   PairingClaimSchema,
+  WINDOWS_SYNC_UPDATE_PATH,
+  WindowsSyncVersion,
 } from "@ai-archive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
@@ -15,6 +17,7 @@ import {
   createPairingCode,
 } from "../services/auth.js";
 import { writeOperationLog } from "../services/operation-log.js";
+import { readWindowsSyncUpdate } from "../services/windows-sync-update.js";
 import {
   discoverDeviceComponents,
   publicDeviceComponent,
@@ -116,6 +119,18 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       lastSeenAt: new Date(),
     }).where(eq(devices.id, device.id));
     return { ok: true };
+  });
+
+  app.get(WINDOWS_SYNC_UPDATE_PATH, async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const device = await requireDevice(request, reply);
+    if (!device) return;
+    if (device.kind !== "openclaw_sync") return reply.code(403).send({ error: "Local sync device required" });
+    const query = z.object({ current: WindowsSyncVersion }).safeParse(request.query);
+    if (!query.success) return reply.code(400).send({ error: "Invalid sync version" });
+    const update = await readWindowsSyncUpdate(query.data.current);
+    if (!update) return reply.code(204).send();
+    return reply.type("application/json").send(update);
   });
 
   app.get("/api/v1/device-components", async (request, reply) => {

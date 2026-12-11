@@ -327,3 +327,4 @@ export function analysisMessageText(message: CaptureMessage): string {
     )
     .join("\n");
 }
+export * from "./windows-sync-update.js";

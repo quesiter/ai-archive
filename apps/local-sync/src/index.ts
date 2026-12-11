@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { writeSyncStatus, statusPagePath } from "./sync-status.js";
+import { supervisedWindowsUpdate, WINDOWS_SYNC_RESTART_CODE } from "./windows-sync-update.js";
 import {
   defaultMcpBridgeConfigPath,
   saveMcpBridgeConfig,
@@ -81,7 +82,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.7.4";
+const SYNC_AGENT_VERSION = "V2.7.5";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -1335,6 +1336,7 @@ async function run(args: string[]): Promise<void> {
   await logVersionHandshake(config.serverUrl);
   console.log(formatLimitSummary(options));
   let stopping = false;
+  const windowsUpdate = supervisedWindowsUpdate(process.argv[1]);
   const lookup = createSourceLookup(config);
   const pending = new Set<string>();
   const pendingAntigravitySummaries = new Set<string>();
@@ -1404,6 +1406,17 @@ async function run(args: string[]): Promise<void> {
       await stateStore.compact(trackedFiles, all);
       await sendHeartbeat({ config, state, trackedFiles, skippedFiles, ...(lastError ? { lastError } : {}) }).catch(warnRecoverableError);
       await writeSyncStatus(configPath, { trackedFiles, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: lastError?.code });
+      if (windowsUpdate) {
+        // Persist the current scan before asking the launcher to switch binaries.
+        await windowsUpdate.reportReady().catch(warnRecoverableError);
+        if (await windowsUpdate.check(config, SYNC_AGENT_VERSION).catch(error => {
+          console.warn(`Windows sync update deferred: ${formatError(error)}`);
+          return false;
+        })) {
+          await shutdown();
+          process.exitCode = WINDOWS_SYNC_RESTART_CODE;
+        }
+      }
     } catch (error) {
       if (error instanceof AuthenticationRevoked) stopping = true;
       throw error;
@@ -1446,8 +1459,10 @@ async function run(args: string[]): Promise<void> {
     else {
       console.log("Initial and periodic scans skipped; only future filesystem changes will be watched.");
       await writeSyncStatus(configPath, { trackedFiles: previousSourceCount, skippedFiles: Object.values(state.files).filter(file => typeof file === "object" && file.lastSkippedReason).length, lastSync: latestSuccessfulSyncAt(state) });
+      await windowsUpdate?.reportReady().catch(warnRecoverableError);
     }
   } catch (error) { await shutdown(); throw error; }
+  if (stopping) return;
   watcher.on("error", (error) => console.error(`Transcript watcher failed: ${formatError(error)}`));
   if (!options.skipInitialScan) timer = setInterval(() => { fullScan = true; scanInBackground(); }, config.scanSeconds * 1_000);
   process.once("SIGINT", () => void shutdown().finally(() => process.exit(0)));

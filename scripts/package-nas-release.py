@@ -8,6 +8,7 @@ import gzip
 import io
 import json
 import os
+import re
 from pathlib import Path, PurePosixPath
 import stat
 import tarfile
@@ -105,6 +106,13 @@ def verify_component(filename: str, data: bytes) -> None:
                 if path.suffix == ".ps1":
                     content = b"\xef\xbb\xbf" + content.removeprefix(b"\xef\xbb\xbf")
                 expected[prefix + name] = content
+            key_entry = prefix + "windows-sync-update-public.pem"
+            configured_key = os.environ.get("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY")
+            if configured_key or key_entry in files:
+                content = Path(configured_key).read_bytes() if configured_key else files[key_entry]
+                if not re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\r?\n-----END PUBLIC KEY-----(?:\r?\n)?", content):
+                    raise ValueError("Invalid Windows auto-update public key")
+                expected[key_entry] = content
             compare_files(files, expected, filename)
         else:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:

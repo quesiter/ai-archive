@@ -72,15 +72,49 @@ try {
     $arguments += "--skip-initial-scan"
   }
 
-  Write-SyncLog "Starting background sync: node $($arguments -join ' ')"
-  $previousErrorActionPreference = $ErrorActionPreference
-  $ErrorActionPreference = "Continue"
-  try {
-    & $node.Source @arguments *>> $logPath
-    $exitCode = if ($LASTEXITCODE -is [int]) { $LASTEXITCODE } else { 0 }
-  } finally {
-    $ErrorActionPreference = $previousErrorActionPreference
-  }
+  $canUpdate = $agent -eq $portableAgent
+  $nextAgent = "$agent.next"
+  $previousAgent = "$agent.previous"
+  $readyMarker = "$agent.ready"
+  $failedHash = "$agent.failed"
+  if ($canUpdate) { $env:AI_ARCHIVE_WINDOWS_UPDATE_SUPERVISOR = "1" }
+  do {
+    if ($canUpdate -and (Test-Path -LiteralPath $previousAgent) -and (Test-Path -LiteralPath $readyMarker)) {
+      Remove-Item -LiteralPath $previousAgent -Force
+    }
+    if ($canUpdate -and (Test-Path -LiteralPath $readyMarker)) { Remove-Item -LiteralPath $readyMarker -Force }
+    $trial = $canUpdate -and (Test-Path -LiteralPath $previousAgent)
+    $env:AI_ARCHIVE_WINDOWS_UPDATE_TRIAL = if ($trial) { "1" } else { "0" }
+    Write-SyncLog "Starting background sync: node $($arguments -join ' ')"
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+      & $node.Source @arguments *>> $logPath
+      $exitCode = if ($LASTEXITCODE -is [int]) { $LASTEXITCODE } else { 1 }
+    } finally {
+      $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($trial) {
+      if (-not (Test-Path -LiteralPath $readyMarker)) {
+        (Get-FileHash -LiteralPath $agent -Algorithm SHA256).Hash | Set-Content -LiteralPath $failedHash -Encoding ascii
+        [IO.File]::Replace($previousAgent, $agent, [NullString]::Value)
+        Write-SyncLog "Windows sync update failed before startup completed (exit $exitCode). Restored the previous version."
+        continue
+      }
+      Remove-Item -LiteralPath $previousAgent -Force
+      Remove-Item -LiteralPath $readyMarker -Force
+    }
+    if (-not $canUpdate -or $exitCode -ne 42 -or -not (Test-Path -LiteralPath $nextAgent)) { break }
+    try {
+      [IO.File]::Replace($nextAgent, $agent, $previousAgent)
+      Write-SyncLog "Installed verified Windows sync update; checking startup."
+    } catch {
+      if (Test-Path -LiteralPath $nextAgent) {
+        (Get-FileHash -LiteralPath $nextAgent -Algorithm SHA256).Hash | Set-Content -LiteralPath $failedHash -Encoding ascii
+      }
+      Write-SyncLog "Could not switch to the Windows sync update: $($_.Exception.Message)"
+    }
+  } while ($true)
   Write-SyncLog "Background sync exited with code $exitCode"
   exit $exitCode
 } catch {

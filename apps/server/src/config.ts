@@ -54,6 +54,7 @@ const EnvSchema = z
     IMPORT_PROCESSED_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
     IMPORT_FAILED_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(30),
     COMPONENT_RELEASE_DIR: z.string().default(defaultComponentReleaseDirectory()),
+    WINDOWS_SYNC_UPDATE_DIR: z.string().min(1).optional(),
     HOST_MONITOR_URL: z.string().url().or(z.literal("")).default(""),
     ARCHIVE_STORAGE_BUDGET_GB: z.preprocess(
       (value) => value === undefined || value === "" ? undefined : value,

@@ -194,5 +194,40 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(self.temporary_files, [])
 
 
+@unittest.skipUnless(POWERSHELL and os.name == "nt", "Windows PowerShell 5.1 required")
+class BackgroundUpdateTests(unittest.TestCase):
+    def test_switches_bundles_and_restores_early_startup_failures(self):
+        for ready in (True, False):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory(prefix="archive-update-test-") as folder:
+                work = Path(folder)
+                launcher = work / "sync-local-windows-background.ps1"
+                shutil.copyfile(ROOT / "scripts" / launcher.name, launcher)
+                agent = work / "openclaw-sync.cjs"
+                config = work / "config.json"
+                config.write_text("{}", encoding="utf-8")
+                old_bundle = ("const fs = require('node:fs'); "
+                              "fs.appendFileSync(process.env.ARCHIVE_TEST_RUNS, 'old\\n'); "
+                              "process.exit(fs.existsSync(__filename + '.failed') ? 0 : 42);")
+                new_bundle = ("const fs = require('node:fs'); "
+                              "fs.appendFileSync(process.env.ARCHIVE_TEST_RUNS, 'new\\n'); "
+                              "if (process.env.AI_ARCHIVE_WINDOWS_UPDATE_TRIAL !== '1') process.exit(9); "
+                              + ("fs.writeFileSync(__filename + '.ready', 'ready');" if ready else "process.exit(1);"))
+                agent.write_text(old_bundle, encoding="utf-8")
+                (work / "openclaw-sync.cjs.next").write_text(new_bundle, encoding="utf-8")
+                runs = work / "runs.txt"
+                env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+                env.update(LOCALAPPDATA=str(work), ARCHIVE_TEST_RUNS=str(runs))
+                result = subprocess.run(
+                    [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-File", str(launcher), "-ConfigPath", str(config)],
+                    env=env, capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(runs.read_text().splitlines(), ["old", "new"] if ready else ["old", "new", "old"])
+                self.assertEqual(agent.read_text(), new_bundle if ready else old_bundle)
+                self.assertFalse((work / "openclaw-sync.cjs.previous").exists())
+                self.assertEqual(config.read_text(), "{}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

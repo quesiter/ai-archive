@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { WINDOWS_SYNC_UPDATE_FILE } from "@ai-archive/contracts";
+import { readWindowsSyncUpdate } from "../src/services/windows-sync-update.js";
 import {
   discoverDeviceComponents,
   publicDeviceComponent,
@@ -69,5 +71,16 @@ describe("device component discovery", () => {
     const root = await releaseRoot();
     await mkdir(join(root, "ai-archiveextension-V20260817-chrome.zip"));
     expect(await resolveDeviceComponent("chrome", root)).toBeNull();
+  });
+
+  it("offers an explicitly promoted Windows update only to older versions", async () => {
+    const root = await releaseRoot();
+    await writeFile(join(root, "ai-conversation-archive-windows-sync-V2.8.0.zip"), "manual download");
+    expect(await readWindowsSyncUpdate("V2.7.4", root)).toBeNull();
+    const payload = JSON.stringify({ version: "V2.8.0", sha256: "a".repeat(64), signature: "A".repeat(86) + "==", bundle: "YQ==" });
+    await writeFile(join(root, WINDOWS_SYNC_UPDATE_FILE), payload);
+    expect((await readWindowsSyncUpdate("V2.7.4", root))?.toString()).toBe(payload);
+    expect(await readWindowsSyncUpdate("V2.8.0", root)).toBeNull();
+    expect(await readWindowsSyncUpdate("V2.9.0", root)).toBeNull();
   });
 });

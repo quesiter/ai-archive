@@ -30,6 +30,10 @@ macos = load_script("package-macos-sync.py")
 
 class PackagingFixture:
     def setUp(self):
+        isolated_env = patch.dict(os.environ)
+        isolated_env.start()
+        self.addCleanup(isolated_env.stop)
+        os.environ.pop("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
         self.temp = tempfile.TemporaryDirectory(prefix="ai-archive-package-test-")
         self.root = Path(self.temp.name).resolve()
         self.addCleanup(self.temp.cleanup)
@@ -256,7 +260,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "Windows PowerShell packaging integration")
 class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
-    def run_packager(self, fault=None):
+    def run_packager(self, fault=None, public_key=None):
         script = self.root / "scripts/package-windows-sync.ps1"
         source = (SCRIPTS / "package-windows-sync.ps1").read_text(encoding="utf-8")
         if fault is not None:
@@ -266,7 +270,11 @@ class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
         script.write_text(source, encoding="utf-8-sig")
         quoted = str(script).replace("'", "''")
         command = "function global:pnpm { $global:LASTEXITCODE = 0 }; & '" + quoted + "'"
-        return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
+        env = dict(os.environ)
+        env.pop("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
+        if public_key:
+            env["AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY"] = str(public_key)
+        return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
     def test_windows_success_publishes_verified_full_contents_and_bom_compatible_scripts(self):
@@ -281,6 +289,18 @@ class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
         result = self.run_packager()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         nas.verify_component(self.windows_name, (self.root / self.windows_name).read_bytes())
+
+    def test_windows_publication_includes_only_the_configured_public_key(self):
+        key = self.root / "test-public.pem"
+        key.write_bytes(b"-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA" + b"A" * 43 + b"=\n-----END PUBLIC KEY-----\n")
+        result = self.run_packager(public_key=key)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = (self.root / self.windows_name).read_bytes()
+        nas.verify_component(self.windows_name, data)
+        with patch.dict(os.environ, {"AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY": str(key)}):
+            nas.verify_component(self.windows_name, data)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(archive.read("ai-conversation-archive-windows-sync/windows-sync-update-public.pem"), key.read_bytes())
 
     def test_windows_compression_failure_does_not_replace_previous_release(self):
         self.write(self.windows_name, b"previous valid release")

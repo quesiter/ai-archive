@@ -53,6 +53,13 @@ try {
       Copy-Item -LiteralPath $source -Destination $target
     }
   }
+  if ($env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY) {
+    $publicKey = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY).Path))
+    if ($publicKey -cnotmatch '\A-----BEGIN PUBLIC KEY-----\r?\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\r?\n-----END PUBLIC KEY-----(?:\r?\n)?\z') {
+      throw "Windows auto-update requires an Ed25519 public key in SPKI PEM format"
+    }
+    Copy-Item -LiteralPath $env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY -Destination (Join-Path $stage "windows-sync-update-public.pem")
+  }
   Copy-Item -LiteralPath $windowsGuide.FullName -Destination (Join-Path $stage "README.md")
   New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
   Add-Type -AssemblyName System.IO.Compression
