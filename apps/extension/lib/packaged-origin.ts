@@ -1,4 +1,4 @@
-import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
 
 const platformHosts = new Set([
   "chatgpt.com",
@@ -48,7 +48,7 @@ export function isPackagedServer(value: unknown): boolean {
   if (typeof value !== "string") return false;
   try {
     const origin = packagedServerOrigin();
-    return Boolean(origin) && archiveOrigins(new URL(value).origin).includes(origin);
+    return Boolean(origin) && archiveOrigins(archiveServerOrigin(new URL(value))).includes(origin);
   } catch {
     return false;
   }

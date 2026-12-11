@@ -1,14 +1,20 @@
 export const ARCHIVE_DIRECT_ORIGIN = "https://chatarchive.gyee.tech:18447";
+const retiredCloudPath = "https://cuizhaoyang.com/_archive-relay";
 const retiredOrigins = new Set([
   "https://ai-archive.cuizhaoyang.cn",
   "https://chatarchiverelay.gyee.tech",
   "https://chatarchiverelay.cuizhaoyang.com",
+  retiredCloudPath,
 ]);
 const hostedOrigins = [
   ARCHIVE_DIRECT_ORIGIN,
   "https://chatarchiverelay.gyeetech.cn",
-  "https://cuizhaoyang.com/_archive-relay",
 ] as const;
+
+export function archiveServerOrigin(url: URL): string {
+  const endpoint = url.origin + url.pathname.replace(/\/$/, "");
+  return endpoint === retiredCloudPath ? ARCHIVE_DIRECT_ORIGIN : url.origin;
+}
 
 export function archiveOrigins(configuredUrl: string): readonly string[] {
   const url = configuredUrl.replace(/\/$/, "");

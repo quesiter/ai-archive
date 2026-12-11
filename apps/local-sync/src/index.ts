@@ -27,7 +27,7 @@ import { EmptyGrokBuildTranscriptError, GROK_BUILD_ADAPTER_VERSION, parseGrokBui
 import { ANTIGRAVITY_ADAPTER_VERSION, EmptyAntigravityTranscriptError } from "./antigravity.js";
 import { antigravitySourceInfo, readAntigravityDatabase } from "./antigravity-db.js";
 import { z } from "zod";
-import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
 import type {
   CaptureDeltaV1,
   CapturePayloadV1,
@@ -81,7 +81,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.7.3";
+const SYNC_AGENT_VERSION = "V2.7.4";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -1510,7 +1510,7 @@ function normalizedServerUrl(value: string): string {
   ) {
     throw new Error("Remote archive servers must use HTTPS");
   }
-  return url.origin;
+  return archiveServerOrigin(url);
 }
 
 async function logVersionHandshake(serverUrl: string): Promise<void> {

@@ -8,7 +8,7 @@ import { ApiError } from "./api.js";
 
 export type { PaginationData, PageEnvelope } from "./api-types.js";
 
-export const WEB_VERSION = "V2.7.3";
+export const WEB_VERSION = "V2.7.4";
 
 export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string) {
   const load = useCallback(loader, dependencies);

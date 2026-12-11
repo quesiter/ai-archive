@@ -10,7 +10,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
 
 export const McpBridgeConfigSchema = z.object({
   serverUrl: z.string().url(),
@@ -39,7 +39,7 @@ export function normalizeMcpServerUrl(raw: string): string {
   if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocalhost)) {
     throw new Error("Remote archive server must use HTTPS (HTTP is only allowed for localhost).");
   }
-  return url.origin;
+  return archiveServerOrigin(url);
 }
 
 export async function loadMcpBridgeConfig(

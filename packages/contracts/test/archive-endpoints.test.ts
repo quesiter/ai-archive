@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { archiveOrigins, fetchArchive } from "../src/archive-endpoints.js";
+import { archiveOrigins, archiveServerOrigin, fetchArchive } from "../src/archive-endpoints.js";
 
 const direct = "https://chatarchive.gyee.tech:18447";
 const relay = "https://chatarchiverelay.gyeetech.cn";
@@ -12,11 +12,14 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("archive entry failover", () => {
   it("prioritizes home access for the existing deployment and isolates custom servers", () => {
-    for (const configured of [legacy, retiredRelay, "https://chatarchiverelay.cuizhaoyang.com", direct, relay, cloudPath]) {
-      expect(archiveOrigins(configured)).toEqual([direct, relay, cloudPath]);
+    for (const configured of [legacy, retiredRelay, "https://chatarchiverelay.cuizhaoyang.com", direct, relay, cloudPath, cloudPath + "/"]) {
+      expect(archiveOrigins(configured)).toEqual([direct, relay]);
     }
     expect(archiveOrigins("https://archive.invalid")).toEqual(["https://archive.invalid"]);
     expect(archiveOrigins("https://cuizhaoyang.com")).toEqual(["https://cuizhaoyang.com"]);
+    expect(archiveServerOrigin(new URL(cloudPath + "/"))).toBe(direct);
+    expect(archiveServerOrigin(new URL(cloudPath + "-custom"))).toBe("https://cuizhaoyang.com");
+    expect(archiveServerOrigin(new URL("https://custom.invalid/_archive-relay"))).toBe("https://custom.invalid");
   });
 
   it("reuses the same capture request after a transient gateway failure", async () => {
@@ -48,20 +51,19 @@ describe("archive entry failover", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the cloud API path for both health and sync when home access fails", async () => {
+  it("stops after both current entries fail, even with the old cloud path configured", async () => {
+    vi.resetModules();
+    const { fetchArchive } = await import("../src/archive-endpoints.js");
     const fetch = vi.fn()
       .mockRejectedValueOnce(new TypeError("home unavailable"))
-      .mockRejectedValueOnce(new TypeError("relay unavailable"))
-      .mockResolvedValueOnce(healthy())
-      .mockResolvedValueOnce(Response.json({ accepted: true }));
+      .mockRejectedValueOnce(new TypeError("relay unavailable"));
     vi.stubGlobal("fetch", fetch);
 
-    const response = await fetchArchive(archiveOrigins(legacy), "/api/v1/captures", {
+    await expect(fetchArchive(archiveOrigins(cloudPath), "/api/v1/captures", {
       method: "POST", body: "{}",
-    }, { replay: true });
-    expect(response.ok).toBe(true);
+    }, { replay: true })).rejects.toThrow("No archive entry is reachable");
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      direct + "/healthz", relay + "/healthz", cloudPath + "/healthz", cloudPath + "/api/v1/captures",
+      direct + "/healthz", relay + "/healthz",
     ]);
   });
 
