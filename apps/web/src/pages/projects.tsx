@@ -658,7 +658,7 @@ export function Projects() {
               <div className="progress-bar">
                 <span style={{ width: `${percent}%` }} />
               </div>
-              <strong>{percent}%</strong>
+              <strong>{classificationTask?.totalCount || classificationTask?.status === "completed" ? `${percent}%` : "—"}</strong>
             </div>
             <div className="project-status-details">
               <span>范围 {classificationScopeLabel}</span>

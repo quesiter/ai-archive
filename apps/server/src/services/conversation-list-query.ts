@@ -8,11 +8,12 @@ import { sourceDeviceQueryKey } from "./source-devices.js";
 export function matchingConversationTree(predicate: SQL): SQL {
   return sql`exists (
     select 1 from (with recursive matched as (
-      select source.id, source.provider, source.parent_external_session_id
+      select source.id, source.user_id, source.provider, source.parent_external_session_id
       from conversations source where source.deleted_at is null and ${predicate}
       union
-      select parent.id, parent.provider, parent.parent_external_session_id
+      select parent.id, parent.user_id, parent.provider, parent.parent_external_session_id
       from matched join conversations parent on parent.provider = matched.provider
+        and parent.user_id is not distinct from matched.user_id
         and parent.external_session_id = matched.parent_external_session_id
         and parent.deleted_at is null
     ) select id from matched) matching_tree
@@ -74,7 +75,9 @@ function indexedCjkMatches(query: string, ranked: boolean): SQL {
 }
 
 function conversationSearchHits(query: string, ranked: boolean): SQL {
-  const titleScore = ranked ? sql`case when lower(source.title)=lower(${query}) then 3 else 2 end` : sql`0`;
+  const titleScore = ranked ? sql`case
+    when lower(source.external_session_id) = lower(${query}) then 4
+    when lower(source.title) = lower(${query}) then 3 else 2 end` : sql`0`;
   const bodyScore = ranked
     ? sql`max(greatest(0.05,ts_rank_cd(chunk.search_vector, websearch_to_tsquery('simple', ${query}),32)))`
     : sql`0`;
@@ -88,15 +91,17 @@ function conversationSearchHits(query: string, ranked: boolean): SQL {
   // its strongest descendant's score without reading descendants per list row.
   return sql`with recursive direct_matches as (
       select source.id, (${titleScore})::real as score from conversations source where source.deleted_at is null
-        and source.title ilike ${literalContainsPattern(query)}
+        and (source.title ilike ${literalContainsPattern(query)}
+          or source.external_session_id ilike ${literalContainsPattern(query)})
       union
       ${bodyMatches}
     ), matched as (
-      select source.id, source.provider, source.parent_external_session_id, hit.score
+      select source.id, source.user_id, source.provider, source.parent_external_session_id, hit.score
       from direct_matches hit join conversations source on source.id = hit.id where source.deleted_at is null
       union
-      select parent.id, parent.provider, parent.parent_external_session_id, matched.score
+      select parent.id, parent.user_id, parent.provider, parent.parent_external_session_id, matched.score
       from matched join conversations parent on parent.provider = matched.provider
+        and parent.user_id is not distinct from matched.user_id
         and parent.external_session_id = matched.parent_external_session_id and parent.deleted_at is null
     ) select id,max(score) as score from matched group by id`;
 }
@@ -119,19 +124,27 @@ export function conversationSearchPageQuery(
   const matches = query
     ? sql`join (${conversationSearchHits(query, true)}) hits on hits.id=conversations.id`
     : sql``;
-  return sql`with filtered as ${keyset ? sql`not materialized` : sql`materialized`} (
-    select conversations.*, ${query ? sql`hits.score` : sql`0::real`} as score
+  // Only materialize expensive ranked hits when count and page both need them.
+  // Ordinary paging can seek in updated_at/id order without sorting wide rows.
+  const boundary = !cursor ? sql`` : query
+    ? sql`where (score,updated_at,id)<(${cursor.score}::real,${cursor.time}::timestamptz,${cursor.id}::uuid)`
+    : sql`where (updated_at,id)<(${cursor.time}::timestamptz,${cursor.id}::uuid)`;
+  return sql`with filtered as ${query && !keyset ? sql`materialized` : sql`not materialized`} (
+    select conversations.id, conversations.updated_at, ${query ? sql`hits.score` : sql`0::real`} as score
     from conversations ${matches} where ${and(...filters)}
+  ), window_ids as materialized (
+    select id,score from filtered ${boundary}
+    order by ${query ? sql`score desc,` : sql``} updated_at desc,id desc
+    limit ${limit + (keyset ? 1 : 0)} ${keyset ? sql`` : sql`offset ${offset}`}
   ), page as (
-    select c.id, c.provider, c.external_session_id as "externalSessionId", c.title, c.score,
+    select c.id, c.provider, c.external_session_id as "externalSessionId", c.title, w.score,
       c.canonical_url as "canonicalUrl", c.updated_at as "updatedAt", to_char(c.updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "cursorTime",
       assignment.project_id as "projectId", project.name as "projectName",
       assignment.locked_by_user as "projectLocked", assignment.confidence as "projectConfidence",
       assignment.suggested_name as "suggestedProjectName"
-    from filtered c left join conversation_projects assignment on assignment.conversation_id = c.id
+    from window_ids w join conversations c on c.id=w.id
+    left join conversation_projects assignment on assignment.conversation_id = c.id
     left join projects project on project.id = assignment.project_id
-    ${cursor ? sql`where (c.score,c.updated_at,c.id)<(${cursor.score}::real,${cursor.time}::timestamptz,${cursor.id}::uuid)` : sql``}
-    order by c.score desc, c.updated_at desc, c.id desc limit ${limit + (keyset ? 1 : 0)} ${keyset ? sql`` : sql`offset ${offset}`}
   ) select ${keyset ? sql`null::int` : sql`(select count(*)::int from filtered)`} as total,
     coalesce((select jsonb_agg(to_jsonb(page) order by score desc, "updatedAt" desc, id desc) from page), '[]'::jsonb) as rows`;
 }

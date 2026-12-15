@@ -545,6 +545,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         const childCounts = ids.length ? await tx.execute<{ id: string; childCount: number }>(sql`
           select parent.id, count(child.id)::int as "childCount" from conversations parent
           join conversations child on child.provider = parent.provider
+            and child.user_id is not distinct from parent.user_id
             and child.parent_external_session_id = parent.external_session_id
             and child.id <> parent.id and child.deleted_at is null
           where ${inArray(sql`parent.id`, ids)} group by parent.id
@@ -581,6 +582,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       targetName: ProjectInputSchema.shape.name.optional(),
     }).parse(request.body);
     const result = await mergeProjectsIntoProject({
+      userId: user.id,
       sourceProjectIds: input.sourceProjectIds,
       targetProjectId: input.targetProjectId,
       ...(input.targetName !== undefined ? { targetProjectName: input.targetName } : {}),
@@ -611,6 +613,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: "Source and target projects must be different" });
       }
       const result = await mergeProjectIntoProject({
+        userId: user.id,
         sourceProjectId: params.id,
         targetProjectId: input.targetProjectId,
         ...(input.targetName !== undefined

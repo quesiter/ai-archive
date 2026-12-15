@@ -99,6 +99,7 @@ export async function tagRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: "Source and target tags must be different" });
       }
       const result = await mergeTagIntoTag({
+        userId: user.id,
         sourceTagId: params.id,
         targetTagId: input.targetTagId,
       });

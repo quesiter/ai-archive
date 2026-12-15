@@ -1,4 +1,4 @@
-import { count, desc, gte } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { providerLabels, type Provider } from "@ai-archive/contracts";
@@ -8,6 +8,7 @@ import {
   analysisRuns,
   backgroundTasks,
   captureRuns,
+  devices,
   importJobs,
 } from "../schema.js";
 
@@ -36,32 +37,27 @@ function stageLabel(stage: unknown): string {
 
 function analysisProgress(run: typeof analysisRuns.$inferSelect): number {
   if (run.status === "completed") return 100;
-  if (run.status === "failed") return 100;
   const stats = run.stats ?? {};
   const total = Number(stats.totalConversations ?? 0);
   const processed = Number(stats.processedConversations ?? 0);
   if (total > 0) return ratioPercent(processed, total, 12);
-  return run.status === "running" ? 12 : 0;
+  return 0;
 }
 
 function importProgress(job: typeof importJobs.$inferSelect): number {
   if (job.status === "completed") return 100;
-  if (job.status === "failed") return 100;
   const stats = job.stats ?? {};
   return ratioPercent(
-    Number(stats.imported ?? 0) + Number(stats.unchanged ?? 0),
+    Number(stats.imported ?? 0) + Number(stats.unchanged ?? 0) + Number(stats.failed ?? 0),
     stats.snapshots,
-    job.status === "processing" ? 10 : 0,
   );
 }
 
 function taskProgress(task: typeof backgroundTasks.$inferSelect): number {
   if (task.status === "completed") return 100;
-  if (task.status === "failed") return 100;
   return ratioPercent(
     task.processedCount,
     task.totalCount,
-    task.status === "running" ? 8 : 0,
   );
 }
 
@@ -76,7 +72,12 @@ function providerLabel(provider: Provider): string {
 
 export async function activityRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/activity", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    const admin = user.role === "admin";
+    const systemTasks = sql`${admin}`;
+    const ownRuns = eq(analysisRuns.userId, user.id);
+    const ownImports = eq(importJobs.userId, user.id);
     const query = z
       .object({
         limit: z.coerce.number().int().min(1).max(60).default(20),
@@ -89,23 +90,26 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
       db
         .select()
         .from(backgroundTasks)
+        .where(systemTasks)
         .orderBy(desc(backgroundTasks.updatedAt))
         .limit(sourceLimit),
       db
         .select()
         .from(analysisRuns)
+        .where(ownRuns)
         .orderBy(desc(analysisRuns.updatedAt))
         .limit(sourceLimit),
-      db.select().from(importJobs).orderBy(desc(importJobs.updatedAt)).limit(sourceLimit),
+      db.select().from(importJobs).where(ownImports).orderBy(desc(importJobs.updatedAt)).limit(sourceLimit),
       db
         .select()
         .from(captureRuns)
-        .where(gte(captureRuns.createdAt, captureSince))
+        .where(and(gte(captureRuns.createdAt, captureSince),
+          inArray(captureRuns.deviceId, db.select({ id: devices.id }).from(devices).where(eq(devices.userId, user.id)))))
         .orderBy(desc(captureRuns.createdAt))
         .limit(200),
-      db.select({ total: count() }).from(backgroundTasks),
-      db.select({ total: count() }).from(analysisRuns),
-      db.select({ total: count() }).from(importJobs),
+      db.select({ total: count() }).from(backgroundTasks).where(systemTasks),
+      db.select({ total: count() }).from(analysisRuns).where(ownRuns),
+      db.select({ total: count() }).from(importJobs).where(ownImports),
     ]);
     const captureAnomalies = captures.filter(
       (capture) => capture.status !== "complete",
@@ -126,9 +130,8 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
         id: task.id,
         type: task.kind === "storage_redaction" ? "system" : "classification",
         title:
-          task.kind === "storage_redaction"
-            ? "敏感信息清理"
-            : "项目与标签整理",
+          ({ storage_redaction: "敏感信息清理", archive_integrity: "归档完整性检查",
+            search_rebuild: "检索重建", classification_rebuild: "项目与标签整理" })[task.kind],
         status: task.status,
         severity: task.status === "failed" ? "error" : "normal",
         message: task.message ?? task.error ?? "",
@@ -137,7 +140,7 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
         createdAt: task.createdAt,
         completedAt: task.completedAt,
         error: capErrorText(task.error),
-        href: task.kind === "storage_redaction" ? "/settings" : "/projects",
+        href: task.kind === "classification_rebuild" ? "/projects" : "/settings",
       })),
       ...runs.map((run) => {
         const stats = run.stats ?? {};
@@ -179,11 +182,11 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
           type: "import",
           title: `历史导入 · ${job.provider ? providerLabel(job.provider) : "待识别"}`,
           status: job.status,
-          severity: job.status === "failed" ? "error" : "normal",
+          severity: job.status === "failed" ? "error" : job.status === "partial" ? "warning" : "normal",
           message: [
             job.filename,
             typeof stats.snapshots === "number"
-              ? `快照 ${Number(stats.imported ?? 0) + Number(stats.unchanged ?? 0)}/${stats.snapshots}`
+              ? `快照 ${Number(stats.imported ?? 0) + Number(stats.unchanged ?? 0) + Number(stats.failed ?? 0)}/${stats.snapshots}`
               : "",
           ]
             .filter(Boolean)
@@ -215,8 +218,8 @@ export async function activityRoutes(app: FastifyInstance): Promise<void> {
               updatedAt: latestCaptureAnomaly.createdAt,
               createdAt: latestCaptureAnomaly.createdAt,
               completedAt: latestCaptureAnomaly.createdAt,
-              error: failedCaptures > 0 ? "存在采集失败，请查看日志" : null,
-              href: "/logs?scope=capture",
+              error: failedCaptures > 0 ? (admin ? "存在采集失败，请查看日志" : "存在采集失败，请检查设备状态") : null,
+              href: admin ? "/logs?scope=capture" : "/devices",
             },
           ]
         : []),

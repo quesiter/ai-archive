@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 describe("V2.3 long-term reliability migration", () => {
@@ -17,18 +17,18 @@ describe("V2.3 long-term reliability migration", () => {
     expect(sql).toMatch(/rebuilding_search/i);
   });
 
-  it("registers every migration through 0039 in order", async () => {
+  it("registers every migration file in order with increasing timestamps", async () => {
     const journal = JSON.parse(await readFile(
       new URL("../migrations/meta/_journal.json", import.meta.url),
       "utf8",
-    )) as { entries: Array<{ idx: number; tag: string }> };
-    expect(journal.entries.at(-1)).toMatchObject({
-      idx: 39,
-      tag: "0039_multi_user_accounts",
+    )) as { entries: Array<{ idx: number; tag: string; when: number }> };
+    const files = (await readdir(new URL("../migrations/", import.meta.url)))
+      .filter(name => name.endsWith(".sql")).sort();
+    expect(journal.entries.map(entry => entry.tag + ".sql")).toEqual(files);
+    journal.entries.forEach((entry, index) => {
+      expect(entry.idx).toBe(index);
+      expect(entry.when).toBeGreaterThan(journal.entries[index - 1]?.when ?? 0);
     });
-    expect(journal.entries.map((entry) => entry.idx)).toEqual(
-      Array.from({ length: 40 }, (_, index) => index),
-    );
   });
 
   it("adds a nullable integrity hash without inventing hashes for old revisions", async () => {

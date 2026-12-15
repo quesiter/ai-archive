@@ -12,6 +12,7 @@ export interface TagMergeResult {
 }
 
 export async function mergeTagIntoTag(input: {
+  userId: string;
   sourceTagId: string;
   targetTagId: string;
 }): Promise<TagMergeResult | null> {
@@ -24,8 +25,9 @@ export async function mergeTagIntoTag(input: {
         sql`select pg_advisory_xact_lock(hashtextextended(${`tag:${tagId}`}, 0))`,
       );
     }
-    const [source] = await tx.select().from(tags).where(eq(tags.id, input.sourceTagId)).limit(1);
-    const [target] = await tx.select().from(tags).where(eq(tags.id, input.targetTagId)).limit(1);
+    const owned = (id: string) => and(eq(tags.userId, input.userId), eq(tags.id, id));
+    const [source] = await tx.select().from(tags).where(owned(input.sourceTagId)).limit(1);
+    const [target] = await tx.select().from(tags).where(owned(input.targetTagId)).limit(1);
     if (!source || !target) return null;
 
     const [sourceLinks, targetLinks] = await Promise.all([

@@ -18,6 +18,7 @@ import { maintenanceRoutes } from "./routes/maintenance.js";
 import { backupRoutes } from "./routes/backups.js";
 import { codeRefRoutes } from "./routes/code-refs.js";
 import { captureRoutes } from "./routes/captures.js";
+import { attachmentRoutes } from "./routes/attachments.js";
 import { recaptureRoutes } from "./routes/recapture.js";
 import { conversationRoutes } from "./routes/conversations.js";
 import { dashboardRoutes } from "./routes/dashboard.js";
@@ -48,7 +49,13 @@ function payloadTooLargeError(): Error & { statusCode: number } {
 
 export async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify({
-    logger: { level: config.LOG_LEVEL },
+    logger: {
+      level: config.LOG_LEVEL,
+      // Log route templates only. Query strings can contain private search text.
+      serializers: {
+        req: request => ({ method: request.method, route: request.routeOptions?.url }),
+      },
+    },
     bodyLimit: JSON_BODY_LIMIT,
     trustProxy: config.trustProxy,
   });
@@ -65,7 +72,7 @@ export async function buildApp(): Promise<FastifyInstance> {
       ) {
         callback(null, true);
       } else {
-        callback(new Error("Origin not allowed"), false);
+        callback(Object.assign(new Error("Origin not allowed"), { statusCode: 403 }), false);
       }
     },
   });
@@ -95,7 +102,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     }
     reply.header(
       "Content-Security-Policy",
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
     );
   });
 
@@ -150,9 +157,13 @@ export async function buildApp(): Promise<FastifyInstance> {
     const ro = request.readOnlyAccess;
     if (!ro || reply.statusCode < 200 || reply.statusCode >= 300) return payload;
     const contentType = String(reply.getHeader("content-type") ?? "");
-    if (!contentType.includes("application/json") || typeof payload !== "string") {
-      return payload;
-    }
+    const unavailable = () => {
+      reply.code(503).type("application/json; charset=utf-8");
+      reply.removeHeader("content-length");
+      reply.removeHeader("x-archive-enc");
+      return JSON.stringify({ error: "只读响应保护暂不可用，请稍后重试。" });
+    };
+    if (!contentType.includes("application/json") || typeof payload !== "string") return unavailable();
     try {
       const parsed = JSON.parse(payload) as unknown;
       const redacted = await redactReadOnlyResponseForCloud(parsed);
@@ -160,13 +171,14 @@ export async function buildApp(): Promise<FastifyInstance> {
       const wantsEncryption =
         ro.encryptionEnabled ||
         (typeof acceptEnc === "string" && acceptEnc.toLowerCase() === "aes-256-gcm-v1");
-      if (wantsEncryption && ro.signingSecret) {
+      if (wantsEncryption) {
+        if (!ro.signingSecret) return unavailable();
         reply.header("X-Archive-Enc", "aes-256-gcm-v1");
         return JSON.stringify(encryptPayloadJson(ro.signingSecret, redacted));
       }
       return JSON.stringify(redacted);
     } catch {
-      return payload;
+      return unavailable();
     }
   });
 
@@ -175,7 +187,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!ro) return;
     void writeOperationLog({
       scope: "system",
-      message: `只读密钥访问：${request.method} ${request.routeOptions.url ?? request.url}`,
+      message: `只读密钥访问：${request.method} ${request.routeOptions.url ?? "unknown"}`,
       status: reply.statusCode < 400 ? "ok" : "error",
       entityType: "access_token",
       entityId: ro.tokenId,
@@ -256,6 +268,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   await accessTokenRoutes(app);
   await deviceRoutes(app);
   await captureRoutes(app);
+  await attachmentRoutes(app);
   await recaptureRoutes(app);
   await conversationRoutes(app);
   await projectRoutes(app);

@@ -6,6 +6,12 @@ node_modules
 **/*.tsbuildinfo
 .git
 .env
+**/.env
+**/.env.*
+.codex-tmp
+tmp
+**/*.dump
+**/*.dump.sha256
 data
 imports
 coverage

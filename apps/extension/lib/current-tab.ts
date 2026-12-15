@@ -11,6 +11,7 @@ export interface CurrentTabState {
   adapterVersion?: string;
   title?: string;
   sessionId?: string | null;
+  pageUrl?: string;
   scanning?: boolean;
 }
 
@@ -32,16 +33,24 @@ export async function activeTabState(): Promise<CurrentTabState> {
   const siteAuthorized = await browser.permissions.contains({ origins: [`${url.origin}/*`] });
   if (!siteAuthorized) return { tabId: tab.id, hostname: url.hostname, supported, siteAuthorized,
     connectionError: "本站尚未授权。授权后刷新页面即可开始采集。" };
+  let timer: number | undefined;
   try {
-    const content = (await browser.tabs.sendMessage(tab.id, {
+    const response = browser.tabs.sendMessage(tab.id, {
       type: "getContentState",
-    } satisfies ExtensionMessage)) as CurrentTabState | undefined;
+    } satisfies ExtensionMessage, { frameId: 0 });
+    const content = await Promise.race([
+      response,
+      new Promise<undefined>(resolve => { timer = setTimeout(resolve, 4000); }),
+    ]) as CurrentTabState | undefined;
     if (!content || typeof content.supported !== "boolean") throw new Error("Missing content response");
+    if (content.pageUrl && new URL(content.pageUrl).href !== url.href) throw new Error("Page changed");
     return { ...content, tabId: tab.id, hostname: url.hostname, siteAuthorized };
   } catch {
     return {
       tabId: tab.id, hostname: url.hostname, supported, siteAuthorized,
       ...(supported ? { connectionError: PAGE_RECONNECT_MESSAGE } : {}),
     };
+  } finally {
+    clearTimeout(timer);
   }
 }

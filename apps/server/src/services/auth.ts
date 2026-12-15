@@ -412,8 +412,11 @@ export async function claimPairingCode(
   });
 }
 
+const DEVICE_SEEN_INTERVAL_MS = 60_000;
+
 export async function authenticateDevice(
   token: string | undefined,
+  { updateLastSeen = true }: { updateLastSeen?: boolean } = {},
 ): Promise<{ id: string; name: string; kind: DeviceKind; userId: string | null } | null> {
   if (!token) return null;
   const [device] = await db
@@ -422,6 +425,7 @@ export async function authenticateDevice(
       name: devices.name,
       kind: devices.kind,
       userId: devices.userId,
+      lastSeenAt: devices.lastSeenAt,
       userDisabledAt: users.disabledAt,
     })
     .from(devices)
@@ -429,10 +433,16 @@ export async function authenticateDevice(
     .where(and(eq(devices.tokenHash, sha256(token)), isNull(devices.revokedAt)))
     .limit(1);
   if (!device || device.userDisabledAt) return null;
-  await db
-    .update(devices)
-    .set({ lastSeenAt: new Date() })
-    .where(eq(devices.id, device.id));
+  // Recheck credentials every time, but coalesce writes from a burst of uploads.
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - DEVICE_SEEN_INTERVAL_MS);
+  if (updateLastSeen && (!device.lastSeenAt || device.lastSeenAt < cutoff)) {
+    await db.update(devices).set({ lastSeenAt: now }).where(and(
+      eq(devices.id, device.id),
+      isNull(devices.revokedAt),
+      or(isNull(devices.lastSeenAt), lt(devices.lastSeenAt, cutoff)),
+    ));
+  }
   return {
     id: device.id,
     name: device.name,

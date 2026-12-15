@@ -26,6 +26,7 @@ import {
 } from "../lib/outbox";
 import { archiveRequest, isPackagedServer, packagedServerOrigin } from "../lib/packaged-origin";
 import { fullCaptureResult, type CaptureReceipt } from "../lib/capture-result";
+import { isSourceCleanupBuild } from "../lib/edition";
 
 const AUTH_STORAGE_KEYS: Array<keyof AuthStorage> = [
   "serverUrl",
@@ -109,6 +110,7 @@ async function setStatus(state: CaptureUiState): Promise<void> {
 interface FlushResult {
   sent: number;
   remaining: number;
+  interrupted?: boolean;
   requiresFullCapture?: boolean;
   lastResult?: CaptureReceipt & {
     conversationId?: string;
@@ -123,6 +125,20 @@ class UploadHttpError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
   }
+}
+
+class InvalidReceiptError extends UploadHttpError {}
+
+async function readReceipt(response: Response, payload: CapturePayloadV1) {
+  const result = await response.json().catch(() => null) as FlushResult["lastResult"] | null;
+  // A proxy can return a 200 HTML page. Never invent the message count for
+  // a missing receipt, especially when it is used to authorize source cleanup.
+  if (!result || typeof result.revisionId !== "string" || !result.revisionId.trim() ||
+      result.messageCount !== payloadMessageCount(payload) ||
+      (result.completeness !== "complete" && result.completeness !== "partial")) {
+    throw new InvalidReceiptError("归档回执缺失或与采集内容不符，已保留待上传记录。", response.status);
+  }
+  return result;
 }
 
 let flushInFlight: Promise<FlushResult> = Promise.resolve({ sent: 0, remaining: 0 });
@@ -182,6 +198,10 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         };
         if (response.status === 409 && payload.batchExpired && record.id.startsWith("recapture:")) {
           await markFailed(record.id, payload.error ?? "补采任务已失效", record.attempts + 1, 409);
+          await setStatus({
+            status: "failed", provider: record.payload.provider, sessionId: record.payload.sessionId,
+            captureMode, message: "补采任务已失效，请在批量补采页核对任务。", updatedAt: new Date().toISOString(),
+          });
           continue;
         }
         if (
@@ -223,28 +243,10 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         }
         throw new UploadHttpError(payload.error ?? `上传失败 (${response.status})`, response.status);
       }
-      const result = (await response.json().catch(() => ({}))) as CaptureReceipt & {
-        conversationId?: string;
-        revisionId?: string;
-        messageCount?: number;
-        completeness?: "complete" | "partial";
-        captureMode?: "full" | "append" | "import";
-      };
-      if (!targetId || targetId === record.id) {
-        lastResult = {
-          ...result,
-          captureMode,
-          messageCount: result.messageCount ?? payloadMessageCount(record.payload),
-        };
-      }
-      rememberCaptureOutcome(record.id, {
-        lastResult: {
-          ...result,
-          captureMode,
-          messageCount: result.messageCount ?? payloadMessageCount(record.payload),
-        },
-      });
+      const result = { ...await readReceipt(response, record.payload), captureMode } as const;
       await remove(record.id);
+      if (!targetId || targetId === record.id) lastResult = result;
+      rememberCaptureOutcome(record.id, { lastResult: result });
       sent += 1;
       await setStatus({
         ...fullCaptureResult(record.payload, result),
@@ -267,7 +269,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         provider: record.payload.provider,
         sessionId: record.payload.sessionId,
         captureMode: isDeltaPayload(record.payload) ? "append" : "full",
-        message: error instanceof UploadHttpError ? ({
+        message: error instanceof InvalidReceiptError ? error.message : error instanceof UploadHttpError ? ({
           400: "服务器未接受这次采集，请检查扩展版本。",
           403: "服务器拒绝了设备访问，请检查设备授权。",
           413: "这次采集超出服务器允许的上传大小。",
@@ -276,6 +278,11 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
           : "暂时无法连接归档服务，将稍后重试。",
         updatedAt: new Date().toISOString(),
       });
+      // A connection failure or server-wide backpressure applies to the batch.
+      // Keep unattempted records eligible for the next scheduled sync.
+      if (!(error instanceof UploadHttpError) || [429, 502, 503, 504].includes(error.status)) {
+        return { sent, remaining: await outboxCount(), interrupted: true, ...(lastResult ? { lastResult } : {}) };
+      }
     }
   }
   return { sent, remaining: await outboxCount(), ...(lastResult ? { lastResult } : {}) };
@@ -290,6 +297,7 @@ async function retryQueue(): Promise<FlushResult> {
     const batch = await flushOutbox();
     sent += batch.sent;
     remaining = batch.remaining;
+    if (batch.interrupted) break;
   }
   return { sent, remaining };
 }
@@ -309,6 +317,21 @@ export default defineBackground(() => {
       return undefined;
     }
     const message = rawMessage as ExtensionMessage;
+    if (message.type === "archiveOriginal") {
+      if (!sender.tab || sender.frameId !== 0 || !sender.url) return undefined;
+      const source = new URL(sender.url);
+      if (!["https://chatgpt.com", "https://chat.openai.com"].includes(source.origin)) return undefined;
+      return (async () => {
+        if (!await browser.permissions.contains({ origins: [source.origin + "/*"] })) return null;
+        const settings = await readAuthState();
+        if (!settings.deviceToken || !isPackagedServer(settings.serverUrl)) return null;
+        const response = await archiveRequest("/api/v1/captures/attachments", {
+          method: "POST", headers: { Authorization: `Bearer ${settings.deviceToken}`, "Content-Type": "application/json" },
+          body: JSON.stringify(message.upload),
+        }, 90000, true);
+        return response.ok ? response.json() : null;
+      })();
+    }
     if (message.type === "syncSitePermissions") return syncSitePermissions();
     if (message.type === "enqueueCapture") {
       return (async () => {
@@ -422,7 +445,11 @@ async function recallArchiveFetch<T = unknown>(path: string): Promise<T> {
   });
 
   startSitePermissions();
-  startBatchBackground();
+  if (isSourceCleanupBuild) {
+    void browser.action.setBadgeText({ text: "清" });
+  } else {
+    startBatchBackground();
+  }
   startDeviceHeartbeat();
   void (async () => {
     const packagedUrl = normalizedServerUrl(packagedServerOrigin());

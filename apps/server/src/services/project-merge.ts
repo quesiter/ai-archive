@@ -1,4 +1,4 @@
-import { asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import {
   conversationProjects,
@@ -30,11 +30,13 @@ export interface ProjectsMergeResult {
 }
 
 export async function mergeProjectIntoProject(input: {
+  userId: string;
   sourceProjectId: string;
   targetProjectId: string;
   targetProjectName?: string;
 }): Promise<ProjectMergeResult | null> {
   const result = await mergeProjectsIntoProject({
+    userId: input.userId,
     sourceProjectIds: [input.sourceProjectId],
     targetProjectId: input.targetProjectId,
     ...(input.targetProjectName !== undefined
@@ -53,6 +55,7 @@ export async function mergeProjectIntoProject(input: {
 }
 
 export async function mergeProjectsIntoProject(input: {
+  userId: string;
   sourceProjectIds: string[];
   targetProjectId: string;
   targetProjectName?: string;
@@ -75,7 +78,7 @@ export async function mergeProjectsIntoProject(input: {
     const projectRows = await tx
       .select()
       .from(projects)
-      .where(inArray(projects.id, projectIds))
+      .where(and(eq(projects.userId, input.userId), inArray(projects.id, projectIds)))
       .orderBy(asc(projects.id))
       .for("update");
     const projectsById = new Map(projectRows.map((project) => [project.id, project]));

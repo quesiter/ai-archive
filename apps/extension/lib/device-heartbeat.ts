@@ -73,6 +73,7 @@ export function startDeviceHeartbeat(): void {
   });
   void browser.alarms.get(HEARTBEAT_ALARM).then(alarm => {
     if (!alarm) return browser.alarms.create(HEARTBEAT_ALARM, { periodInMinutes: 5 });
+    return undefined;
   }).catch(() => {});
   void send();
 }

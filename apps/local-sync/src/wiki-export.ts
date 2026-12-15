@@ -14,6 +14,7 @@ function safeFileSegment(value: string, fallback = "item"): string {
 
 interface ProjectListResponse {
   items: Array<{ id: string; name: string; description: string; conversationCount?: number }>;
+  pagination?: { offset: number; hasMore: boolean };
 }
 
 interface ProjectContextResponse {
@@ -34,14 +35,7 @@ interface ProjectKnowledgeResponse {
 }
 
 interface ReportsListResponse {
-  items: Array<{
-    id: string;
-    kind: string;
-    title: string;
-    periodStart: string;
-    periodEnd: string;
-    contentMarkdown?: string;
-  }>;
+  items: Array<{ id: string }>;
 }
 
 export async function exportWikiToDirectory(options: {
@@ -49,19 +43,27 @@ export async function exportWikiToDirectory(options: {
   projectId?: string | undefined;
 }): Promise<{ projectsExported: number; reportsExported: number; outDir: string }> {
   const cfg = await loadMcpBridgeConfig();
+  const targets: ProjectListResponse["items"] = [];
+  let offset = 0;
+  while (true) {
+    const page = await signedArchiveFetch<ProjectListResponse>(
+      cfg,
+      `/api/v1/projects?archived=false&limit=100&offset=${offset}`,
+    );
+    for (const project of page.items) {
+      if (!options.projectId || project.id === options.projectId) targets.push(project);
+    }
+    if (!page.pagination?.hasMore || (options.projectId && targets.length)) break;
+    if (!page.items.length || page.pagination.offset !== offset) throw new Error("项目列表分页异常，请稍后重试。");
+    offset += page.items.length;
+  }
+  if (options.projectId && !targets.length) throw new Error("找不到指定的启用项目，请核对项目 ID 或归档状态。");
+
   const rootDir = resolve(options.outDir);
   const projectsDir = join(rootDir, "Projects");
   const reportsDir = join(rootDir, "Reports");
   await mkdir(projectsDir, { recursive: true });
   await mkdir(reportsDir, { recursive: true });
-
-  const projectList = await signedArchiveFetch<ProjectListResponse>(
-    cfg,
-    "/api/v1/projects?archived=false&limit=100",
-  );
-  const targets = options.projectId
-    ? projectList.items.filter((p) => p.id === options.projectId)
-    : projectList.items;
 
   let projectsExported = 0;
   for (const project of targets) {
@@ -70,7 +72,7 @@ export async function exportWikiToDirectory(options: {
       signedArchiveFetch<ProjectKnowledgeResponse>(
         cfg,
         `/api/v1/projects/${project.id}/knowledge?status=active`,
-      ).catch(() => ({ items: [] })),
+      ),
     ]);
 
     const folderName = safeFileSegment(project.name, project.id);
@@ -120,9 +122,9 @@ export async function exportWikiToDirectory(options: {
       kind: string;
       title: string;
       periodStart: string;
-      contentMarkdown?: string;
-    }>(cfg, `/api/v1/reports/${r.id}`).catch(() => null);
-    if (!detail?.contentMarkdown) continue;
+      bodyMarkdown: string;
+    }>(cfg, `/api/v1/reports/${r.id}`);
+    if (typeof detail.bodyMarkdown !== "string") throw new Error(`报告 ${r.id} 缺少正文，请检查服务端版本。`);
     const dateTag = String(detail.periodStart).slice(0, 10);
     const fileName = `${safeFileSegment(`${detail.kind}-${dateTag}-${detail.id.slice(0, 8)}`)}.md`;
     const reportMd = [
@@ -134,7 +136,7 @@ export async function exportWikiToDirectory(options: {
       "  - zhiyan-report",
       "---",
       "",
-      detail.contentMarkdown,
+      detail.bodyMarkdown,
       "",
     ].join("\n");
     await writeFile(join(reportsDir, fileName), reportMd, "utf8");

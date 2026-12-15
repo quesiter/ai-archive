@@ -39,7 +39,7 @@ const EnvSchema = z
     TRUST_PROXY: z.string().default("false"),
     EXTENSION_ORIGINS: z
       .string()
-      .default("chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi"),
+      .default("chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi,chrome-extension://dingehbjbnhdplhkmhpidpkdaffmklkj"),
     ALLOW_PRIVATE_NETWORK_TARGETS: z
       .string()
       .optional()
@@ -67,6 +67,7 @@ const EnvSchema = z
   .superRefine((value, context) => {
     const origin = new URL(value.APP_ORIGIN);
     if (
+      !["http:", "https:"].includes(origin.protocol) ||
       origin.pathname !== "/" ||
       origin.search ||
       origin.hash ||
@@ -82,13 +83,23 @@ const EnvSchema = z
     if (
       value.NODE_ENV === "production" &&
       origin.protocol !== "https:" &&
-      !["localhost", "127.0.0.1", "::1"].includes(origin.hostname)
+      !["localhost", "127.0.0.1", "[::1]"].includes(origin.hostname)
     ) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["APP_ORIGIN"],
         message: "APP_ORIGIN must use HTTPS in production",
       });
+    }
+    if (value.NODE_ENV === "production") {
+      const database = URL.parse(value.DATABASE_URL);
+      if (!database || !["postgres:", "postgresql:"].includes(database.protocol) ||
+          !database.hostname || ["archive", "change-me", "replace-with-a-long-random-password"].includes(database.password)) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom, path: ["DATABASE_URL"],
+          message: "Set a PostgreSQL connection URL without sample credentials in production",
+        });
+      }
     }
     for (const alternate of value.APP_ALTERNATE_ORIGINS.split(",").map((entry) => entry.trim()).filter(Boolean)) {
       const alternateUrl = URL.parse(alternate);
@@ -117,6 +128,10 @@ const env = EnvSchema.parse(process.env);
 function parseTrustProxy(value: string): boolean | string {
   const normalized = value.trim().toLowerCase();
   if (!normalized || normalized === "false") return false;
+  if (env.NODE_ENV === "production" && normalized.split(",").some(entry =>
+    entry.trim() === "true" || /\/0+$/.test(entry.trim()))) {
+    throw new Error("TRUST_PROXY must use explicit proxy addresses or limited CIDRs in production");
+  }
   if (normalized === "true") return true;
   if (/^[0-9]+$/.test(normalized)) {
     throw new Error("TRUST_PROXY hop counts are no longer supported; configure explicit trusted proxy IP addresses/CIDRs or use false");

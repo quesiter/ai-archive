@@ -82,7 +82,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.7.6";
+const SYNC_AGENT_VERSION = "V2.8.0";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -482,19 +482,22 @@ async function readCodexParentSessionId(path: string): Promise<string | undefine
   return undefined;
 }
 
-interface CaptureUploadResult {
-  conversationId?: string;
-  revisionId?: string;
-  messageCount?: number;
-  completeness?: "complete" | "partial";
-  baselineContentHash?: string;
-  archiveMessageCount?: number;
-  archiveCompleteness?: "complete" | "partial";
-  captureMode?: "full" | "append" | "import";
-}
+// Older servers return just the revision and source count. A proxy login page
+// or unrelated JSON must never advance the durable read cursor.
+const CaptureReceiptSchema = z.object({
+  revisionId: z.guid(),
+  messageCount: z.number().int().nonnegative(),
+  completeness: z.enum(["complete", "partial"]).optional(),
+  baselineContentHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  archiveMessageCount: z.number().int().nonnegative().optional(),
+  archiveCompleteness: z.enum(["complete", "partial"]).optional(),
+});
+type CaptureUploadResult = z.infer<typeof CaptureReceiptSchema>;
+type CaptureUploader = (payload: CapturePayloadV1) => Promise<CaptureUploadResult>;
+class InvalidCaptureReceipt extends Error {}
 
-function uploadCountSummary(sourceCount: number, result: CaptureUploadResult): string {
-  const captured = result.messageCount ?? sourceCount;
+function uploadCountSummary(result: CaptureUploadResult): string {
+  const captured = result.messageCount;
   return result.archiveMessageCount === undefined
     ? `${captured} messages`
     : `${captured} source messages; ${result.archiveMessageCount} archived (${result.archiveCompleteness ?? "partial"})`;
@@ -580,7 +583,6 @@ function formatUploadError(input: {
 }
 
 async function sendCaptureOnce(
-  payload: CapturePayloadV1,
   config: SyncConfig,
   idempotencyKey: string,
   encoded: ArrayBuffer,
@@ -607,25 +609,44 @@ async function sendCaptureOnce(
     } catch {
       return {};
     }
-  })() as {
-    error?: string;
-    requiresFullCapture?: boolean;
-  } & CaptureUploadResult;
+  })();
   if (!response.ok) {
     if (response.status === 409 && body.requiresFullCapture) {
-      throw new IncrementalBaseMismatch(body.error);
+      throw new IncrementalBaseMismatch(typeof body.error === "string" ? body.error : undefined);
     }
     throw new CaptureUploadError(
       formatUploadError({
         status: response.status,
-        body: body as Record<string, unknown>,
+        body,
         fallback: rawBody,
       }),
       response.status,
       response.headers.get("Retry-After"),
     );
   }
-  return body;
+  const receipt = CaptureReceiptSchema.safeParse(body);
+  if (!receipt.success || body.error) {
+    throw new InvalidCaptureReceipt(`Invalid capture receipt (HTTP ${response.status}). Check the archive server URL and reverse proxy. Sync progress was not advanced.`);
+  }
+  return receipt.data;
+}
+
+// The scan loop is serial. Pace actual requests across scans, including failed
+// uploads, without sleeping for unchanged files or delaying the final heartbeat.
+function createCaptureUploader(config: SyncConfig, delayMs: number): CaptureUploader {
+  let nextUploadAt = 0;
+  return async (payload) => {
+    const remaining = nextUploadAt - performance.now();
+    if (remaining > 0) await delay(Math.ceil(remaining));
+    try {
+      return await sendCapture(payload, config, captureIdempotencyKey({
+        provider: payload.provider, adapterVersion: payload.adapterVersion,
+        captureMode: payload.captureMode, payload,
+      }));
+    } finally {
+      nextUploadAt = performance.now() + delayMs;
+    }
+  };
 }
 
 async function sendCapture(
@@ -636,9 +657,9 @@ async function sendCapture(
   const encoded = await gzipJson(payload);
   for (let attempt = 1; attempt <= MAX_UPLOAD_ATTEMPTS; attempt += 1) {
     try {
-      return await sendCaptureOnce(payload, config, idempotencyKey, encoded);
+      return await sendCaptureOnce(config, idempotencyKey, encoded);
     } catch (error) {
-      if (error instanceof AuthenticationRevoked || error instanceof IncrementalBaseMismatch) {
+      if (error instanceof AuthenticationRevoked || error instanceof IncrementalBaseMismatch || error instanceof InvalidCaptureReceipt) {
         throw error;
       }
       const status = error instanceof CaptureUploadError ? error.status : null;
@@ -715,13 +736,13 @@ function stateFromSnapshot(input: {
     ...(input.snapshot.parentSessionId ? { parentSessionId: input.snapshot.parentSessionId } : {}),
     ...(input.snapshot.workingDirectory ? { workingDirectory: input.snapshot.workingDirectory } : {}),
     ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
-    ...(input.result.revisionId ? { revisionId: input.result.revisionId } : {}),
+    revisionId: input.result.revisionId,
     completeness: input.result.completeness ?? input.snapshot.completeness.status,
     ...(input.snapshot.completeness.status === "complete" && input.result.completeness === "complete" &&
-        input.result.baselineContentHash && (input.result.messageCount ?? input.snapshot.messages.length) === input.snapshot.messages.length
+        input.result.baselineContentHash && input.result.messageCount === input.snapshot.messages.length
       ? { baselineContentHash: input.result.baselineContentHash } : {}),
     branchFingerprint: input.snapshot.branchFingerprint,
-    messageCount: input.result.messageCount ?? input.snapshot.messages.length,
+    messageCount: input.result.messageCount,
     ...(lastMessage?.externalMessageId ? { lastMessageId: lastMessage.externalMessageId } : {}),
     ...(lastMessage ? { lastMessageTextHash: captureMessageFingerprint(lastMessage) } : {}),
     lastSuccessfulSyncAt: new Date().toISOString(),
@@ -752,15 +773,13 @@ function stateFromDelta(input: {
     ...(input.delta.parentSessionId ? { parentSessionId: input.delta.parentSessionId } : {}),
     ...(input.delta.workingDirectory ? { workingDirectory: input.delta.workingDirectory } : {}),
     ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
-    revisionId: input.result.revisionId ?? input.previous.revisionId,
+    revisionId: input.result.revisionId,
     completeness: input.result.completeness,
     baselineContentHash: input.result.completeness === "complete" &&
-      (input.result.messageCount ?? input.delta.baseMessageCount + input.delta.appendedMessages.length) === input.delta.baseMessageCount + input.delta.appendedMessages.length
+      input.result.messageCount === input.delta.baseMessageCount + input.delta.appendedMessages.length
       ? input.result.baselineContentHash : undefined,
     branchFingerprint: input.delta.branchFingerprint,
-    messageCount:
-      input.result.messageCount ??
-      input.delta.baseMessageCount + input.delta.appendedMessages.length,
+    messageCount: input.result.messageCount,
     lastMessageId: lastMessage?.externalMessageId ?? input.previous.lastMessageId,
     lastMessageTextHash: lastMessage
       ? captureMessageFingerprint(lastMessage)
@@ -778,13 +797,21 @@ async function readGrokBuildSummary(path: string): Promise<unknown> {
   } catch { return undefined; }
 }
 
+function retrySkippedFile(previous: LocalFileState, options: SyncRunOptions): boolean {
+  if (!previous.lastSkippedReason) return false;
+  if (options.includeLarge) return true;
+  // Older Antigravity checkpoints recorded the count only in the reason.
+  const count = previous.messageCount ?? Number(/^message count (\d+) exceeds safe max /.exec(previous.lastSkippedReason)?.[1]);
+  return Number.isFinite(count) && (options.maxMessages === undefined || count <= options.maxMessages);
+}
+
 async function uploadAntigravity(
-  source: TranscriptSource, config: SyncConfig, state: SyncState, options: SyncRunOptions,
+  source: TranscriptSource, submit: CaptureUploader, state: SyncState, options: SyncRunOptions,
 ): Promise<void> {
   const info = await antigravitySourceInfo(source.path);
   const previous = state.files[source.path];
   if (typeof previous === "object" && previous.adapterVersion === ANTIGRAVITY_ADAPTER_VERSION &&
-      previous.sourceStamp === info.stamp && (!previous.lastSkippedReason || !options.includeLarge)) return;
+      previous.sourceStamp === info.stamp && !retrySkippedFile(previous, options)) return;
   const metadata = await lstat(source.path);
   let snapshot: CaptureSnapshotV1 | undefined;
   let reason: string | undefined;
@@ -802,6 +829,7 @@ async function uploadAntigravity(
       source: "antigravity", adapterVersion: ANTIGRAVITY_ADAPTER_VERSION,
       filePath: source.path, fileSize: info.size, modifiedAt: info.modifiedAt, readOffset: 0,
       sourceStamp: info.stamp, sessionId: basename(source.path, ".db"),
+      messageCount: snapshot?.messages.length,
       lastSkippedReason: reason, lastSkippedSyncAt: new Date().toISOString(),
     };
     await saveFileProgress(state, source.path);
@@ -817,22 +845,19 @@ async function uploadAntigravity(
     await saveFileProgress(state, source.path);
     return;
   }
-  const result = await sendCapture(snapshot, config, captureIdempotencyKey({
-    provider: snapshot.provider, adapterVersion: snapshot.adapterVersion,
-    captureMode: snapshot.captureMode, payload: snapshot,
-  }));
+  const result = await submit(snapshot);
   state.files[source.path] = { ...stateFromSnapshot({ source, metadata, snapshot, result, fullFileHash: hash }), sourceStamp: info.stamp };
   await saveFileProgress(state, source.path);
-  console.log(`synced antigravity:${snapshot.sessionId} (${uploadCountSummary(snapshot.messages.length, result)})`);
+  console.log(`synced antigravity:${snapshot.sessionId} (${uploadCountSummary(result)})`);
 }
 
 async function upload(
   source: TranscriptSource,
-  config: SyncConfig,
+  submit: CaptureUploader,
   state: SyncState,
   options: SyncRunOptions,
 ): Promise<void> {
-  if (source.provider === "antigravity") return uploadAntigravity(source, config, state, options);
+  if (source.provider === "antigravity") return uploadAntigravity(source, submit, state, options);
   const metadata = await lstat(source.path);
   if (!metadata.isFile() || metadata.isSymbolicLink()) {
     throw new Error("Transcript path must be a regular file, not a symbolic link");
@@ -872,7 +897,7 @@ async function upload(
     typeof previous === "object" &&
     previous.fileSize === metadata.size &&
     previous.modifiedAt === metadata.mtimeMs &&
-    (!previous.lastSkippedReason || !options.includeLarge)
+    !retrySkippedFile(previous, options)
   ) {
     return;
   }
@@ -946,12 +971,7 @@ async function upload(
         return;
       }
       try {
-        const result = await sendCapture(delta, config, captureIdempotencyKey({
-          provider: delta.provider,
-          adapterVersion: delta.adapterVersion,
-          captureMode: "append",
-          payload: delta,
-        }));
+        const result = await submit(delta);
         state.files[source.path] = stateFromDelta({
           source,
           metadata,
@@ -962,7 +982,7 @@ async function upload(
         });
         await saveFileProgress(state, source.path);
         console.log(
-          `synced ${delta.provider}:${delta.sessionId} (+${delta.appendedMessages.length} messages; ${uploadCountSummary(projectedMessageCount, result)})`,
+          `synced ${delta.provider}:${delta.sessionId} (+${delta.appendedMessages.length} messages; ${uploadCountSummary(result)})`,
         );
         return;
       } catch (error) {
@@ -1040,7 +1060,7 @@ async function upload(
     return;
   }
   const hash = sourceHash();
-  if (!lineageNeedsSync && !adapterNeedsSync && stateHash(previous) === hash) {
+  if (!lineageNeedsSync && !adapterNeedsSync && !(isLocalFileState(previous) && previous.lastSkippedReason) && stateHash(previous) === hash) {
     state.files[source.path] = {
       ...(typeof previous === "object" ? previous : {}),
       source: source.provider,
@@ -1084,12 +1104,7 @@ async function upload(
     );
     return;
   }
-  const result = await sendCapture(snapshot, config, captureIdempotencyKey({
-    provider: snapshot.provider,
-    adapterVersion: snapshot.adapterVersion,
-    captureMode: snapshot.captureMode,
-    payload: snapshot,
-  }));
+  const result = await submit(snapshot);
   state.files[source.path] = stateFromSnapshot({
     source,
     metadata,
@@ -1098,7 +1113,7 @@ async function upload(
     fullFileHash: hash,
   });
   await saveFileProgress(state, source.path);
-  console.log(`synced ${snapshot.provider}:${snapshot.sessionId} (${uploadCountSummary(snapshot.messages.length, result)})`);
+  console.log(`synced ${snapshot.provider}:${snapshot.sessionId} (${uploadCountSummary(result)})`);
 }
 
 const titleIndexes = new Map<string, { size: number; mtimeMs: number; titles: Record<string, string> }>();
@@ -1333,6 +1348,7 @@ async function run(args: string[]): Promise<void> {
   const config = await loadConfig();
   const state = await stateStore.load() as SyncState;
   const options = parseSyncOptions(args);
+  const submit = createCaptureUploader(config, options.delayMs);
   await logVersionHandshake(config.serverUrl);
   console.log(formatLimitSummary(options));
   let stopping = false;
@@ -1388,7 +1404,7 @@ async function run(args: string[]): Promise<void> {
       let lastError: { at: string; code: string } | undefined;
       for (const source of sources) {
         try {
-          await upload(source, config, state, options);
+          await upload(source, submit, state, options);
         } catch (error) {
           if (error instanceof AuthenticationRevoked) throw error;
           const code = error instanceof CaptureUploadError && error.status
@@ -1397,7 +1413,6 @@ async function run(args: string[]): Promise<void> {
           lastError = { at: new Date().toISOString(), code };
           console.error(`sync failed for ${source.provider}:${source.path}:\n${formatError(error)}`);
         }
-        if (options.delayMs > 0) await delay(options.delayMs);
       }
       const trackedFiles = all ? previousSourceCount : Object.keys(state.files).length;
       const skippedFiles = Object.values(state.files).filter(
@@ -1476,6 +1491,7 @@ async function run(args: string[]): Promise<void> {
 async function rebuild(args: string[]): Promise<void> {
   const config = await loadConfig();
   const options = parseSyncOptions(args);
+  const submit = createCaptureUploader(config, options.delayMs);
   const saved = await stateStore.load() as SyncState;
   const state: SyncState = options.resetState ? { files: {} } : saved;
   await reconcileCodexHistoryLineage(config, state).catch(warnRecoverableError);
@@ -1487,13 +1503,12 @@ async function rebuild(args: string[]): Promise<void> {
   if (options.resetState) console.warn("State reset requested; all selected files will be evaluated again.");
   for (const source of files) {
     try {
-      await upload(source, config, state, options);
+      await upload(source, submit, state, options);
     } catch (error) {
       if (error instanceof AuthenticationRevoked) throw error;
       failed += 1;
       console.error(`sync failed for ${source.provider}:${source.path}:\n${formatError(error)}`);
     }
-    if (options.delayMs > 0) await delay(options.delayMs);
   }
   const removed = await pruneMissingFiles(state.files);
   if (options.resetState) for (const path of Object.keys(saved.files)) {
@@ -1716,9 +1731,9 @@ async function main(): Promise<void> {
   } else if (command === "mcp") {
     await runMcpStdioServer();
   } else if (command === "export-wiki") {
-    const outDir = optionValue(args, "--out");
-    const projectId = optionValue(args, "--project");
-    if (!outDir) {
+    const outDir = optionValue(args, "out");
+    const projectId = optionValue(args, "project");
+    if (!outDir?.trim() || outDir.startsWith("--") || (args.includes("--project") && !projectId) || projectId === "") {
       throw new Error("Usage: ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]");
     }
     const summary = await exportWikiToDirectory({ outDir, projectId });

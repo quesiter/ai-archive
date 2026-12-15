@@ -83,6 +83,10 @@ export async function importRoutes(app: FastifyInstance): Promise<void> {
       .where(eq(importJobs.fileHash, hash))
       .limit(1);
     if (existing[0]) {
+      if (existing[0].userId !== user.id) {
+        await unlink(path).catch(() => undefined);
+        return reply.code(409).send({ error: "此归档已存在，当前账号无法复用该导入记录。" });
+      }
       if (existing[0].status === "failed" || existing[0].status === "partial") {
         await unlink(join(config.IMPORT_FAILED, existing[0].filename)).catch(() => undefined);
         const retryAt = new Date();

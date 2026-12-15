@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import safeRegex from "safe-regex2";
 import { db, sqlClient } from "../db.js";
 import { redactionRules } from "../schema.js";
+import { archiveCredentialPattern } from "./archive-credentials.js";
 
 type Replacement = string | ((match: string, ...groups: string[]) => string);
 type RedactionPattern = readonly [RegExp, Replacement];
@@ -72,6 +73,7 @@ export const SECURITY_RULE_PACK: readonly SecurityRuleTemplate[] = [
 ] as const;
 
 const securityPatterns: readonly RedactionPattern[] = [
+  [archiveCredentialPattern, "[ACCESS_TOKEN]"],
   [
     /((?:["']?)(?:password|passwd|pwd|passphrase|密码|口令|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret)(?:["']?)\s*(?::|=|is|是|为)\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;，；&#]+)/gi,
     (_match, prefix) => `${prefix}[REDACTED]`,

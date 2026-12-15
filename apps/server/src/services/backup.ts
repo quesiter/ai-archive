@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { availableMemory } from "node:process";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { getHeapStatistics } from "node:v8";
@@ -16,6 +16,7 @@ import {
   analysisRuns,
   backgroundTasks,
   captureRuns,
+  conversationAttachments,
   conversationProjects,
   conversationRevisions,
   conversationTags,
@@ -53,6 +54,7 @@ const EXPORT_CURSOR_BATCH_SIZE = 100;
 export const MAX_BACKUP_COMPRESSED_BYTES = 512 * 1024 * 1024;
 export const MAX_BACKUP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
 export const MAX_BACKUP_ROWS_PER_TABLE = 2_000_000;
+export const MAX_RECORD_BYTES = 64 * 1024 * 1024;
 const BACKUP_MEMORY_RESERVE_BYTES = 32 * 1024 * 1024;
 // JSON decoding, schema validation, reference indexes and restore preparation
 // retain several object graphs. Small JSON rows cost far more than their bytes.
@@ -95,6 +97,7 @@ interface TableSpec {
 export const tableSpecs = [
   { key: "devices", table: devices },
   { key: "conversations", table: conversations },
+  { key: "conversationAttachments", table: conversationAttachments },
   { key: "recaptureJobs", table: recaptureJobs },
   { key: "recaptureItems", table: recaptureItems },
   { key: "conversationRevisions", table: conversationRevisions },
@@ -217,9 +220,15 @@ function selectRowsSql(table: PgTable): string {
     [string, { name: string }]
   >;
   const selectList = columns
-    .map(([fieldName, column]) =>
-      `${table === conversationRevisions && fieldName === "searchText" ? "''" : quoteIdentifier(column.name)} as ${quoteIdentifier(fieldName)}`,
-    )
+    .map(([fieldName, column]) => {
+      let source = quoteIdentifier(column.name);
+      if (table === conversationRevisions && fieldName === "searchText") source = "''";
+      // Use bytea's explicit hex input format regardless of the server's bytea_output.
+      if (table === conversationAttachments && fieldName === "payload") {
+        source = "chr(92) || 'x' || encode(payload, 'hex')";
+      }
+      return `${source} as ${quoteIdentifier(fieldName)}`;
+    })
     .join(", ");
   return `select ${selectList} from ${quotedTableName(table)}`;
 }
@@ -228,8 +237,13 @@ async function* streamBackupRecords(client: Awaited<ReturnType<typeof sqlClient.
   yield JSON.stringify({ format: NDJSON_BACKUP_FORMAT, schemaVersion: 2, exportedAt: new Date().toISOString(),
     metadata: { appVersion: appVersion(), masterKeyFingerprint: masterKeyFingerprint(), snapshotIsolation: "repeatable read" }, counts }) + "\n";
   for (const spec of tableSpecs) {
-    const cursor = client.unsafe(selectRowsSql(spec.table)).cursor(EXPORT_CURSOR_BATCH_SIZE) as AsyncIterable<BackupRow[]>;
-    for await (const batch of cursor) for (const row of batch) yield JSON.stringify({ table: spec.key, row }) + "\n";
+    const batchSize = spec.table === conversationAttachments ? 1 : EXPORT_CURSOR_BATCH_SIZE;
+    const cursor = client.unsafe(selectRowsSql(spec.table)).cursor(batchSize) as AsyncIterable<BackupRow[]>;
+    for await (const batch of cursor) for (const row of batch) {
+      const record = JSON.stringify({ table: spec.key, row }) + "\n";
+      if (Buffer.byteLength(record) > MAX_RECORD_BYTES) throw new Error("备份单条记录超过恢复上限，请使用 PostgreSQL 灾备。");
+      yield record;
+    }
   }
   yield '{"end":true}\n';
 }
@@ -368,6 +382,17 @@ export async function createBackupArchive(): Promise<{
   return { filename: backupFilename(), buffer, counts };
 }
 
+function limitBackupBytes(limit: number) {
+  let total = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      total += chunk.length;
+      if (total > limit) return done(new Error("备份超过 Web 恢复容量上限，请使用 PostgreSQL 灾备。"));
+      done(null, chunk);
+    },
+  });
+}
+
 export async function createBackupArchiveStream(): Promise<{
   filename: string;
   stream: Readable;
@@ -383,14 +408,18 @@ export async function createBackupArchiveStream(): Promise<{
   let counts: Record<string, number>;
   try {
     counts = await exportCounts(client);
+    if (Object.values(counts).some(count => count > MAX_BACKUP_ROWS_PER_TABLE)) {
+      throw new Error("备份记录数超过 Web 恢复上限，请使用 PostgreSQL 灾备。");
+    }
   } catch (error) {
     await client.unsafe("rollback").catch(() => undefined);
     client.release();
     throw error;
   }
-  const stream = createGzip();
+  const stream = limitBackupBytes(MAX_BACKUP_COMPRESSED_BYTES);
   // pipeline propagates disconnects/errors back to the cursor and releases its snapshot.
-  void pipeline(Readable.from(streamBackupRecords(client, counts)), stream).then(
+  void pipeline(Readable.from(streamBackupRecords(client, counts)),
+    limitBackupBytes(MAX_BACKUP_UNCOMPRESSED_BYTES), createGzip(), stream).then(
     () => client.unsafe("commit"), () => client.unsafe("rollback"),
   ).catch(() => undefined).finally(() => client.release());
   return { filename: backupFilename("ndjson.gz"), stream, counts };
@@ -450,6 +479,14 @@ export async function verifyBackupArchive(
   return verifyBackupStream(filename, Readable.from([buffer]));
 }
 
+export function validAttachment(row: BackupRow): boolean {
+  const value = row.payload;
+  if (typeof value !== "string" || !value.startsWith("\\x") ||
+      value.length < 4 || value.length > 2 + 2 * 16 * 1024 * 1024 || value.length % 2) return false;
+  const bytes = Buffer.from(value.slice(2), "hex");
+  return bytes.length * 2 === value.length - 2 && createHash("sha256").update(bytes).digest("hex") === row.digest;
+}
+
 export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVerificationResult {
   const prepared = prepareRestoredBackupTables(backup.tables);
   const tables = prepared.tables;
@@ -457,7 +494,9 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
   const warnings = [...prepared.warnings];
   const missingTables = tableSpecs
     .map((spec) => spec.key)
-    .filter((key) => !Object.prototype.hasOwnProperty.call(tables, key));
+    .filter((key) => key !== "conversationAttachments" && !Object.prototype.hasOwnProperty.call(tables, key));
+  if (!tables.conversationAttachments) warnings.push("旧版备份未包含会话附件。");
+  if (tables.conversationAttachments?.some(row => !validAttachment(row))) errors.push("会话附件内容或摘要无效");
   if (missingTables.length) errors.push(`缺少业务表：${missingTables.join(", ")}`);
 
   const conversationIds = backupIdSet(tables, "conversations");
@@ -489,6 +528,7 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
     }
   };
   checkReference("conversationRevisions", "conversationId", conversationIds);
+  checkReference("conversationAttachments", "conversationId", conversationIds);
   checkReference("messages", "revisionId", revisionIds);
   checkReference("messageSegments", "messageId", messageIds);
   checkReference("captureRuns", "deviceId", deviceIds, true);

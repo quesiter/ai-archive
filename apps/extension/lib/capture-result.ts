@@ -6,6 +6,7 @@ export interface CaptureReceipt {
   completeness?: "complete" | "partial";
   baselineContentHash?: string;
   archiveMessageCount?: number;
+  branchProof?: { version: 2; sessionId: string; capturedAt: string; inactiveCount: number; digest: string };
   archiveCompleteness?: "complete" | "partial";
 }
 

@@ -21,7 +21,7 @@ export function sourceDeviceQueryKey(value: string): string {
     : `name:${normalizeSourceDeviceName(value.slice(5))}`;
 }
 
-export function buildSourceDeviceOptionsQuery(): SQL {
+export function buildSourceDeviceOptionsQuery(userId: string): SQL {
   return sql`
     select current_revision.device_key as key,
       coalesce(min(current_revision.device_name), case when current_revision.device_key = 'historical_import' then '历史文件导入' else '未记录设备' end) as name,
@@ -33,7 +33,8 @@ export function buildSourceDeviceOptionsQuery(): SQL {
       left join ${devices} on ${devices.id}=${conversationRevisions.sourceDeviceId}
       where summary.conversation_id=${conversations.id}
     ) current_revision on true
-    where ${conversations.deletedAt} is null and ${mainConversationFilter()}
+    where ${conversations.userId} is not distinct from ${userId ?? null}::uuid
+      and ${conversations.deletedAt} is null and ${mainConversationFilter()}
     group by current_revision.device_key order by (current_revision.device_key = 'unrecorded'), name
   `;
 }

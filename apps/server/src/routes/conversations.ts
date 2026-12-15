@@ -101,6 +101,13 @@ function exportMimeType(format: ConversationExportFormat): string {
   return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 }
 
+function assignedProjectScope(ids?: readonly string[] | null) {
+  if (!ids) return undefined;
+  return sql`exists (select 1 from conversation_projects scope
+    where scope.conversation_id = ${conversations.id}
+      and scope.project_id = any(${sql.param([...ids])}::uuid[]))`;
+}
+
 export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/conversations/provider-counts", async (request, reply) => {
     const user = await requireWebUser(request, reply);
@@ -123,8 +130,9 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.get("/api/v1/conversations/source-devices", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
-    return db.execute<{ key: string; name: string; count: number }>(buildSourceDeviceOptionsQuery());
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    return db.execute<{ key: string; name: string; count: number }>(buildSourceDeviceOptionsQuery(user.id));
   });
 
   app.get("/api/v1/conversations", async (request, reply) => {
@@ -174,7 +182,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
           .offset(query.offset);
         let totalRow: { total: number } | undefined;
         let rows: Array<Awaited<typeof pageQuery>[number] & { score?: number; cursorTime?: string }>;
-        if (query.q || keyset) {
+        if (query.q || keyset || query.offset > 0) {
           const [result] = await tx.execute<{ total: number; rows: Awaited<typeof pageQuery> }>(
             conversationSearchPageQuery(filters, query.limit, query.offset, query.q, keyset, query.cursor),
           );
@@ -233,7 +241,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
           : [];
         const bodySearchIds = query.q
           ? rows
-              .filter((row) => !row.title?.toLocaleLowerCase().includes(query.q!.toLocaleLowerCase()))
+              .filter((row) => !row.title?.toLocaleLowerCase().includes(query.q!.toLocaleLowerCase())
+                && !row.externalSessionId.toLocaleLowerCase().includes(query.q!.toLocaleLowerCase()))
               .map((row) => row.id)
           : [];
         const hitRevisions = revisionRows.filter((revision) =>
@@ -256,6 +265,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
           ? await tx.execute<{ id: string; childCount: number }>(sql`
         select parent.id, count(child.id)::int as "childCount"
         from conversations parent join conversations child on child.provider = parent.provider
+          and child.user_id is not distinct from parent.user_id
           and child.parent_external_session_id = parent.external_session_id
           and child.id <> parent.id and child.deleted_at is null
         where ${inArray(sql`parent.id`, pageIds)} group by parent.id
@@ -293,6 +303,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
               query: query.q,
               title: row.title,
               titleMatched,
+              externalSessionId: row.externalSessionId,
               latestRevisionId: revision?.id ?? null,
               bodyHit: hit ?? null,
             }) ?? {
@@ -405,9 +416,10 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
       async (tx) => {
         const target = await checkedSelection(tx, input, user.id);
         const uniqueTags = [...new Set(input.tagIds)];
-        const [found] = await tx.select({ n: count() }).from(tags).where(inArray(tags.id, uniqueTags));
+        const [found] = await tx.select({ n: count() }).from(tags)
+          .where(and(eq(tags.userId, user.id), inArray(tags.id, uniqueTags)));
         if (found?.n !== uniqueTags.length)
-          return reply.code(400).send({ error: "One or more tags do not exist" });
+          return reply.code(400).send({ error: "所选标签不可用，请刷新后重新选择" });
         if (input.operation === "remove")
           await tx.execute(sql`delete from conversation_tags where
         conversation_id in (${target.ids}) and tag_id=any(${sql.param(uniqueTags)}::uuid[])`);
@@ -481,7 +493,8 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
     }).parse(request.query);
     const userId = userIdOf(user);
     const [conversation] = await db.select({ id: conversations.id }).from(conversations)
-      .where(and(eq(conversations.id, params.id), ...(userId ? [eq(conversations.userId, userId)] : []), isNull(conversations.deletedAt))).limit(1);
+      .where(and(eq(conversations.id, params.id), userId ? eq(conversations.userId, userId) : undefined,
+        assignedProjectScope(request.readOnlyAccess?.allowedProjectIds), isNull(conversations.deletedAt))).limit(1);
     if (!conversation) return reply.code(404).send({ error: "Conversation not found" });
     return loadConversationEvidencePage(conversation.id, query);
   });
@@ -508,6 +521,7 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
           and(
             eq(conversations.id, params.id),
             userId ? eq(conversations.userId, userId) : undefined,
+            assignedProjectScope(request.readOnlyAccess?.allowedProjectIds),
             isNull(conversations.deletedAt),
           ),
         )
@@ -515,7 +529,11 @@ export async function conversationRoutes(app: FastifyInstance): Promise<void> {
       if (!conversation) {
         return reply.code(404).send({ error: "Conversation not found" });
       }
-      const lineage = await loadConversationLineage(conversation);
+      const scope = request.readOnlyAccess?.allowedProjectIds;
+      const lineage = scope
+        ? { parentConversation: null, childConversations: [] }
+        : await loadConversationLineage(conversation);
+      if (scope) conversation.parentExternalSessionId = null;
       const countBody = query.messageView === "transcript" && conversation.provider === "codex";
       const archive = await loadCurrentConversationPage(conversation.id, { ...query, countBody });
       const revisions = archive ? [archive.revision] : [];

@@ -296,7 +296,7 @@ fi
 
 log "Starting database and application services..."
 compose_with "$ENV_FILE" "$COMPOSE_FILE" up -d postgres
-compose_with "$ENV_FILE" "$COMPOSE_FILE" up -d --force-recreate host-monitor app
+compose_with "$ENV_FILE" "$COMPOSE_FILE" up -d --force-recreate host-monitor migrate app
 
 if wait_health "$ENV_FILE" "$EXPECTED_VERSION"; then
   log "Application is healthy; starting worker..."
@@ -309,5 +309,5 @@ if wait_health "$ENV_FILE" "$EXPECTED_VERSION"; then
 fi
 
 log "Application did not become healthy in time. Recent logs:"
-compose_with "$ENV_FILE" "$COMPOSE_FILE" logs --tail=120 host-monitor app worker
+  compose_with "$ENV_FILE" "$COMPOSE_FILE" logs --tail=120 host-monitor migrate app worker
 exit 1

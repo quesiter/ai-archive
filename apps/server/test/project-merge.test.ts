@@ -86,6 +86,7 @@ beforeEach(() => {
 describe("project merge", () => {
   it("renames the surviving project in the same transaction", async () => {
     const result = await mergeProjectIntoProject({
+      userId: "owner",
       sourceProjectId: sourceProject.id,
       targetProjectId: targetProject.id,
       targetProjectName: "合并后的项目",
@@ -105,6 +106,7 @@ describe("project merge", () => {
 
   it("keeps the target name for older callers that omit a new name", async () => {
     const result = await mergeProjectIntoProject({
+      userId: "owner",
       sourceProjectId: sourceProject.id,
       targetProjectId: targetProject.id,
     });
@@ -119,6 +121,7 @@ describe("project merge", () => {
     });
 
     await expect(mergeProjectIntoProject({
+      userId: "owner",
       sourceProjectId: sourceProject.id,
       targetProjectId: targetProject.id,
       targetProjectName: " 第三项目 ",
@@ -129,6 +132,7 @@ describe("project merge", () => {
     mocks.selectRows.push(secondSource);
     mocks.movedRows = [[{ conversationId: "a" }, { conversationId: "b" }], [{ id: "r" }]];
     const result = await mergeProjectsIntoProject({
+      userId: "owner",
       sourceProjectIds: [secondSource.id, sourceProject.id, secondSource.id],
       targetProjectId: targetProject.id,
       targetProjectName: "  Ｍｅｒｇｅｄ　Project  ",
@@ -155,13 +159,14 @@ describe("project merge", () => {
   });
 
   it.each([{ sourceProjectIds: [] }, { sourceProjectIds: [sourceProject.id, targetProject.id] }])("rejects invalid sources before opening a transaction: $sourceProjectIds", async ({ sourceProjectIds }) => {
-    await expect(mergeProjectsIntoProject({ sourceProjectIds, targetProjectId: targetProject.id }))
+    await expect(mergeProjectsIntoProject({ userId: "owner", sourceProjectIds, targetProjectId: targetProject.id }))
       .rejects.toMatchObject({ statusCode: 400 });
     expect(db.transaction).not.toHaveBeenCalled();
   });
 
   it("does not move any data if one source is missing", async () => {
     expect(await mergeProjectsIntoProject({
+      userId: "owner",
       sourceProjectIds: [sourceProject.id, secondSource.id],
       targetProjectId: targetProject.id,
     })).toBeNull();
@@ -173,12 +178,14 @@ describe("project merge", () => {
     const target = { ...targetProject, id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" };
     mocks.selectRows = [source, target];
     const result = await mergeProjectsIntoProject({
+      userId: "owner",
       sourceProjectIds: [source.id, source.id.toUpperCase()],
       targetProjectId: target.id.toUpperCase(),
     });
     expect(result?.sourceProjectIds).toEqual([source.id]);
     expect(result?.targetProjectId).toBe(target.id);
     await expect(mergeProjectsIntoProject({
+      userId: "owner",
       sourceProjectIds: [target.id.toUpperCase()], targetProjectId: target.id,
     })).rejects.toMatchObject({ statusCode: 400 });
   });
@@ -187,12 +194,12 @@ describe("project merge", () => {
     mocks.selectRows = state === "missing"
       ? [sourceProject]
       : [sourceProject, { ...targetProject, archived: true }];
-    expect(await mergeProjectsIntoProject({ sourceProjectIds: [sourceProject.id], targetProjectId: targetProject.id })).toBeNull();
+    expect(await mergeProjectsIntoProject({ userId: "owner", sourceProjectIds: [sourceProject.id], targetProjectId: targetProject.id })).toBeNull();
     expect(mocks.operations).toEqual([]);
   });
 
   it.each(["　 \t", "a".repeat(201)])("rejects invalid normalized names before mutations", async (targetProjectName) => {
-    await expect(mergeProjectsIntoProject({ sourceProjectIds: [sourceProject.id], targetProjectId: targetProject.id, targetProjectName }))
+    await expect(mergeProjectsIntoProject({ userId: "owner", sourceProjectIds: [sourceProject.id], targetProjectId: targetProject.id, targetProjectName }))
       .rejects.toMatchObject({ statusCode: 400 });
     expect(mocks.operations).toEqual([]);
   });

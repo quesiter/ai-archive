@@ -5,6 +5,10 @@ import { injectTextIntoChatInput } from "../lib/context-injector";
 import { buildContextCapsule, type ContextCapsule } from "../lib/handoff";
 import { decideCaptureAction } from "../lib/capture-decision";
 import { fullCaptureResult, type CaptureReceipt } from "../lib/capture-result";
+import { loadedTargets, queueTarget, pauseQueue, type Outcome } from "../lib/cleanup-queue";
+import { verifyBranch, sourceDeletionBlocker, deleteArchivedSource, observeMedia, unmatchedMedia } from "../lib/source-cleanup";
+import { InlineImages, archiveOriginals, originalFailure, verifiedOriginalCounts } from "../lib/originals";
+import { isSourceCleanupBuild, supportsSourceCleanup } from "../lib/edition";
 import { createNativeConversationReader, type NativeConversation } from "../lib/native-conversation";
 import type { CaptureUiState, ExtensionMessage, ExtensionSettings } from "../lib/messages";
 import type { BatchCaptureResult } from "../lib/batch-capture";
@@ -387,6 +391,18 @@ export default defineContentScript({
     let lastSelectorMatch: boolean | undefined;
     const nativeReader = createNativeConversationReader();
     let nativeRead: Promise<NativeConversation | null> | undefined;
+    const queueUrl = /^#zhiyan-queue=[a-f0-9-]{36}$/.test(location.hash) ? location.href : "";
+    let queueStarted = false;
+    let queueCancelled = false;
+    let queueOutcome: Outcome | undefined;
+    let queuePause: Outcome | undefined;
+    function stopQueue(detail: string, retryAfterMs = 0) {
+      if (!queueUrl || queueOutcome?.status === "unknown" || queueOutcome?.status === "removed") return;
+      queuePause = pauseQueue(detail, Math.max(queuePause?.pauseMs ?? 0, retryAfterMs));
+      queueCancelled = true;
+      captureController?.abort();
+      scrollController?.abort();
+    }
     let batchPage = /^#ai-archive-batch=[0-9a-f-]{36}$/i.test(location.hash);
     let batchOperation: { operationId: string; itemId: string; running: boolean; result?: BatchCaptureResult } | undefined;
     let batchAttention: BatchPageIssue | undefined;
@@ -402,6 +418,7 @@ export default defineContentScript({
     let batchPageIssue: BatchPageIssue | undefined;
     function currentBatchIssue() {
       const issue = readBatchPageIssue(document);
+      if (queueUrl && issue?.outcome === "attention") stopQueue(issue.message);
       if (issue && (issue.outcome === "attention" || !batchPageIssue)) batchPageIssue = issue;
       if (!issue && batchPageIssue && !batchOperation?.running && ownsOriginalBatchDocument()) {
         const adapter = adapterForLocation();
@@ -422,7 +439,7 @@ export default defineContentScript({
       return batchPageIssue;
     }
     let issueTimer: ReturnType<typeof setTimeout> | undefined;
-    const batchIssueObserver = batchPage ? new MutationObserver(() => {
+    const batchIssueObserver = batchPage || queueUrl ? new MutationObserver(() => {
       if (issueTimer) return;
       issueTimer = setTimeout(() => { issueTimer = undefined; currentBatchIssue(); }, 200);
     }) : undefined;
@@ -430,6 +447,7 @@ export default defineContentScript({
     let captureController: AbortController | undefined;
     let scrollController: AbortController | undefined;
     let manualCaptureActive = false;
+    let sourceCleanupActive = false;
 
     function contextWasInvalidated(error: unknown): boolean {
       return /extension context invalidated/i.test(error instanceof Error ? error.message : String(error));
@@ -528,7 +546,7 @@ export default defineContentScript({
     }
 
     async function refreshFloatingIndicator(): Promise<void> {
-      if (invalidated) return;
+      if (invalidated || isSourceCleanupBuild) return;
       const show = await shouldShowFloatingIndicator();
       if (invalidated) return;
       if (show) {
@@ -632,7 +650,7 @@ export default defineContentScript({
     }
 
     function attachObserver(): void {
-      if (suppressObserverMutations || invalidated) return;
+      if (suppressObserverMutations || invalidated || isSourceCleanupBuild) return;
       const adapter = adapterForLocation();
       const root = adapter?.getConversationRoot();
       if (!root || root === document.body) {
@@ -677,9 +695,9 @@ export default defineContentScript({
         ["Shift", "Control", "Alt", "Meta", "CapsLock", "NumLock", "ScrollLock", "PrintScreen"].includes(event.key) ||
         event.metaKey || (event.ctrlKey && ["c", "C"].includes(event.key))
       )) return;
-      // History mounting can dispatch synthetic input events. They do not
-      // indicate that the person has taken over the page.
-      if (event.type === "input" && !event.isTrusted) return;
+      // History mounting can dispatch synthetic input events, and cleanup
+      // uses a synthetic event to open the site menu.
+      if (!event.isTrusted && (event.type === "input" || sourceCleanupActive)) return;
       recordUserActivity();
     };
     const activityEvents: Array<keyof WindowEventMap> = [
@@ -699,7 +717,7 @@ export default defineContentScript({
       delay = EFFECTIVE_CHANGE_DEBOUNCE_MS,
       options: { forceFull?: boolean } = {},
     ): void {
-      if (invalidated || batchPage) return;
+      if (invalidated || batchPage || queueUrl || isSourceCleanupBuild) return;
       queuePending(reason, delay, Boolean(options.forceFull));
       // Do not start another timer while an asynchronous evaluation/scan is
       // active. Its finally block will schedule the coalesced pending reason.
@@ -828,6 +846,7 @@ export default defineContentScript({
       adapter: NonNullable<ReturnType<typeof adapterForLocation>>,
       light: LightweightConversationFingerprint,
       reason: CaptureTriggerReason,
+      cleanupHref?: string,
     ) {
       await publishState({
         status: "scanning",
@@ -841,15 +860,21 @@ export default defineContentScript({
           : "正在归档已加载消息，保持页面位置不变",
       });
       const initialMessages = adapter.extractVisibleMessages();
+      const archiveFiles = reason === "manual_retry" && !batchPage && adapter.definition.provider === "chatgpt";
+      const sourceHref = cleanupHref ?? (archiveFiles || queueStarted ? location.href : undefined);
+      const inline = new InlineImages();
+      const observe = () => observeMedia(adapter, archiveFiles ? inline.collect : undefined);
+      const observations = sourceHref ? observe() : [];
       let interrupted = false;
       let snapshot;
       try {
-        const options = scanOptions(adapter, reason);
+        const options = scanOptions(adapter, reason, archiveFiles);
         const reportProgress = options.onProgress;
         options.onProgress = async (progress) => {
           // Preserve the history already read if scrolling is interrupted.
           // The interrupted result remains partial, regardless of ordering.
           mergeVisible(initialMessages, adapter.extractVisibleMessages());
+          if (sourceHref) observations.push(...observe());
           await reportProgress?.(progress);
         };
         snapshot = await scanConversation(adapter, options);
@@ -862,21 +887,109 @@ export default defineContentScript({
       if ((!interrupted && captureController?.signal.aborted) || adapter.getSessionId() !== light.sessionId) {
         throw new CaptureInterruptedError();
       }
+      const signature = () => JSON.stringify(adapter.extractVisibleMessages().map(m => [m.externalMessageId, m.segments]));
+      const before = sourceHref ? signature() : "";
       const result = await enqueuePayload(snapshot);
       await updateStateFromPayload(snapshot, light, result?.lastResult);
+      const captureState = fullCaptureResult(snapshot, result?.lastResult);
+      let cleanupResult: string | undefined;
+      let cleanupBlocked = false;
+      if (sourceHref) {
+        const canProceed = () => !inline.changed && !queueCancelled && location.href === sourceHref && signature() === before &&
+          !captureController?.signal.aborted && !scrollController?.signal.aborted &&
+          !invalidated && !document.hidden && adapter.getSessionId() === snapshot.sessionId && !adapter.isStreaming();
+        const receipt = result?.lastResult;
+        let verified = 0;
+        const native = await nativeRead;
+        const branchVerified = Boolean(native && native.messages === snapshot.messages && receipt?.branchProof &&
+          await verifyBranch(snapshot, receipt).catch(() => false));
+        const uploadReady = receipt?.completeness === "complete" || branchVerified;
+        if (branchVerified) captureState.message = "已核验当前分支 " + snapshot.messages.length + " 条，另保留历史消息 " +
+          receipt!.branchProof!.inactiveCount + " 条（未核验历史分支）";
+        if (native && receipt?.revisionId && uploadReady && receipt.messageCount === snapshot.messages.length &&
+            snapshot.messages.some(m => m.segments.some(s => s.content.includes("原文件未归档")))) {
+          await publishState({ status: "syncing", provider: snapshot.provider, sessionId: snapshot.sessionId,
+            message: "正在读取、上传并核验附件原件，请保持当前页面打开。" });
+          verified = await archiveOriginals(native, snapshot, receipt.revisionId, canProceed, upload =>
+            browser.runtime.sendMessage({ type: "archiveOriginal", upload } satisfies ExtensionMessage),
+            ms => stopQueue("原站限制附件下载，队列已暂停", ms)).catch(() => 0);
+        }
+        const covered = native && verified ? verifiedOriginalCounts(native) : undefined;
+        observations.push(...observe());
+        let inlineIssue: string | undefined;
+        let inlineSaved = 0;
+        if (inline.count) {
+          inlineIssue = "内嵌图片未通过服务器核验";
+          if (native && native.messages === snapshot.messages && receipt?.revisionId &&
+              uploadReady && receipt.messageCount === snapshot.messages.length) {
+            try {
+              inlineSaved = await inline.save(snapshot, receipt.revisionId, canProceed, upload =>
+                browser.runtime.sendMessage({ type: "archiveOriginal", upload } satisfies ExtensionMessage));
+              inlineIssue = undefined;
+            } catch { /* Keep the source if any image could not be verified. */ }
+          }
+        }
+        inline.seal();
+        const media = unmatchedMedia(observations.concat(observe()), snapshot, covered);
+        if (inline.changed) inlineIssue = "内嵌图片已变化或超过采集上限";
+        const failedOriginal = native ? originalFailure(native) : undefined;
+        const issue = failedOriginal ?? sourceDeletionBlocker(snapshot, receipt, false, verified > 0, branchVerified) ?? inlineIssue ?? media ??
+          (snapshot.provider === "chatgpt" && !native ? "无法核对 ChatGPT 原始消息及附件清单，请刷新后重试" : undefined);
+        // Inline data must never satisfy the native original-file check above.
+        verified += inlineSaved;
+        const blocker = verified && issue ? `服务器已核验 ${verified} 个原件。${issue}` : issue;
+        if (queueStarted) {
+          queueOutcome = blocker || cleanupHref
+            ? { status: "retained", detail: blocker || "未执行删除" }
+            : { status: "archived", detail: cleanupResult || captureState.message };
+        }
+        if (!cleanupHref) {
+          if (verified) cleanupResult = `服务器已保存并核验 ${verified} 个原件。`;
+          if (blocker && receipt && (receipt.branchProof || inlineIssue || media || snapshot.messages.some(m => m.segments.some(s => /原图未归档|原文件未归档|sandbox:\//.test(s.content))))) {
+            cleanupResult = `${blocker}。已保留原对话。`;
+            cleanupBlocked = true;
+          }
+        } else if (blocker) {
+          cleanupBlocked = true;
+          cleanupResult = `${blocker}。已保留原对话。`;
+        } else {
+          sourceCleanupActive = true;
+          try {
+            cleanupResult = await deleteArchivedSource(adapter, cleanupHref, () => {
+              if (!canProceed()) return false;
+              if (!archiveFiles) return true;
+              const currentMedia = observe();
+              return !inline.changed && !unmatchedMedia(currentMedia, snapshot, covered);
+            }, stage => {
+              if (queueStarted) queueOutcome = { status: stage === "removed" ? "removed" : "unknown", detail: "已提交删除" };
+            });
+            if (verified) cleanupResult = `已核验 ${verified} 个原件。${cleanupResult}`;
+          } finally {
+            sourceCleanupActive = false;
+          }
+        }
+      }
       await publishState({
-        ...fullCaptureResult(snapshot, result?.lastResult),
+        ...captureState,
+        ...(cleanupBlocked ? {
+          cleanupBlocked,
+          message: captureState.status === "complete"
+            ? `已保存 ${captureState.messageCount} 条消息。${cleanupResult}`
+            : `${captureState.message}。${cleanupResult}`,
+        } : cleanupResult ? { message: `${captureState.message}。${cleanupResult}` } : {}),
         provider: snapshot.provider,
         sessionId: snapshot.sessionId,
         triggerReason: reason,
         captureMode: "full",
       });
+      if (queueOutcome && cleanupResult) queueOutcome.detail = cleanupResult;
       return result?.captureId;
     }
 
     function scanOptions(
       adapter: NonNullable<ReturnType<typeof adapterForLocation>>,
       reason: CaptureTriggerReason,
+      prepareOriginals = false,
     ): ConversationScanOptions {
       return {
         triggerReason: reason,
@@ -894,7 +1007,12 @@ export default defineContentScript({
           captureController?.signal,
           {
             manualRetry: reason === "manual_retry",
+            prepareOriginals,
             onDiagnostic: (diagnostic) => {
+              if (queueUrl) {
+                const issue = batchDiagnosticIssue(diagnostic);
+                if (issue?.outcome === "attention") stopQueue(issue.message, diagnostic.retryAfterMs);
+              }
               if (batchOperation?.running) {
                 const page = currentBatchIssue();
                 const request = batchDiagnosticIssue(diagnostic);
@@ -970,9 +1088,10 @@ export default defineContentScript({
 
     async function evaluate(
       reason: CaptureTriggerReason,
-      options: { forceFull?: boolean } = {},
+      options: { forceFull?: boolean; cleanupHref?: string } = {},
     ): Promise<void> {
       if (evaluationInFlight) {
+        if (options.cleanupHref) return;
         queuePending(reason, 0, Boolean(options.forceFull));
         return;
       }
@@ -1005,6 +1124,7 @@ export default defineContentScript({
           }
           return;
         }
+        if (options.cleanupHref && (location.href !== options.cleanupHref || !supportsSourceCleanup(adapter.definition.provider))) return;
         if (reason === "manual_retry") {
           await publishState({ status: "checking", provider: adapter.definition.provider, triggerReason: reason, message: "正在检查当前对话…" });
         }
@@ -1071,7 +1191,7 @@ export default defineContentScript({
 
       if (decision.action === "full") {
         await withObserverSuppressed(async () => {
-          await runFullCapture(adapter, light, decision.triggerReason);
+          await runFullCapture(adapter, light, decision.triggerReason, options.cleanupHref);
           // One delayed lightweight check catches a message that finished
           // mounting while the full scan was running, without immediately
           // launching another full DOM walk.
@@ -1194,9 +1314,27 @@ export default defineContentScript({
         }
       }
     };
-    const messageListener = (raw: unknown) => {
+    const messageListener = (raw: unknown, sender?: { id?: string; url?: string }) => {
       if (!contextActive()) return undefined;
       const message = raw as ExtensionMessage;
+      if ((raw as { type: string }).type === "listCleanupTargets") {
+        if (sender?.id !== browser.runtime.id || sender?.url?.split("#")[0] !== browser.runtime.getURL("/options.html") ||
+            queueUrl || batchPage || window.top !== window) return;
+        return Promise.resolve(loadedTargets());
+      }
+      if (message.type === "manualCaptureAndDelete") {
+        if (sender?.id !== browser.runtime.id ||
+            sender?.url !== browser.runtime.getURL("/popup.html")) return undefined;
+        if (batchPage || queueUrl || evaluationInFlight) return Promise.resolve({ error: "当前页面正在处理，请稍后重试。" });
+        const adapter = adapterForLocation();
+        if (document.hidden || !message.sessionId || !adapter || !supportsSourceCleanup(adapter.definition.provider) ||
+            adapter.getSessionId() !== message.sessionId || location.href !== message.pageUrl) {
+          return Promise.resolve({ error: "当前页面已变化。请重新打开清理面板，核对对话后再启动。" });
+        }
+        return evaluate("manual_retry", { forceFull: true, cleanupHref: message.pageUrl })
+          .then(() => ({ ok: true }));
+      }
+      if (isSourceCleanupBuild && message.type !== "getContentState") return undefined;
       if (message.type === "getBatchCaptureState") {
         return Promise.resolve({ ...(batchOperation?.operationId === message.operationId ? batchOperation : { running: false }),
           batchOwner, pageIssue: currentBatchIssue() });
@@ -1249,6 +1387,9 @@ export default defineContentScript({
         return Promise.resolve({ ok: true });
       }
       if (message.type === "manualCapture") {
+        if (location.href !== message.pageUrl || (adapterForLocation()?.getSessionId() ?? null) !== message.sessionId) {
+          return Promise.resolve({ error: "页面已切换，请核对当前对话后重新采集。" });
+        }
         schedule("manual_retry", 0, { forceFull: true });
         return Promise.resolve({ ok: true });
       }
@@ -1264,11 +1405,50 @@ export default defineContentScript({
           provider: adapter?.definition.provider,
           title: adapter?.getTitle(),
           sessionId: adapter?.getSessionId(),
+          pageUrl: location.href,
+          ...(queueUrl ? { issue: currentBatchIssue(), queuePause } : {}),
           scanning,
           messageCount: adapter?.findMessageElements().length ?? 0,
         });
       }
       return undefined;
+    };
+
+    const queueConnect = (port: Parameters<Parameters<typeof browser.runtime.onConnect.addListener>[0]>[0]) => {
+      if (!queueUrl || window.top !== window || port.name !== "zhiyan-cleanup" ||
+          port.sender?.id !== browser.runtime.id || port.sender.url?.split("#")[0] !== browser.runtime.getURL("/options.html")) return;
+      let active = false;
+      const cancel = () => {
+        if (!active) return;
+        queueCancelled = true;
+        captureController?.abort();
+        scrollController?.abort();
+      };
+      const visibility = () => { if (document.hidden) cancel(); };
+      port.onDisconnect.addListener(cancel);
+      port.onMessage.addListener(request => {
+        const target = queueTarget(queueUrl);
+        const adapter = adapterForLocation();
+        if (!contextActive() || queueStarted || batchPage || evaluationInFlight || document.hidden ||
+            request.url !== queueUrl || location.href !== queueUrl || !target || !adapter ||
+            adapter.definition.provider !== target.provider || adapter.getSessionId() !== target.sessionId ||
+            adapter.isStreaming() || !supportsSourceCleanup(target.provider) || typeof request.remove !== "boolean") {
+          port.disconnect();
+          return;
+        }
+        currentBatchIssue();
+        if (queuePause) { port.postMessage(queuePause); return; }
+        active = queueStarted = true;
+        document.addEventListener("visibilitychange", visibility);
+        void evaluate("manual_retry", { forceFull: true, ...(request.remove ? { cleanupHref: queueUrl } : {}) })
+          .finally(() => {
+            active = false;
+            document.removeEventListener("visibilitychange", visibility);
+            try {
+              port.postMessage(queuePause ?? queueOutcome ?? { status: "retained", detail: lastPublishedState?.message || "采集未完成" });
+            } catch { /* The queue tab closed. */ }
+          }).catch(() => {});
+      });
     };
 
     function stop(): void {
@@ -1288,6 +1468,7 @@ export default defineContentScript({
       try {
         browser.storage.onChanged.removeListener(storageListener);
         browser.runtime.onMessage.removeListener(messageListener);
+        if (queueUrl) browser.runtime.onConnect.removeListener(queueConnect);
       } catch (error) {
         if (!contextWasInvalidated(error)) console.error("知言归藏清理失败", error);
       }
@@ -1299,6 +1480,7 @@ export default defineContentScript({
       if (!contextActive()) return;
       browser.storage.onChanged.addListener(storageListener);
       browser.runtime.onMessage.addListener(messageListener);
+      if (queueUrl) browser.runtime.onConnect.addListener(queueConnect);
     } catch (error) {
       stop();
       if (!contextWasInvalidated(error)) throw error;

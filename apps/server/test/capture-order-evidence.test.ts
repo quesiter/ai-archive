@@ -29,6 +29,23 @@ const partial = (snapshot: CaptureSnapshotV1): CaptureSnapshotV1 => ({ ...snapsh
 describe("verified full captures resolve only proven historical order evidence", () => {
   beforeEach(() => vi.clearAllMocks());
 
+  it.each(["verified", "attachment", "partial", "dom"])("keeps the physical baseline separate from 6+2 branch verification: %s", async kind => {
+    const store = captureStore(mocks);
+    const old = source(8);
+    if (kind === "attachment") old.messages[7]!.segments[0]!.content = "[文件附件：a；原文件未归档]";
+    store.seedSnapshot(old, { isAccumulated: true });
+    const native: CaptureSnapshotV1 = { ...source(6), canonicalUrl: "https://chatgpt.com/c/order-evidence",
+      sourceKind: "chatgpt_current_branch", triggerReason: "manual_retry", capturedAt: "2026-10-08T00:00:00.000Z" };
+    if (kind === "dom") delete native.sourceKind;
+    if (kind === "partial") native.completeness.status = "partial";
+    const receipt = await ingestCapture(native, id(900), kind);
+    expect(receipt).toMatchObject({ messageCount: 6, archiveMessageCount: 8, completeness: "partial" });
+    expect(receipt.baselineContentHash).toBeUndefined();
+    if (kind === "verified" || kind === "attachment") expect(receipt.branchProof).toMatchObject({ version: 2, inactiveCount: 2, sessionId: native.sessionId,
+      capturedAt: native.capturedAt, digest: "249be79c7074ecc5af2325d14eae7e878e9273873fbf557342c0d3ab94cbdc44" });
+    else expect(receipt.branchProof).toBeUndefined();
+  });
+
   it.each([false, true])("archives all available source content regardless of source generation status (existing=%s)", async existing => {
     const store = captureStore(mocks);
     if (existing) store.seedSnapshot(partial(source(51)), { isAccumulated: true });

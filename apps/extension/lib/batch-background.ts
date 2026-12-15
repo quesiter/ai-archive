@@ -65,6 +65,7 @@ export function startBatchBackground() {
   // can repeatedly postpone the very event needed to resume the queue.
   void browser.alarms.get("batch-recapture").then(alarm => {
     if (!alarm) return browser.alarms.create("batch-recapture", { periodInMinutes: 0.5 });
+    return undefined;
   });
   void tick();
 }

@@ -343,7 +343,7 @@ export function SystemStatus() {
           <div className="section-title-row">
             <div>
               <h2>项目存储</h2>
-              <p className="panel-subtitle">统计归档数据库、导入文件和 Restore 暂存文件的实际占用，不使用 NAS 整盘容量。</p>
+              <p className="panel-subtitle">统计数据库、导入文件、恢复暂存与本地备份。外部灾备目录不计入预算。</p>
             </div>
             <span className="pill complete">实际项目数据</span>
           </div>
@@ -359,19 +359,24 @@ export function SystemStatus() {
             <article className="project-storage-total">
               <span>项目数据已用</span>
               <strong>{formatBytes(projectStorage.usedBytes)}</strong>
-              <small>未配置项目存储预算，因此不显示虚假的容量百分比，也不产生磁盘容量告警。</small>
+              <small>未设置存储预算，容量告警未启用。</small>
             </article>
           )}
           <div className="database-metric-grid">
-            <div><span>PostgreSQL 数据库</span><strong>{formatBytes(projectStorage.databaseBytes)}</strong></div>
+            <div><span>PostgreSQL 数据库</span><strong>{formatBytes(projectStorage.databaseBytes)}</strong>
+              {projectStorage.databaseBreakdown ? <small>
+                正文与修订 {formatBytes(projectStorage.databaseBreakdown.revisions)} · 检索 {formatBytes(projectStorage.databaseBreakdown.search)} · 采集与操作日志 {formatBytes(projectStorage.databaseBreakdown.logs)}
+              </small> : projectStorage.databaseBreakdown === null && <small>暂时无法读取分类占用</small>}
+            </div>
+            {projectStorage.backupBytes !== undefined && <div><span>本地备份目录</span><strong>{formatBytes(projectStorage.backupBytes)}</strong><small>{projectStorage.backupFiles} 个文件</small></div>}
             <div><span>待处理与留存导入文件</span><strong>{formatBytes(projectStorage.importBytes)}</strong></div>
             <div><span>导入文件数</span><strong>{Number(projectStorage.importFiles).toLocaleString()}</strong></div>
-            <div><span>Restore Staging</span><strong>{formatBytes(projectStorage.restoreBytes)}</strong><small>{projectStorage.restoreFiles ?? 0} 个文件 · 提交前失败保留 {projectStorage.restoreFailedRetentionDays ?? 30} 天</small></div>
+            <div><span>恢复暂存</span><strong>{formatBytes(projectStorage.restoreBytes)}</strong><small>{projectStorage.restoreFiles ?? 0} 个文件 · 提交前失败保留 {projectStorage.restoreFailedRetentionDays ?? 30} 天</small></div>
             <div><span>Inbox</span><strong>{formatBytes(projectStorage.importBreakdown?.inbox?.bytes)}</strong><small>{projectStorage.importBreakdown?.inbox?.files ?? 0} 个文件</small></div>
             <div><span>Processed</span><strong>{formatBytes(projectStorage.importBreakdown?.processed?.bytes)}</strong><small>保留 {projectStorage.importRetentionDays?.processed ?? 30} 天</small></div>
             <div><span>Failed</span><strong>{formatBytes(projectStorage.importBreakdown?.failed?.bytes)}</strong><small>保留 {projectStorage.importRetentionDays?.failed ?? 30} 天</small></div>
           </div>
-          {projectStorage.incomplete && <div className="alert warning">部分导入目录暂时无法读取，本次项目存储统计可能偏小。</div>}
+          {projectStorage.incomplete && <div className="alert warning">部分存储目录暂时无法读取，实际占用可能更高。</div>}
         </section>
       )}
 

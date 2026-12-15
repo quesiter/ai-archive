@@ -16,7 +16,8 @@ describe("logical source device filtering",()=>{
   expect(sourceDeviceQueryKey("historical_import")).toBe("historical_import");
  });
  it("groups current main conversation sources by name, including revoked and missing devices",()=>{
-  const query=new PgDialect().sqlToQuery(buildSourceDeviceOptionsQuery());
+  const query=new PgDialect().sqlToQuery(buildSourceDeviceOptionsQuery("current-user"));
+  expect(query.params).toContain("current-user");
   expect(query.sql).toContain("group by current_revision.device_key");
   expect(query.sql).toContain("join lateral");
   expect(query.sql).toContain("summary.revision_id");

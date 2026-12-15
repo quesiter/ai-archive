@@ -89,6 +89,9 @@ export function conversationArchiveHref(conversationId: string, hit?: {
     anchor = "#subagents";
   }
   if (anchor && anchor !== "#subagents" && searchQuery?.trim()) query.set("q", searchQuery.trim());
+  // A ranked transcript hit may match scattered words or a semantic query.
+  // Keep it distinct from older links that only identify a stored ordinal.
+  if (hit?.source === "transcript" && anchor.startsWith("#message-") && query.has("q")) query.set("source", "transcript");
   return `/conversations/${conversationId}${query.size ? `?${query}` : ""}${anchor}`;
 }
 

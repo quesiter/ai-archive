@@ -220,7 +220,7 @@ console.log('Isolated loopback app ready');
         WEB_DIST = $webDist; COMPONENT_RELEASE_DIR = (Join-Path $caseRoot "components"); HOST_MONITOR_URL = ""
         IMPORT_INBOX = (Join-Path $caseRoot "imports\inbox"); IMPORT_PROCESSED = (Join-Path $caseRoot "imports\processed")
         IMPORT_FAILED = (Join-Path $caseRoot "imports\failed"); RESTORE_STAGING = (Join-Path $caseRoot "restores")
-        ALLOW_PRIVATE_NETWORK_TARGETS = "false"; EXTENSION_ORIGINS = "chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi"
+        ALLOW_PRIVATE_NETWORK_TARGETS = "false"; EXTENSION_ORIGINS = "chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi,chrome-extension://dingehbjbnhdplhkmhpidpkdaffmklkj"
         ARCHIVE_STORAGE_BUDGET_GB = ""; LOG_LEVEL = "warn"; TZ = "Asia/Shanghai"
         IMPORT_PROCESSED_RETENTION_DAYS = "30"; IMPORT_FAILED_RETENTION_DAYS = "30"; RESTORE_FAILED_RETENTION_DAYS = "30"
         E2E_BASE_URL = $base; E2E_EXPECTED_VERSION = "V$packageVersion"; E2E_ALLOW_REMOTE = "false"

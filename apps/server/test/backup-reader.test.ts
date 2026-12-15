@@ -22,6 +22,16 @@ async function parse(bytes: Buffer, name: string, chunkSize: number) {
 const lines = (list: unknown[]) => Buffer.from(list.map(item => JSON.stringify(item)).join("\n") + "\n");
 
 describe("streaming backup reader", () => {
+  it("closes gzip safely when a consumer rejects a row before the stream ends", async () => {
+    const bytes = gzipSync(lines([header, records[1], { table: "settings", row: { value: "a".repeat(120_000) } }, { end: true }]));
+    const source = Readable.from([bytes]);
+    const read = async () => {
+      for await (const _row of readBackupRows(source, "backup.gz", { ...header })) throw new Error("invalid attachment");
+    };
+    await expect(read()).rejects.toThrow("invalid attachment");
+    expect(source.destroyed).toBe(true);
+  });
+
   it("detects gzip by magic bytes across single-byte chunks and preserves multibyte rows", async () => {
     const result = await parse(gzipSync(lines(records)), "upload", 1);
     expect(result.meta).toEqual(header);

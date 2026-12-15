@@ -51,6 +51,7 @@ import { indexPendingEmbeddings } from "./services/semantic-search.js";
 import { runScheduledBackup } from "./services/scheduled-backup.js";
 import { safeStoredError, writeOperationLog } from "./services/operation-log.js";
 import { cleanupExpiredAuthState } from "./services/auth.js";
+import { pruneExpiredNonces } from "./services/access-tokens.js";
 import { purgeDeletedConversations } from "./services/capture.js";
 import { runArchiveIntegrityTask } from "./services/archive-integrity.js";
 import {
@@ -240,6 +241,10 @@ const reclassificationCron = new Cron(
   },
 );
 
+const nonceCleanupCron = new Cron("*/5 * * * *", { protect: true }, async () => {
+  await pruneExpiredNonces().catch(error => console.warn("Failed to prune expired nonces", safeStoredError(error)));
+});
+
 const analysisRetryCron = new Cron("*/5 * * * *", { timezone: config.TZ, protect: true }, async () => {
   await retryDeferredAnalysisRuns();
 });
@@ -267,7 +272,12 @@ const embeddingCron = new Cron("* * * * *", {protect:true}, async () => {
 });
 const backupCron = new Cron("*/10 * * * *", { timezone: config.TZ, protect:true }, async () => {
   try { await runScheduledBackup(); }
-  catch (error) { await writeOperationLog({scope:"system",level:"error",status:"failed",message:`定时备份失败：${safeStoredError(error)}`}); }
+  catch (error) {
+    await writeOperationLog({
+      scope: "system", level: "error", status: "failed", entityType: "backup",
+      message: `定时备份失败：${safeStoredError(error)}`,
+    });
+  }
 });
 const housekeepingCron = new Cron(
   "20 3 * * *",
@@ -301,6 +311,7 @@ async function shutdown(): Promise<void> {
   monthlyCron.stop();
   reclassificationCron.stop();
   analysisRetryCron.stop();
+  nonceCleanupCron.stop();
   nightlyAiMaintenanceCron.stop();
   inboxCron.stop();
   housekeepingCron.stop();

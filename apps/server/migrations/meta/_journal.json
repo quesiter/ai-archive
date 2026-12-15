@@ -281,6 +281,34 @@
       "when": 1796700000039,
       "tag": "0039_multi_user_accounts",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797100000040,
+      "tag": "0040_conversation_attachments",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797300000041,
+      "tag": "0041_account_conversation_lineage",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797300000042,
+      "tag": "0042_compact_lookup_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797300000043,
+      "tag": "0043_shared_request_nonces",
+      "breakpoints": true
     }
   ]
 }

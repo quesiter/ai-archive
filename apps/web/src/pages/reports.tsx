@@ -1,4 +1,5 @@
-import { Notice, useNotice, errorText } from "../shared-ui.js";
+import { Notice, useNotice, errorText, measuredProgress } from "../shared-ui.js";
+import { useTaskListReload } from "../task-tray.js";
 import type { Report, AnalysisRun } from "../api-types.js";
 import { useEffect, useState } from "react";
 import { MarkdownContent } from "../markdown-content.js";
@@ -9,6 +10,8 @@ import { ReportGenerationDetails, ReportRegenerateButton, useReportGeneration } 
 import { PageEnvelope, useLoad, Loading, ErrorBanner, Pagination, PageHeader, isActiveStatus, reportPeriodLabel, reportKindLabel, statusLabel, statusClass, stageLabel, formatTaskTime, useTaskClock, deferredAiTaskMessage, compactErrorMessage, safeExternalHref } from "../shared-ui.js";
 
 export function Reports() {
+  const reloadTasks = useTaskListReload();
+  const [pending, setPending] = useState("");
   const [offset, setOffset] = useState(0);
   const state = useLoad(
     () => api<PageEnvelope<Report>>(`/api/v1/reports?limit=50&offset=${offset}`),
@@ -31,28 +34,37 @@ export function Reports() {
   const activeRuns = runsState.data?.filter((run) => isActiveStatus(run.status)) ?? [];
   const reportClock = useTaskClock(activeRuns.length > 0);
   const activeRunIds = activeRuns.map((run) => run.id).join(",");
+  const emailPending = state.data?.items.some(report => ["queued", "sending"].includes(report.emailStatus));
 
   useEffect(() => {
-    if (!activeRunIds) return;
+    if (!activeRunIds && !emailPending) return;
     const timer = setVisibleInterval(() => {
-      runsState.reload();
+      if (activeRunIds) runsState.reload();
       state.reload();
     }, 2500);
     return () => window.clearInterval(timer);
-  }, [activeRunIds, runsState.reload, state.reload]);
+  }, [activeRunIds, emailPending, runsState.reload, state.reload]);
 
   async function run(kind: "weekly"|"monthly") {
+    if (pending) return;
+    setPending(kind);
     setReportMessage(`${kind === "weekly" ? "周报" : "月报"}正在加入队列…`);
     try {
       const payload = await api<{ jobId: string | null; run: AnalysisRun }>("/api/v1/analysis/run", {method:"POST",...jsonBody({kind})});
-      setReportMessage(`${kind === "weekly" ? "周报" : "月报"}${statusLabel(payload.run.status)}，下方会持续刷新运行状态`);
+      const name = kind === "weekly" ? "周报" : "月报";
+      setReportMessage(payload.run.status === "completed" ? `本期${name}已生成，已刷新报告列表。`
+        : `${name}${statusLabel(payload.run.status)}，下方会持续刷新运行状态`);
+      reloadTasks();
+      if (offset) setOffset(0); else state.reload();
       runsState.reload();
     } catch (reason) {
       setReportMessage(errorText(reason), "error");
-    }
+    } finally { setPending(""); }
   }
 
   async function retryReportEmail(report: Report) {
+    if (pending) return;
+    setPending(report.id);
     setReportMessage(`正在重新发送“${report.title}”…`);
     try {
       await api(`/api/v1/reports/${report.id}/email/retry`, { method: "POST" });
@@ -60,16 +72,7 @@ export function Reports() {
       state.reload();
     } catch (reason) {
       setReportMessage(errorText(reason), "error");
-    }
-  }
-
-  function runProgress(run: AnalysisRun): number {
-    if (run.status === "completed") return 100;
-    const stats = run.stats ?? {};
-    const total = Number(stats.totalConversations ?? 0);
-    const processed = Number(stats.processedConversations ?? 0);
-    if (total > 0) return Math.min(100, Math.max(0, Math.round((processed / total) * 100)));
-    return run.status === "running" ? 15 : run.status === "queued" ? 0 : 100;
+    } finally { setPending(""); }
   }
 
   const weeklyActive = activeRuns.some((run) => run.kind === "weekly");
@@ -81,15 +84,15 @@ export function Reports() {
         subtitle="每周会话进展与每月项目演进"
         actions={
           <div className="button-group">
-            <button disabled={weeklyActive} onClick={() => void run("weekly")}>
-              {weeklyActive ? "周报处理中" : "立即生成周报"}
+            <button disabled={weeklyActive || !!pending || runsState.loading} onClick={() => void run("weekly")}>
+              {pending === "weekly" ? "正在提交…" : weeklyActive ? "周报处理中" : "立即生成周报"}
             </button>
             <button
               className="secondary"
-              disabled={monthlyActive}
+              disabled={monthlyActive || !!pending || runsState.loading}
               onClick={() => void run("monthly")}
             >
-              {monthlyActive ? "月报处理中" : "立即生成月报"}
+              {pending === "monthly" ? "正在提交…" : monthlyActive ? "月报处理中" : "立即生成月报"}
             </button>
           </div>
         }
@@ -98,15 +101,14 @@ export function Reports() {
       <section className="panel">
         <h2>生成状态</h2>
         <p className="panel-subtitle">仅显示最新一次周报和最新一次月报的生成状态。</p>
+        {runsState.error && <><ErrorBanner message={runsState.error} /><button className="secondary small" onClick={runsState.reload}>重试刷新</button></>}
         {runsState.loading ? (
           <Loading label="加载运行状态中…" />
-        ) : runsState.error ? (
-          <ErrorBanner message={runsState.error} />
         ) : runsState.data?.length ? (
           <div className="run-list">
             {runsState.data.map((run) => {
-              const percent = runProgress(run);
               const stats = run.stats ?? {};
+              const percent = measuredProgress(run.status, stats.processedConversations, stats.totalConversations);
               const deferredMessage = deferredAiTaskMessage(stats, reportClock);
               const error = deferredMessage ? "" : compactErrorMessage(run.error);
               return (
@@ -120,9 +122,7 @@ export function Reports() {
                     </span>
                   </div>
                   <div className="run-progress">
-                    <div className="progress-bar">
-                      <span style={{ width: `${percent}%` }} />
-                    </div>
+                    {(percent !== undefined || isActiveStatus(run.status)) && <progress aria-label="报告生成进度" max={100} value={percent} />}
                     <small className={deferredMessage ? "ai-deferred-inline" : ""}>
                       {deferredMessage ||
                         `${
@@ -148,14 +148,13 @@ export function Reports() {
             })}
           </div>
         ) : (
-          <p className="muted">还没有报告生成任务</p>
+          !runsState.error && <p className="muted">还没有报告生成任务</p>
         )}
       </section>
+      {state.error && <><ErrorBanner message={state.error} /><button className="secondary small" onClick={state.reload}>重新加载报告</button></>}
       {state.loading ? (
         <Loading />
-      ) : state.error ? (
-        <ErrorBanner message={state.error} />
-      ) : (
+      ) : state.data && (
         <div className="card-list">
           {state.data!.items.map((report) => (
             <article className="report-card" key={report.id}>
@@ -167,7 +166,7 @@ export function Reports() {
                 <Link className="button-link secondary small" to={`/reports/${report.id}`}>查看</Link>
                 <a className="button-link secondary small" href={`/api/v1/reports/${report.id}/download`}>下载 Markdown</a>
                 <span className={`pill ${report.emailStatus === "sent" ? "complete" : report.emailStatus === "failed" ? "failed" : "partial"}`}>邮件：{({sent:"已发送",queued:"等待发送",sending:"发送中",failed:"失败",not_configured:"未配置"} as Record<string, string>)[report.emailStatus] ?? report.emailStatus}</span>
-                {report.emailStatus === "failed" && <button className="secondary small" onClick={() => void retryReportEmail(report)}>重试邮件</button>}
+                {report.emailStatus === "failed" && <button className="secondary small" disabled={!!pending} onClick={() => void retryReportEmail(report)}>{pending === report.id ? "正在重试…" : "重试邮件"}</button>}
               </div>
               {report.emailError && <small className="failed-text">{report.emailError}</small>}
             </article>

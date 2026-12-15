@@ -7,11 +7,13 @@ describe("database-side conversation filters", () => {
     const query = new PgDialect().sqlToQuery(conversationSearchFilter("100%_\\ needle"));
     expect(query.sql).toContain("with recursive direct_matches");
     expect(query.sql).toContain("source.title ilike");
+    expect(query.sql).toContain("source.external_session_id ilike");
+    expect(query.sql).toContain("parent.user_id is not distinct from matched.user_id");
     expect(query.sql).toContain("from conversation_search_chunks chunk");
     expect(query.sql).toContain("chunk.search_vector @@ websearch_to_tsquery");
     expect(query.sql).toContain('matching_tree.id = "conversations"."id"');
     expect(query.sql).toContain("parent.deleted_at is null");
-    expect(query.params).toEqual(["%100\\%\\_\\\\ needle%", "%100\\%\\_\\\\ needle%", "100%_\\ needle"]);
+    expect(query.params).toEqual([...Array(3).fill("%100\\%\\_\\\\ needle%"), "100%_\\ needle"]);
   });
 
   it("matches Chinese short words by indexed term equality without chunk or simple FTS scans", () => {

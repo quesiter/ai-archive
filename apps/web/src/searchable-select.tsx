@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { filterConversationTags } from "./conversation-list.js";
 
 export interface SearchableOption {
@@ -36,6 +36,8 @@ export function SearchableSelect({
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
+  const listId = useId();
+  const [activeIndex, setActiveIndex] = useState(-1);
 
   const selectedOption = useMemo(
     () => options.find((option) => option.value === value) ?? null,
@@ -51,6 +53,19 @@ export function SearchableSelect({
   }, [options, query]);
 
   const visible = filtered.slice(0, MAX_VISIBLE_OPTIONS);
+  const choices: SearchableOption[] = emptyLabel !== undefined && !query.trim()
+    ? [{ value: "", label: emptyLabel }, ...visible] : visible;
+  const active = choices[activeIndex];
+
+  useEffect(() => {
+    if (active) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeIndex, listId, query]);
+
+  function close() {
+    if (!detailsRef.current) return;
+    detailsRef.current.open = false;
+    detailsRef.current.querySelector("summary")?.focus();
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -60,9 +75,10 @@ export function SearchableSelect({
       }
     }
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && detailsRef.current?.open) {
+      if (event.key === "Escape" && !event.isComposing && detailsRef.current?.open) {
+        event.preventDefault();
         event.stopPropagation();
-        detailsRef.current.open = false;
+        close();
       }
     }
     document.addEventListener("pointerdown", onPointerDown);
@@ -75,13 +91,16 @@ export function SearchableSelect({
 
   function selectValue(nextValue: string) {
     onChange(nextValue);
-    if (detailsRef.current) detailsRef.current.open = false;
+    close();
     setQuery("");
   }
 
   return (
     <details
       ref={detailsRef}
+      onBlur={event => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+      }}
       className={`searchable-select ${disabled ? "is-disabled" : ""} ${className}`.trim()}
       onToggle={(event) => {
         const isOpen = event.currentTarget.open;
@@ -91,9 +110,10 @@ export function SearchableSelect({
         }
         setOpen(isOpen);
         if (isOpen) {
-          requestAnimationFrame(() => inputRef.current?.focus());
+          requestAnimationFrame(() => { if (detailsRef.current?.open) inputRef.current?.focus(); });
         } else {
           setQuery("");
+          setActiveIndex(-1);
         }
       }}
     >
@@ -102,35 +122,46 @@ export function SearchableSelect({
           {selectedOption ? selectedOption.label : (emptyLabel ?? placeholder)}
         </span>
       </summary>
-      <div className="searchable-select-menu" role="listbox" aria-label={ariaLabel}>
+      <div className="searchable-select-menu">
         <div className="searchable-select-search">
           <input
             ref={inputRef}
             type="search"
+            role="combobox"
+            aria-expanded={open}
+            aria-autocomplete="list"
+            aria-controls={listId}
+            aria-activedescendant={active ? `${listId}-${activeIndex}` : undefined}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                event.preventDefault();
+                if (choices.length) setActiveIndex(index => event.key === "ArrowDown"
+                  ? Math.min(choices.length - 1, index + 1) : index < 0 ? choices.length - 1 : Math.max(0, index - 1));
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                if (active) selectValue(active.value);
+              }
+            }}
             aria-label={`搜索${ariaLabel}`}
             placeholder={placeholder}
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setActiveIndex(event.target.value.trim() ? 0 : -1);
+            }}
           />
         </div>
-        <div className="searchable-select-options">
-          {emptyLabel !== undefined && !query.trim() && (
-            <button
-              type="button"
-              role="option"
-              aria-selected={value === ""}
-              className={`searchable-select-option ${value === "" ? "selected" : ""}`}
-              onClick={() => selectValue("")}
-            >
-              <span>{emptyLabel}</span>
-            </button>
-          )}
-          {visible.length ? (
-            visible.map((option) => {
+        <div className="searchable-select-options" id={listId} role="listbox" aria-label={ariaLabel}>
+          {choices.length ? (
+            choices.map((option, index) => {
               const selected = option.value === value;
               return (
                 <button
                   key={option.value}
+                  id={`${listId}-${index}`}
+                  tabIndex={-1}
+                  data-active={activeIndex === index || undefined}
                   type="button"
                   role="option"
                   aria-selected={selected}

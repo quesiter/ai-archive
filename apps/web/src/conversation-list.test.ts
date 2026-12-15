@@ -34,15 +34,14 @@ describe("buildConversationListSearch", () => {
     expect(buildConversationListSearch({ ...baseQuery, from: "2026-08-01" })).not.toBe(initial);
   });
 
-  it("treats the end date as inclusive by sending the next local midnight", () => {
+  it("leaves the inclusive calendar range for the instance timezone", () => {
     const search = new URLSearchParams(buildConversationListSearch({
       ...baseQuery,
       from: "2026-08-01",
       to: "2026-08-23",
     }));
-    const from = new Date(search.get("from")!);
-    const to = new Date(search.get("to")!);
-    expect(to.getTime() - from.getTime()).toBe(23 * 86_400_000);
+    expect(search.get("from")).toBe("2026-08-01");
+    expect(search.get("to")).toBe("2026-08-23");
   });
 
   it("counts active filters without treating pagination as a filter", () => {

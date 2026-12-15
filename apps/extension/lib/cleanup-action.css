@@ -1,0 +1,18 @@
+.cleanup-confirm {
+  box-sizing: border-box;
+  max-width: min(32rem, 92vw);
+  padding: 1rem;
+  border: 1px solid GrayText;
+  border-radius: .85rem;
+  overflow-wrap: anywhere;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+.cleanup-confirm:modal { overscroll-behavior: contain; }
+.cleanup-confirm::backdrop { background: #10282b80; overflow: hidden; overscroll-behavior: contain; }
+.cleanup-confirm h1 { margin: 0; font-size: 1.12em; }
+.cleanup-confirm ol { max-height: 35vh; overflow: auto; padding-inline-start: 1.6rem; }
+.cleanup-confirm li { margin-block: .5rem; }
+.cleanup-confirm small { display: block; }
+.cleanup-confirm form { display: flex; flex-wrap: wrap; gap: .5rem; justify-content: flex-end; }
+.cleanup-confirm button:first-child { background: ButtonFace; color: ButtonText; border: 1px solid GrayText; box-shadow: none; }
+button.delete-source { background: #a13537; color: white; box-shadow: none; }

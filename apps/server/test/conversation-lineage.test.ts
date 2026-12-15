@@ -53,8 +53,8 @@ describe("conversation parent metadata", () => {
   });
 
   it("validates deleted ancestors too, preventing cycles from appearing after restore", () => {
-    const query = dialect.sqlToQuery(parentLineageValidationQuery(payload));
-    expect(query.params).toEqual(["codex", "parent", "codex", "child"]);
+    const query = dialect.sqlToQuery(parentLineageValidationQuery({ ...payload, conversationId: childId }));
+    expect(query.params).toEqual(["codex", "parent", childId, "codex", "child"]);
     expect(query.sql).toContain("where not ancestry.cycle");
     expect(query.sql).not.toContain("deleted_at is null");
   });

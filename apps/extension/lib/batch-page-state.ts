@@ -20,10 +20,10 @@ function sourceUi(element: Element, document: Document): boolean {
 export function classifyBatchNotice(text: string): BatchPageIssue | undefined {
   if (/unusual activity|suspicious activity|account.{0,20}(suspended|restricted|disabled)|异常活动|异常行为|可疑活动|账户异常|账号异常|账户.{0,8}(限制|停用|封禁)/i.test(text))
     return { outcome: "attention", message: "ChatGPT 提示账户或访问异常，队列已暂停；请停止批量采集并检查账户" };
+  if (/受到临时限制|(?:聊天|对话|会话)暂时无法加载|temporarily (?:limited|restricted)|temporary (?:limit|restriction)|too many requests|rate limit|请求过于频繁|请求太多|限流/i.test(text))
+    return { outcome: "attention", message: "原站临时限制访问，队列已暂停，请等限制解除后继续" };
   if (/unable to load conversation|无法加载.{0,8}(会话|对话)/i.test(text))
     return { outcome: "attention", message: "原会话暂时无法加载，队列已暂停；请检查页面和账户后再继续" };
-  if (/too many requests|rate limit|请求过于频繁|请求太多|限流/i.test(text))
-    return { outcome: "attention", message: "ChatGPT 暂时限流，队列已暂停；稍后继续" };
   if (/verify you are human|verifying your browser|checking your browser|确认您是人类|验证您是人类|安全验证|验证码/i.test(text))
     return { outcome: "attention", message: "ChatGPT 需要完成安全验证，请处理后继续队列" };
   // Access errors sometimes include a suggestion to check the signed-in account.
@@ -37,6 +37,15 @@ export function classifyBatchNotice(text: string): BatchPageIssue | undefined {
 
 export function readBatchPageIssue(document: Document): BatchPageIssue | undefined {
   const candidates = document.querySelectorAll('[role="alert"], [role="status"], [data-sonner-toast], [data-testid*="toast"], h1, h2');
+  // The inline load error may be a plain div next to a retry button.
+  for (const button of document.querySelectorAll("main button, [role=main] button, button[disabled]")) {
+    if (!/^(再试一次|重试|重新尝试|try again|retry)$/i.test(button.textContent?.trim() ?? "") || !sourceUi(button, document)) continue;
+    for (let box = button.parentElement, depth = 0; box && depth < 4; box = box.parentElement, depth++) {
+      if (box.querySelector(CONVERSATION_CONTENT) || (box.textContent?.length ?? 0) > 500) break;
+      const issue = classifyBatchNotice(box.textContent ?? "");
+      if (issue?.outcome === "attention") return issue;
+    }
+  }
   let skipped: BatchPageIssue | undefined;
   for (const element of candidates) {
     if (!sourceUi(element, document)) continue;

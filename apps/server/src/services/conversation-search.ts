@@ -28,9 +28,19 @@ export function buildConversationSearchHit(input: {
   query: string;
   title: string | null;
   titleMatched: boolean;
+  externalSessionId?: string;
   latestRevisionId: string | null;
   bodyHit?: { revisionId: string; ordinal: number; content: string } | null;
 }) {
+  if (input.externalSessionId?.toLocaleLowerCase().includes(input.query.toLocaleLowerCase()) &&
+      (!input.titleMatched || input.externalSessionId.toLocaleLowerCase() === input.query.toLocaleLowerCase())) {
+    return {
+      reason: "会话 ID 命中",
+      revisionId: input.latestRevisionId,
+      messageOrdinal: null,
+      excerpt: searchExcerpt(input.externalSessionId, input.query),
+    };
+  }
   if (input.titleMatched) {
     return {
       reason: "标题命中",

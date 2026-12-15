@@ -10,7 +10,7 @@ import {
 const CreateAccessTokenSchema = z.object({
   name: z.string().trim().min(1).max(128),
   encryptionEnabled: z.boolean().default(false),
-  allowedProjectIds: z.array(z.guid()).max(100).nullable().optional(),
+  allowedProjectIds: z.array(z.guid()).min(1).max(100).nullable().optional(),
   expiresInDays: z.number().int().min(1).max(3650).nullable().optional(),
 });
 

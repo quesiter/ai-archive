@@ -11,6 +11,16 @@ vi.mock("../src/db.js", () => ({
 }));
 
 describe("redactForCloud", () => {
+  it("removes archive credentials before storage and cloud processing", async () => {
+    const { redactForStorage, redactForCloud } = await import("../src/services/redaction.js");
+    const text = "archive_ro_private_1234567890 archive_session=private_1234567890 X-Archive-Signature: private_1234567890";
+    for (const redact of [redactForStorage, redactForCloud]) {
+      const result = await redact(text);
+      expect(result.text).not.toContain("private_");
+      expect(result.replacements).toBe(3);
+    }
+  });
+
   it("redacts common secrets before cloud analysis", async () => {
     const { redactForCloud } = await import("../src/services/redaction.js");
     const result = await redactForCloud(

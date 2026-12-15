@@ -3,7 +3,7 @@ import { z } from "zod";
 import { config } from "../config.js";
 import { sqlClient } from "../db.js";
 import { requireAdminUser } from "../http.js";
-import { measureImportStorage, type DirectoryUsage } from "../services/project-storage.js";
+import { archiveStorageStatus } from "../services/archive-storage.js";
 import { projectStorageAlert, systemAlerts } from "../services/system-status.js";
 import { APP_VERSION } from "../version.js";
 
@@ -28,38 +28,6 @@ const HostPayloadSchema = z.object({
     memoryPercent: z.number().min(0).max(100),
   })).max(120),
 });
-
-type ImportStorageUsage = {
-  total: DirectoryUsage;
-  inbox: DirectoryUsage;
-  processed: DirectoryUsage;
-  failed: DirectoryUsage;
-  restoreStaging: DirectoryUsage;
-};
-
-let importStorageCache: { measuredAt: number; usage: ImportStorageUsage } | null = null;
-let importStoragePending: Promise<ImportStorageUsage> | null = null;
-
-async function importStorageStatus(): Promise<ImportStorageUsage> {
-  if (importStorageCache && Date.now() - importStorageCache.measuredAt < 60_000) {
-    return importStorageCache.usage;
-  }
-  if (importStoragePending) return importStoragePending;
-  importStoragePending = Promise.all([
-    measureImportStorage([config.IMPORT_INBOX, config.IMPORT_PROCESSED, config.IMPORT_FAILED]),
-    measureImportStorage([config.IMPORT_INBOX]),
-    measureImportStorage([config.IMPORT_PROCESSED]),
-    measureImportStorage([config.IMPORT_FAILED]),
-    measureImportStorage([config.RESTORE_STAGING]),
-  ]).then(([total, inbox, processed, failed, restoreStaging]) => {
-    const usage = { total, inbox, processed, failed, restoreStaging };
-    importStorageCache = { measuredAt: Date.now(), usage };
-    return usage;
-  }).finally(() => {
-    importStoragePending = null;
-  });
-  return importStoragePending;
-}
 
 async function hostStatus() {
   if (!config.HOST_MONITOR_URL) {
@@ -132,12 +100,12 @@ async function databaseStatus() {
 export async function systemStatusRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/system/status", async (request, reply) => {
     if (!(await requireAdminUser(request, reply))) return;
-    const [host, database, imports] = await Promise.all([
+    const [host, database, storage] = await Promise.all([
       hostStatus(),
       databaseStatus(),
-      importStorageStatus(),
+      archiveStorageStatus(),
     ]);
-    const storageUsedBytes = database.sizeBytes + imports.total.bytes + imports.restoreStaging.bytes;
+    const storageUsedBytes = database.sizeBytes + storage.allFiles.bytes;
     const storageBudgetBytes = config.ARCHIVE_STORAGE_BUDGET_GB
       ? Math.round(config.ARCHIVE_STORAGE_BUDGET_GB * 1024 ** 3)
       : null;
@@ -155,15 +123,18 @@ export async function systemStatusRoutes(app: FastifyInstance): Promise<void> {
       projectStorage: {
         usedBytes: storageUsedBytes,
         databaseBytes: database.sizeBytes,
-        importBytes: imports.total.bytes,
-        importFiles: imports.total.files,
-        restoreBytes: imports.restoreStaging.bytes,
-        restoreFiles: imports.restoreStaging.files,
-        restoreStaging: imports.restoreStaging,
+        databaseBreakdown: storage.breakdown,
+        backupBytes: storage.backups.bytes,
+        backupFiles: storage.backups.files,
+        importBytes: storage.total.bytes,
+        importFiles: storage.total.files,
+        restoreBytes: storage.restoreStaging.bytes,
+        restoreFiles: storage.restoreStaging.files,
+        restoreStaging: storage.restoreStaging,
         importBreakdown: {
-          inbox: imports.inbox,
-          processed: imports.processed,
-          failed: imports.failed,
+          inbox: storage.inbox,
+          processed: storage.processed,
+          failed: storage.failed,
         },
         importRetentionDays: {
           processed: config.IMPORT_PROCESSED_RETENTION_DAYS,
@@ -175,7 +146,7 @@ export async function systemStatusRoutes(app: FastifyInstance): Promise<void> {
           ? null
           : Math.max(0, storageBudgetBytes - storageUsedBytes),
         percent: storagePercent,
-        incomplete: imports.total.incomplete || imports.restoreStaging.incomplete,
+        incomplete: storage.allFiles.incomplete,
         alert: projectStorageAlert(storagePercent),
       },
       database,

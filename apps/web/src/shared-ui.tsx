@@ -8,7 +8,7 @@ import { ApiError } from "./api.js";
 
 export type { PaginationData, PageEnvelope } from "./api-types.js";
 
-export const WEB_VERSION = "V2.7.6";
+export const WEB_VERSION = "V2.8.0";
 
 export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string) {
   const load = useCallback(loader, dependencies);
@@ -318,14 +318,17 @@ export function stageLabel(stage: unknown): string {
   )[String(stage)] ?? String(stage ?? "");
 }
 
+export function measuredProgress(status: string, processed: unknown, total: unknown): number | undefined {
+  if (status === "completed") return 100;
+  if (status === "queued") return 0;
+  const n = Number(total);
+  const done = Number(processed ?? 0);
+  if (!(n > 0) || !Number.isFinite(n) || !Number.isFinite(done)) return undefined;
+  return Math.min(100, Math.max(0, Math.floor(done / n * 100)));
+}
+
 export function taskPercent(task: BackgroundTask | null): number {
-  if (!task) return 0;
-  if (task.status === "completed") return 100;
-  if (task.status === "failed") return 100;
-  const total = Number(task.totalCount ?? 0);
-  const processed = Number(task.processedCount ?? 0);
-  if (total <= 0) return task.status === "running" ? 8 : 0;
-  return Math.min(100, Math.max(0, Math.round((processed / total) * 100)));
+  return task ? measuredProgress(task.status, task.processedCount, task.totalCount) ?? 0 : 0;
 }
 
 export function formatTaskTime(value: unknown): string {

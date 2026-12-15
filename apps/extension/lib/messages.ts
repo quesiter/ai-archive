@@ -21,7 +21,9 @@ export type ExtensionMessage =
       code: string;
       kind: DeviceKind;
     }
-  | { type: "manualCapture" }
+  | { type: "manualCapture"; sessionId: string | null; pageUrl: string }
+  | { type: "manualCaptureAndDelete"; sessionId: string; pageUrl: string }
+  | { type: "archiveOriginal"; upload: import("./originals").OriginalUpload }
   | { type: "forceFullCapture"; reason: "incremental_base_mismatch" }
   | { type: "getContentState" }
   | { type: "recallSearch"; q: string; limit?: number }
@@ -52,6 +54,7 @@ export interface CaptureUiState {
   outboxCount?: number;
   message?: string;
   incompleteReason?: string;
+  cleanupBlocked?: boolean;
   updatedAt: string;
 }
 

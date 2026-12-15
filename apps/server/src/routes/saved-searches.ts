@@ -28,7 +28,10 @@ const SavedSearchInputSchema = z.object({
     }
     return name;
   }),
-  query: z.record(z.string(), z.string().max(500)).transform((query) =>
+  // 20 UUIDs plus 19 commas fit in the same filter used by the list.
+  query: z.record(z.string(), z.string().max(739)).refine((query) =>
+    Object.entries(query).every(([key, value]) => value.length <= (key === "tagIds" ? 739 : key === "sourceDevice" ? 512 : 500)),
+  ).transform((query) =>
     Object.fromEntries(
       Object.entries(query).filter(([key, value]) => allowedQueryKeys.has(key) && value),
     ),
@@ -57,7 +60,7 @@ export async function savedSearchRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(201).send(saved);
     } catch (error) {
       if (isUniqueViolation(error)) {
-        return reply.code(409).send({ error: "A saved search with this name already exists" });
+        return reply.code(409).send({ error: "已有同名常用视图，请换个名称" });
       }
       throw error;
     }

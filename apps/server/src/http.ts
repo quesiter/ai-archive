@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { UserRole } from "./schema.js";
 import { config } from "./config.js";
+import { parseBearerToken } from "./services/archive-credentials.js";
 import { authenticateDevice, authenticateWebSession, WEB_SESSION_MAX_AGE } from "./services/auth.js";
 import {
   authenticateReadOnlyAccessRequest,
@@ -54,9 +55,7 @@ function checkReadOnlyRateLimit(tokenId: string): boolean {
 }
 
 export function bearerToken(request: FastifyRequest): string | undefined {
-  const header = request.headers.authorization;
-  const match = header?.match(/^Bearer[ \t]+([^\s,]+)[ \t]*$/i);
-  return match?.[1];
+  return parseBearerToken(request.headers.authorization);
 }
 
 function headerOrigin(value: string | string[] | undefined): string | null {
@@ -83,7 +82,8 @@ export function isAllowedWebMutation(input: {
     ? input.secFetchSite[0]
     : input.secFetchSite;
   if (fetchSite === "cross-site") return false;
-  const claimedOrigin = headerOrigin(input.origin) ?? headerOrigin(input.referer);
+  // Referer is a fallback only when the browser omitted Origin entirely.
+  const claimedOrigin = input.origin === undefined ? headerOrigin(input.referer) : headerOrigin(input.origin);
   const requestOrigin = input.requestOrigin ?? config.appOrigin;
   return claimedOrigin === requestOrigin && config.appOrigins.has(requestOrigin);
 }
@@ -122,6 +122,28 @@ function hasReadOnlyCredentials(request: FastifyRequest): boolean {
   return Boolean(token?.startsWith("archive_ro_"));
 }
 
+function withinProjectScope(request: FastifyRequest, allowed: readonly string[]): boolean {
+  if (!Array.isArray(allowed) || !allowed.length) return false;
+  const includes = (value: unknown) => typeof value === "string" && allowed.includes(value);
+  switch (request.routeOptions.url) {
+    case "/api/v1/projects/:id/context":
+    case "/api/v1/projects/:id/knowledge":
+      return includes((request.params as { id?: unknown }).id);
+    case "/api/v1/search/ask":
+      return includes((request.body as { projectId?: unknown } | null)?.projectId);
+    case "/api/v1/search/messages":
+    case "/api/v1/code-refs":
+      return includes((request.query as { projectId?: unknown }).projectId);
+    case "/api/v1/conversations/:id":
+    case "/api/v1/conversations/:id/evidence":
+      // The route checks the stored assignment in the conversation lookup.
+      return true;
+    default:
+      // Archive-wide aggregates and reports cannot be scoped by a query parameter.
+      return false;
+  }
+}
+
 export interface AuthenticatedWebUser {
   id: string;
   username: string;
@@ -156,19 +178,10 @@ export async function requireWebUser(
       await reply.code(429).send({ error: "只读访问频率超出限制，请稍后重试" });
       return null;
     }
-    if (roAuth.context.allowedProjectIds) {
-      const allowed = new Set(roAuth.context.allowedProjectIds);
-      const params = (request.params as Record<string, unknown> | null) ?? {};
-      const query = (request.query as Record<string, unknown> | null) ?? {};
-      const body = (request.body as Record<string, unknown> | null) ?? {};
-      const routeUrl = request.routeOptions.url ?? "";
-      const projectId = routeUrl.startsWith("/api/v1/projects/:id")
-        ? params.id
-        : query.projectId ?? body.projectId;
-      if (typeof projectId === "string" && projectId && !allowed.has(projectId)) {
-        await reply.code(403).send({ error: "此只读访问密钥无权访问该项目" });
-        return null;
-      }
+    const scope = roAuth.context.allowedProjectIds;
+    if (scope !== null && !withinProjectScope(request, scope)) {
+      await reply.code(403).send({ error: "请使用已授权的项目，项目密钥不能读取全库数据。" });
+      return null;
     }
     request.readOnlyAccess = roAuth.context;
     return roAuth.context.user;
@@ -201,8 +214,9 @@ export async function requireAdminUser(
 export async function requireDevice(
   request: FastifyRequest,
   reply: FastifyReply,
+  ...options: [options?: { updateLastSeen?: boolean }]
 ): Promise<{ id: string; name: string; kind: string; userId: string | null } | null> {
-  const device = await authenticateDevice(bearerToken(request));
+  const device = await authenticateDevice(bearerToken(request), ...options);
   if (!device) {
     await reply.code(401).send({ error: "Valid device token required" });
     return null;

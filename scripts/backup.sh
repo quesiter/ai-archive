@@ -54,16 +54,29 @@ if [ "$mode" = facts ]; then
   set -- --exclude-table-data=public.conversation_search_chunks \
     --exclude-table-data=public.conversation_search_documents \
     --exclude-table-data=public.conversation_search_terms \
-    --exclude-table-data=public.conversation_search_term_buckets
+    --exclude-table-data=public.conversation_search_term_buckets \
+    --exclude-table-data='archive_semantic.*'
 fi
 LATEST="$destination_root/$period/$name"
 [ ! -e "$LATEST" ] || { echo "Backup already exists: $LATEST" >&2; exit 1; }
 partial=$(mktemp "$destination_root/$period/.archive-XXXXXX")
 archive_partial=
 trap 'rm -f "$partial"; if [ -n "$archive_partial" ]; then rm -f "$archive_partial"; fi' EXIT
-docker_cli compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres \
-  pg_dump -U "${POSTGRES_USER:-archive}" -d "${POSTGRES_DB:-archive}" \
+pg() { docker_cli compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres "$@"; }
+database=$(pg printenv POSTGRES_DB </dev/null)
+user=$(pg printenv POSTGRES_USER </dev/null)
+[ -n "$database" ] && [ -n "$user" ] || { echo "Database configuration unavailable" >&2; exit 1; }
+pg pg_dump -U "$user" -d "$database" --role=pg_read_all_data \
   --format=custom --no-owner --no-privileges "$@" > "$partial"
+
+# Do not publish or prune previous dumps unless PostgreSQL can read the new archive.
+toc=$(pg pg_restore --list < "$partial")
+for table in users conversations conversation_revisions messages message_segments; do
+  printf '%s\n' "$toc" | grep -q " TABLE DATA public $table " || { echo "Missing $table data" >&2; exit 1; }
+done
+# Decode the entire stream as SQL without executing it. A readable header alone
+# cannot detect a dump interrupted during the final table.
+pg pg_restore --exit-on-error --file=/dev/null < "$partial"
 
 archive_full() {
   mkdir -p "$1"

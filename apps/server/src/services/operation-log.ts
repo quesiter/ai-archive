@@ -1,5 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { db } from "../db.js";
+import { archiveCredentialPattern } from "./archive-credentials.js";
 import {
   operationLogs,
   type OperationLogLevel,
@@ -10,10 +11,11 @@ const MAX_METADATA_DEPTH = 4;
 const MAX_METADATA_ARRAY_ITEMS = 12;
 const MAX_METADATA_KEYS = 24;
 const MAX_METADATA_STRING_LENGTH = 1_500;
-const SENSITIVE_KEY = /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|credential)/i;
+const SENSITIVE_KEY = /(?:authorization|cookie|password|passwd|secret|token|api[_-]?key|credential|archive[_-]session|signature|pairing[_-]?code)/i;
 
 export function redactLogText(value: string): string {
   return value
+    .replace(archiveCredentialPattern, "[REDACTED]")
     .replace(
       /-----BEGIN ((?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY)-----[\s\S]*?-----END \1-----/gi,
       "[PRIVATE_KEY]",

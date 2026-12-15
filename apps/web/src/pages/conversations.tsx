@@ -14,6 +14,8 @@ import { ConversationSubagentLink } from "../conversation-lineage.js";
 import { SearchableSelect } from "../searchable-select.js";
 import { formatTaskTime, instanceTimeZone, errorText, useLoad, Loading, ErrorBanner, PageHeader, sourceLabels, captureModeLabels, triggerReasonLabels, formatCount, providerCountsFromRows, providerLabelWithCount, downloadResponse } from "../shared-ui.js";
 
+const visitedRows = new Map<string, string>();
+
 export function Conversations() {
   const dialogs = useDialogs();
   const listTime = useMemo(() => new Intl.DateTimeFormat("zh-CN", {
@@ -56,6 +58,7 @@ export function Conversations() {
   const [batchMessage, setBatchMessage] = useState("");
   const [batchError, setBatchError] = useState("");
   const [batchExportFormat, setBatchExportFormat] = useState<"csv" | "md" | "xlsx" | null>(null);
+  const actionPending = batchBusy || selectingAll || batchExportFormat !== null;
   const [selectedSavedSearchId, setSelectedSavedSearchId] = useState("");
   const tagSearchRef = useRef<HTMLInputElement>(null);
   const q = searchParams.get("q") ?? "";
@@ -75,12 +78,11 @@ export function Conversations() {
   const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
   const sort = searchParams.get("sort") ?? "";
   const [pageJumpInput, setPageJumpInput] = useState("");
-  const cursor = searchParams.get("cursor") ?? "";
+  const cursor = offset ? "" : searchParams.get("cursor") ?? "";
   const trail: string[] = Array.isArray(location.state?.cursorTrail) ? location.state.cursorTrail : [];
   const conversationQuery = {
     limit,
     offset,
-    ...(offset ? {} : { paginationMode: "cursor" as const, cursor }),
     q,
     provider,
     source,
@@ -92,10 +94,13 @@ export function Conversations() {
     from,
     to,
   };
-  const conversationSearch = buildConversationListSearch(conversationQuery);
+  const activeFilterCount = countActiveConversationListFilters(conversationQuery);
+  // Filtered pages need their own exact total. Keep fast cursor traversal for the full archive.
+  const keyset = !offset && (!activeFilterCount || Boolean(cursor));
+  const conversationSearch = buildConversationListSearch(keyset ? { ...conversationQuery, paginationMode: "cursor", cursor } : conversationQuery);
   const state = useLoad(
     () =>
-      api<{items: Conversation[]; pagination: { limit: number; hasMore: boolean; nextCursor?: string | null }}>(
+      api<{items: Conversation[]; pagination: { total?: number; limit: number; hasMore: boolean; nextCursor?: string | null }}>(
         `/api/v1/conversations?${conversationSearch}`,
       ),
     [conversationSearch], `/api/v1/conversations?${conversationSearch}`,
@@ -165,7 +170,7 @@ export function Conversations() {
     if (String((merged as Record<string, unknown>).sort ?? sort)) params.set("sort", String((merged as Record<string, unknown>).sort ?? sort));
     if (Number(merged.offset) > 0) params.set("offset", String(merged.offset));
     setSelectedSavedSearchId("");
-    setSearchParams(params);
+    setSearchParams(params, { state: { pageChanged: Object.keys(next).every(key => key === "offset" || key === "limit") } });
   }
 
   const conversations = state.data?.items ?? [];
@@ -214,11 +219,25 @@ export function Conversations() {
   );
   const activeProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) > 0 || key === provider);
   const emptyProviders = Object.keys(providerLabels).filter((key) => (providerCounts[key] ?? 0) === 0 && key !== provider);
-  const activeFilterCount = countActiveConversationListFilters(conversationQuery);
+  const restoredKey = useRef("");
+  useEffect(() => {
+    if (!state.data || restoredKey.current === location.key) return;
+    restoredKey.current = location.key;
+    const id = visitedRows.get(location.key) ?? location.state?.conversationListAnchor;
+    const row = id && document.getElementById(`conversation-row-${id}`);
+    if (row) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView?.({ block: "center" });
+    } else if (location.state?.pageChanged) {
+      document.querySelector(".conversation-filter-bar")?.scrollIntoView?.({ block: "start" });
+    }
+    setPageJumpInput("");
+  }, [location.key, state.data]);
 
   function resetFilters() {
+    setTagQuery("");
     setSelectedSavedSearchId("");
-    setSearchParams(new URLSearchParams());
+    setSearchParams(limit === 100 ? {} : { limit: String(limit) });
   }
 
   async function saveCurrentSearch() {
@@ -297,30 +316,34 @@ export function Conversations() {
   }
 
   function goPage(forward: boolean) {
-    if (offset) { updateQuery({ offset: Math.max(0, offset + (forward ? limit : -limit)) }); return; }
+    if (!keyset) { updateQuery({ offset: Math.max(0, offset + (forward ? limit : -limit)) }); return; }
     const next = forward ? state.data?.pagination.nextCursor : trail.at(-1);
     const params = new URLSearchParams(searchParams);
     if (next) params.set("cursor", next); else params.delete("cursor");
-    setSearchParams(params, { state: { cursorTrail: forward ? [...trail, cursor] : trail.slice(0, -1) } });
+    setSearchParams(params, { state: { pageChanged: true, cursorTrail: forward ? [...trail, cursor] : trail.slice(0, -1) } });
   }
 
   async function batchChange(kind: "project" | "tags" | "delete", details: Record<string, unknown>, action: string) {
-    if (!selectedCount || batchBusy) return;
+    if (!selectedCount || actionPending) return;
     const scope = matchingCount === null ? "选中的会话" : "符合当前筛选的会话";
     if (!await dialogs.confirm(`将对 ${selectedCount} 个${scope}执行“${action}”。${kind === "delete" ? "移入回收站后可在 30 天内恢复。" : ""}`, action, kind === "delete")) return;
     setBatchBusy(true); setBatchError(""); setBatchMessage("");
     try {
       await api(`/api/v1/conversations/batch/${kind}`, { method: "POST", ...jsonBody({ ...selection, ...details }) });
       setBatchMessage(`已对 ${selectedCount} 个会话执行“${action}”`);
-      clearSelection(); state.reload();
+      clearSelection(); state.reload(); providerCountsState.reload();
+      if (filtersOpen) { projectsState.reload(); tagsState.reload(); sourceDevicesState.reload(); }
     } catch (reason) {
-      if (matchingCount !== null && reason instanceof ApiError && reason.status === 409) clearSelection();
+      if (reason instanceof ApiError && reason.status === 409) {
+        clearSelection();
+        state.reload();
+      }
       setBatchError(errorText(reason));
     } finally { setBatchBusy(false); }
   }
 
   async function batchExport(format: "csv" | "md" | "xlsx") {
-    if (!selectedCount || batchExportFormat) return;
+    if (!selectedCount || actionPending) return;
     if (!await dialogs.confirm(`导出所选的 ${selectedCount} 个会话为 ${format.toUpperCase()} 文件？`, "导出")) return;
     setBatchExportFormat(format); setBatchError("");
     setBatchMessage(`正在生成 ${selectedCount} 个会话的 ${format.toUpperCase()} 文件…`);
@@ -334,10 +357,11 @@ export function Conversations() {
   }
 
   const extraFilters = activeFilterCount - Number(Boolean(provider)) - Number(Boolean(q));
-  const currentPage = Math.floor(offset / limit) + 1;
-  const totalPages = Math.max(1, Math.ceil(providerTotal / limit));
+  const currentPage = cursor ? (trail[0] === "" ? trail.length + 1 : undefined) : Math.floor(offset / limit) + 1;
+  const total = state.data?.pagination.total ?? (!activeFilterCount && providerCountsState.data ? providerTotal : undefined);
+  const totalPages = total === undefined ? undefined : Math.max(1, Math.ceil(total / limit), currentPage ?? 1);
   function pager(compact = false) {
-    if (!cursor && !offset && !state.data?.pagination.hasMore) return null;
+    if (!cursor && !offset && !state.data?.pagination.hasMore && (compact || limit === 100)) return null;
     return (
       <div className={compact ? "conversation-pagination pager-compact" : "conversation-pagination"} role="group" aria-label="会话翻页">
         {!compact && (
@@ -362,7 +386,8 @@ export function Conversations() {
             className="pager-jump"
             onSubmit={(event) => {
               event.preventDefault();
-              const target = Math.max(1, Math.min(totalPages, Number(pageJumpInput) || currentPage));
+              const target = Number(pageJumpInput);
+              if (!Number.isSafeInteger(target) || target < 1 || target === currentPage) return;
               setPageJumpInput("");
               updateQuery({ offset: (target - 1) * limit });
             }}
@@ -373,11 +398,11 @@ export function Conversations() {
               min={1}
               max={totalPages}
               aria-label="跳转到页码"
-              placeholder={String(currentPage)}
+              placeholder={String(currentPage ?? "—")}
               value={pageJumpInput}
               onChange={(event) => setPageJumpInput(event.target.value)}
             />
-            <span>/ {totalPages} 页</span>
+            <span>{totalPages ? `/ ${totalPages} ` : ""}页</span>
             <button type="submit" className="secondary small">跳转</button>
           </form>
         )}
@@ -394,7 +419,10 @@ export function Conversations() {
         ? `共 ${formatCount(providerTotal)} 个主会话 · 子代理归入所属会话`
         : "子代理归入所属会话"} actions={<div className="button-group">
         <Link className="list-header-action" to={`/search?${new URLSearchParams(q ? { q } : {})}`}><TextSearch aria-hidden="true" />消息检索与问答</Link>
-        <button className="list-header-action" disabled={state.loading} onClick={() => { state.reload(); providerCountsState.reload(); sourceDevicesState.reload(); }}><RefreshCw aria-hidden="true" />刷新</button>
+        <button className="list-header-action" disabled={state.loading || state.refreshing || batchBusy} onClick={() => {
+          state.reload(); providerCountsState.reload();
+          if (needFilterLookups) { sourceDevicesState.reload(); projectsState.reload(); tagsState.reload(); savedSearchesState.reload(); }
+        }}><RefreshCw aria-hidden="true" />{state.refreshing ? "刷新中…" : "刷新"}</button>
       </div>} />
       <div className="conversation-workspace">
       <section className="conversation-filter-panel" aria-label="会话筛选">
@@ -411,6 +439,8 @@ export function Conversations() {
                 id="conversation-search"
                 name="q"
                 type="search"
+                maxLength={500}
+                autoCapitalize="none" autoCorrect="off" spellCheck={false}
                 enterKeyHint="search"
                 aria-label="搜索全部会话"
                 placeholder="搜索标题、正文或会话 ID"
@@ -512,6 +542,15 @@ export function Conversations() {
             <span>标签</span>
             <details
               className="tag-filter-popover"
+              onBlur={event => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+              }}
+              onKeyDown={event => {
+                if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.open = false;
+                event.currentTarget.querySelector("summary")?.focus();
+              }}
               onToggle={(event) => {
                 if (event.currentTarget.open) {
                   requestAnimationFrame(() => tagSearchRef.current?.focus());
@@ -535,8 +574,8 @@ export function Conversations() {
                   />
                 </div>
                 <div className="tag-filter-menu-meta">
-                  <span>
-                    {tagQuery.trim()
+                  <span role="status">
+                    {selectedTagIds.length >= 20 ? "已达 20 个标签上限" : tagQuery.trim()
                       ? `找到 ${matchingTags.length} 个标签`
                       : `共 ${tags.length} 个标签`}
                   </span>
@@ -559,6 +598,7 @@ export function Conversations() {
                           className="tag-filter-native-check"
                           type="checkbox"
                           checked={selected}
+                          disabled={!selected && selectedTagIds.length >= 20}
                           onChange={() => {
                             const next = selected
                               ? selectedTagIds.filter((id) => id !== String(tag.id))
@@ -594,6 +634,7 @@ export function Conversations() {
               <span>从</span>
               <input
                 aria-label="更新时间起始日期"
+                max={to || undefined}
                 type="date"
                 value={from}
                 onChange={(event) => updateQuery({ from: event.target.value, offset: 0 })}
@@ -603,6 +644,7 @@ export function Conversations() {
               <span>至</span>
               <input
                 aria-label="更新时间结束日期"
+                min={from || undefined}
                 type="date"
                 value={to}
                 onChange={(event) => updateQuery({ to: event.target.value, offset: 0 })}
@@ -616,7 +658,11 @@ export function Conversations() {
               onChange={(event) => {
                 setSelectedSavedSearchId(event.target.value);
                 const saved = savedSearchesState.data?.find((item) => item.id === event.target.value);
-                if (saved?.query) setSearchParams(new URLSearchParams(Object.entries(saved.query).map(([key, value]) => [key, String(value)])));
+                if (saved?.query) {
+                  const params = new URLSearchParams(Object.entries(saved.query).map(([key, value]) => [key, String(value)]));
+                  if (limit !== 100) params.set("limit", String(limit));
+                  setSearchParams(params);
+                }
               }}
             >
               <option value="">常用视图</option>
@@ -628,15 +674,18 @@ export function Conversations() {
         </div>
         </div>
         {activeFilterCount > 0 && <div className="active-filter-summary">
-          <span>已启用 {activeFilterCount} 项筛选</span><button className="ghost small" onClick={resetFilters}>重置筛选</button>
+          <span role="status">{total !== undefined ? `匹配 ${formatCount(total)} 个会话 · ` : ""}已启用 {activeFilterCount} 项筛选</span><button className="ghost small" onClick={resetFilters}>重置筛选</button>
         </div>}
       </section>
       {batchMessage && <p className="conversation-batch-status" role="status">{batchMessage}</p>}
       <ErrorBanner message={batchError} />
+      {needFilterLookups && <ErrorBanner message={[projectsState, tagsState, sourceDevicesState, savedSearchesState].find(item => item.error)?.error ?? ""} />}
       {state.loading ? (
         <Loading />
       ) : state.error ? (
-        <ErrorBanner message={state.error} />
+        <div className="empty-state"><ErrorBanner message={state.error} /><button onClick={state.reload}>重试</button>
+          {cursor && <button className="secondary" onClick={() => updateQuery({ offset: 0 })}>返回第一页</button>}
+        </div>
       ) : conversations.length ? (
         <section className="conversation-list-panel" aria-label="会话列表">
           {selectedCount > 0 && <div className="conversation-batch-toolbar" role="group" aria-label="会话批量操作">
@@ -647,26 +696,26 @@ export function Conversations() {
             </div>
             <div className="conversation-batch-group">
               {([["project", "设置项目"], ["tags", "编辑标签"], ["export", "导出"]] as const).map(([panel, label]) =>
-                <button key={panel} type="button" className="secondary small" disabled={batchBusy} aria-expanded={batchPanel === panel}
+                <button key={panel} type="button" className="secondary small" disabled={actionPending} aria-expanded={batchPanel === panel}
                   aria-controls={batchPanel === panel ? "batch-action-options" : undefined} onClick={() => setBatchPanel(batchPanel === panel ? null : panel)}>{label}</button>)}
-              <button className="secondary small" disabled={batchBusy} onClick={() => navigate("/recapture", { state: selection })}>补采已选会话</button>
-              <button className="batch-delete small" disabled={batchBusy} onClick={() => void batchChange("delete", {}, "移入回收站")}>移入回收站</button>
+              <button className="secondary small" disabled={actionPending} onClick={() => navigate("/recapture", { state: selection })}>补采已选会话</button>
+              <button className="batch-delete small" disabled={actionPending} onClick={() => void batchChange("delete", {}, "移入回收站")}>移入回收站</button>
             </div>
             {batchPanel && <div className="conversation-batch-group batch-action-options" id="batch-action-options">
               {batchPanel === "project" && <>
                 <SearchableSelect
-                  ariaLabel="批量设置项目"
+                  disabled={actionPending || projectsState.loading || Boolean(projectsState.error)} ariaLabel="批量设置项目"
                   value={batchProjectId}
                   onChange={setBatchProjectId}
                   options={batchProjectOptions}
                   emptyLabel="待归类"
                   placeholder="搜索项目…"
                 />
-                <button className="small" disabled={batchBusy} onClick={() => void batchChange("project", { projectId: batchProjectId || null }, `设置项目为${projectsState.data?.find(project => project.id === batchProjectId)?.name ?? "待归类"}`)}>应用项目</button>
+                <button className="small" disabled={actionPending || projectsState.loading || Boolean(projectsState.error)} onClick={() => void batchChange("project", { projectId: batchProjectId || null }, `设置项目为${projectsState.data?.find(project => project.id === batchProjectId)?.name ?? "待归类"}`)}>应用项目</button>
               </>}
               {batchPanel === "tags" && <>
                 <SearchableSelect
-                  ariaLabel="批量操作标签"
+                  disabled={actionPending || tagsState.loading || Boolean(tagsState.error)} ariaLabel="批量操作标签"
                   value={batchTagId}
                   onChange={setBatchTagId}
                   options={batchTagOptions}
@@ -675,12 +724,12 @@ export function Conversations() {
                 />
                 {(["add", "remove"] as const).map(operation => {
                   const verb = operation === "add" ? "添加标签" : "移除标签";
-                  return <button key={operation} className="secondary small" disabled={batchBusy || !batchTagId}
+                  return <button key={operation} className="secondary small" disabled={actionPending || !batchTagId}
                     onClick={() => void batchChange("tags", { tagIds: [batchTagId], operation }, `${verb}“${tags.find(tag => tag.id === batchTagId)?.name}”`)}>{verb}</button>;
                 })}
               </>}
               {batchPanel === "export" && (["csv", "md", "xlsx"] as const).map(format => <button className="secondary small" key={format}
-                disabled={batchBusy || batchExportFormat !== null} onClick={() => void batchExport(format)}>
+                disabled={actionPending} onClick={() => void batchExport(format)}>
                 {batchExportFormat === format ? `正在生成 ${format.toUpperCase()}…` : `导出 ${format.toUpperCase()}`}</button>)}
             </div>}
           </div>}
@@ -691,7 +740,7 @@ export function Conversations() {
               <th scope="col" role="columnheader"><div className="list-first-heading">
                 <input type="checkbox" aria-label="选择本页会话" checked={pageSelected}
                   ref={pageCheckRef}
-                  disabled={batchBusy || selectingAll}
+                  disabled={actionPending}
                   onChange={() => { clearSelection(); if (!pageSelected) setSelectedIds(new Set(conversations.map(item => item.id))); }} />
                 <span className="desktop-heading">会话</span><span className="mobile-heading">选择本页</span>
               </div></th>
@@ -714,32 +763,37 @@ export function Conversations() {
               const updatedAt = new Date(conversation.updatedAt);
               const revision = conversation.latestRevision;
               const searchHit = conversation.searchHit;
+              const returnState = { conversationListSearch: location.search, cursorTrail: trail, conversationListAnchor: conversation.id };
               const completeness =
                 revision?.sourceContentPending ? "原文待核对" : ({ complete: "完整", partial: "不完整", failed: "失败" } as Record<
                   string,
                   string
                 >)[String(revision?.completeness)] ?? "未归档";
               return (
-                <tr role="row" className="conversation-compact-row" key={conversation.id} data-selected={matchingCount !== null || selectedIds.has(conversation.id) || undefined}>
+                <tr role="row" className="conversation-compact-row" key={conversation.id} data-selected={matchingCount !== null || selectedIds.has(conversation.id) || undefined}
+                  onClickCapture={event => {
+                    if (event.ctrlKey || event.metaKey || event.shiftKey || !(event.target as Element).closest("a")) return;
+                    visitedRows.set(location.key, conversation.id);
+                    if (visitedRows.size > 32) visitedRows.delete(visitedRows.keys().next().value!);
+                  }}>
                   <td role="cell" className="record-title-cell"><div className="conversation-compact-main">
                     <input aria-label={`选择 ${conversation.title || conversation.externalSessionId}`}
                       checked={matchingCount !== null || selectedIds.has(conversation.id)}
-                      disabled={batchBusy || selectingAll || matchingCount !== null}
+                      disabled={actionPending || matchingCount !== null}
                       onChange={event => toggleSelected(conversation.id, Boolean((event.nativeEvent as MouseEvent).shiftKey))}
                       type="checkbox" />
                     <div className="record-title-content">
                       <div className="conversation-title-row">
-                        <Link className="conversation-main-link" title={conversation.title || conversation.externalSessionId}
+                        <Link id={`conversation-row-${conversation.id}`} state={returnState} className="conversation-main-link" title={conversation.title || conversation.externalSessionId}
                           to={conversationArchiveHref(conversation.id, searchHit, q)}><strong>{conversation.title || conversation.externalSessionId}</strong></Link>
-                        <ConversationSubagentLink conversationId={conversation.id} childCount={conversation.childCount ?? 0} />
+                        <ConversationSubagentLink state={returnState} conversationId={conversation.id} childCount={conversation.childCount ?? 0} />
                       </div>
                       <div className="record-meta">
                         <span className="record-platform" data-provider={conversation.provider}>{providerLabels[conversation.provider as Provider] ?? conversation.provider}</span>
                         <span>{formatCount(revision?.messageCount ?? 0)} 条消息</span>
                       </div>
-                      {q && conversation.title && conversation.externalSessionId.toLowerCase().includes(q.toLowerCase()) && <code className="record-id">{conversation.externalSessionId}</code>}
                       {searchHit?.excerpt && <span className="search-hit"><b>{searchHit.reason}：</b><HighlightText text={searchHit.excerpt} query={q} /></span>}
-                      {q && <Link className="all-message-hits" to={`/conversations/${conversation.id}?${new URLSearchParams({ reader: "find", find: q })}`}>查看会话内全部命中</Link>}
+                      {q && searchHit?.reason !== "子代理命中" && <Link state={returnState} className="all-message-hits" to={`/conversations/${conversation.id}?${new URLSearchParams({ reader: "find", find: q })}`}>查看会话内全部命中</Link>}
                     </div>
                   </div></td>
                   <td role="cell" className="record-project-cell">
@@ -764,7 +818,8 @@ export function Conversations() {
           <footer className="list-pagination"><span>本页 {formatCount(conversations.length)} 个会话</span>{pager()}</footer>
         </section>
       ) : (
-        <div className="empty-state"><p>没有匹配的会话</p>{activeFilterCount ? <button className="secondary" onClick={resetFilters}>清除筛选</button> : <Link className="button-link" to="/devices">连接采集设备</Link>}</div>
+        <div className="empty-state">{offset || cursor ? <><p>本页已没有会话</p><button className="secondary" onClick={() => updateQuery({ offset: 0 })}>返回第一页</button></> :
+          <><p>没有匹配的会话</p>{activeFilterCount ? <button className="secondary" onClick={resetFilters}>清除筛选</button> : <Link className="button-link" to="/devices">连接采集设备</Link>}</>}</div>
       )}
       <CodeRefsLookupPanel />
       </div>

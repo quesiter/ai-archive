@@ -11,9 +11,25 @@ beforeEach(() => {
   contains.mockReset().mockResolvedValue(true);
   vi.stubGlobal("browser", { tabs: { query, sendMessage }, permissions: { contains } });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("current page connection", () => {
+  it("bounds a stalled response and can reconnect on the next check", async () => {
+    vi.useFakeTimers();
+    sendMessage.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce({ supported: true, sessionId: "new" });
+    const pending = activeTabState();
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await pending).toMatchObject({ connectionError: PAGE_RECONNECT_MESSAGE });
+    expect(await activeTabState()).toMatchObject({ sessionId: "new" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it("discards a response from a different conversation", async () => {
+    sendMessage.mockResolvedValue({ supported: true, sessionId: "old", pageUrl: "https://chatgpt.com/c/old" });
+    const result = await activeTabState();
+    expect(result.connectionError).toBe(PAGE_RECONNECT_MESSAGE);
+    expect(result.sessionId).toBeUndefined();
+    expect(sendMessage).toHaveBeenCalledWith(12, { type: "getContentState" }, { frameId: 0 });
+  });
   it("keeps a supported site recognizable when its content script has disconnected", async () => {
     sendMessage.mockRejectedValue(new Error("Receiving end does not exist"));
     expect(await activeTabState()).toMatchObject({ tabId: 12, supported: true, connectionError: PAGE_RECONNECT_MESSAGE });

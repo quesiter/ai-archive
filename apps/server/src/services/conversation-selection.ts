@@ -88,7 +88,8 @@ export async function checkedSelection(
   const predicate = selection(input, userId);
   const [row] = await tx.select({ n: count() }).from(conversations).where(predicate);
   const n = row?.n ?? 0;
-  if (input.expectedCount !== undefined && n !== input.expectedCount) {
+  const expected = input.conversationIds ? new Set(input.conversationIds.map(id => id.toLowerCase())).size : input.expectedCount;
+  if (expected !== undefined && n !== expected) {
     throw Object.assign(new Error("匹配会话数量已变化，请重新确认"), { statusCode: 409 });
   }
   return { ids: sql`select id from conversations where ${predicate}`, count: n };

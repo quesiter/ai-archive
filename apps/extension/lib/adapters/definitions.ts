@@ -1,6 +1,7 @@
 import type { AdapterDefinition } from "./types";
+import { isSourceCleanupBuild, supportsSourceCleanup } from "../edition";
 
-export const adapterDefinitions: AdapterDefinition[] = [
+const allAdapterDefinitions: AdapterDefinition[] = [
   {
     provider: "chatgpt",
     version: "1.2.18",
@@ -231,4 +232,13 @@ export const adapterDefinitions: AdapterDefinition[] = [
   },
 ];
 
-export const captureOrigins = adapterDefinitions.flatMap(({ hosts }) => hosts.map((host) => `https://${host}/*`));
+function definitionsForEdition(sourceCleanup: boolean) {
+  return sourceCleanup ? allAdapterDefinitions.filter(({ provider }) => supportsSourceCleanup(provider)) : allAdapterDefinitions;
+}
+
+export function captureOriginsForEdition(sourceCleanup: boolean): string[] {
+  return definitionsForEdition(sourceCleanup).flatMap(({ hosts }) => hosts.map((host) => `https://${host}/*`));
+}
+
+export const adapterDefinitions = definitionsForEdition(isSourceCleanupBuild);
+export const captureOrigins = captureOriginsForEdition(isSourceCleanupBuild);

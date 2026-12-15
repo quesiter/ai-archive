@@ -20,7 +20,7 @@ vi.mock("../lib/outbox", () => ({
   outboxCount: async () => outbox.records.size,
   listOutboxSummaries: async () => [],
   uploadBody: async (record: {payload: CapturePayloadV1}) => new Blob([JSON.stringify(record.payload)], {type: "application/json"}),
-  markFailed: vi.fn(), markAuthRevoked: vi.fn(), retryAllRecords: vi.fn(), retryRecord: vi.fn(),
+  markFailed: vi.fn(), markAuthRevoked: vi.fn(), retryAllRecords: vi.fn(), retryRecord: vi.fn(async () => {}),
 }));
 
 function snapshot(sessionId: string, count = 2): CaptureSnapshotV1 {
@@ -71,6 +71,48 @@ beforeEach(async () => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("upload results stay tied to the requesting conversation", () => {
+  it.each([0, 429, 503])("stops a batch on transport or service failure (%s) and resumes in order", async status => {
+    for (let index = 0; index < 12; index++) {
+      const id = String(index);
+      outbox.records.set(id, { id, payload: snapshot(id), attempts: 0 });
+    }
+    if (status) fetchMock.mockResolvedValueOnce(Response.json({}, { status }));
+    else fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    expect(await send({ type: "retryAllOutbox" })).toMatchObject({ sent: 0, remaining: 12 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fetchMock.mockImplementation(async () => Response.json({ revisionId: "r", messageCount: 2, completeness: "complete" }));
+    expect(await send({ type: "retryAllOutbox" })).toMatchObject({ sent: 12, remaining: 0 });
+    expect(new Headers(fetchMock.mock.calls[1]![1]?.headers).get("Idempotency-Key")).toBe("0");
+  });
+  it.each([
+    "<html>Sign in</html>",
+    "{}",
+    JSON.stringify({ revisionId: "r", completeness: "complete" }),
+    JSON.stringify({ revisionId: "r", messageCount: 1, completeness: "complete" }),
+    JSON.stringify({ revisionId: "", messageCount: 2, completeness: "complete" }),
+    JSON.stringify({ revisionId: "r", messageCount: 2, completeness: "unexpected" }),
+  ])("keeps the original queue item on invalid 200 responses (%s) and retries it", async body => {
+    fetchMock.mockResolvedValueOnce(new Response(body))
+      .mockResolvedValueOnce(Response.json({ revisionId: "r", messageCount: 2, completeness: "complete" }));
+    const result = await send({ type: "enqueueCapture", payload: snapshot("original") });
+    expect(result.lastResult).toBeUndefined();
+    expect(outbox.records.has("original")).toBe(true);
+    expect(statuses.at(-1)).toMatchObject({ status: "failed", message: expect.stringContaining("回执") });
+    const retry = await send({ type: "retryOutboxItem", id: "original" });
+    expect(retry.lastResult).toMatchObject({ revisionId: "r", messageCount: 2 });
+    expect(outbox.records.size).toBe(0);
+    expect(new Headers(fetchMock.mock.calls[1]![1]?.headers).get("Idempotency-Key")).toBe("original");
+  });
+
+  it("leaves an expired recapture visible as failed instead of permanently syncing", async () => {
+    const id = "recapture:item:operation";
+    outbox.records.set(id, { id, payload: snapshot("expired"), attempts: 0 });
+    fetchMock.mockResolvedValueOnce(Response.json({ batchExpired: true }, { status: 409 }));
+    await send({ type: "retryOutboxItem", id });
+    expect(statuses.at(-1)).toMatchObject({ status: "failed", message: expect.stringContaining("任务已失效") });
+    expect(outbox.records.has(id)).toBe(true);
+  });
+
   it("passes the source baseline hash and separate archive counts through the upload receipt", async () => {
     fetchMock.mockResolvedValue(Response.json({ revisionId: "source-revision", messageCount: 2, completeness: "complete",
       baselineContentHash: "a".repeat(64), archiveMessageCount: 2, archiveCompleteness: "complete" }));
@@ -123,7 +165,7 @@ describe("upload results stay tied to the requesting conversation", () => {
   });
 
   it("does not reuse a cached receipt for a newly enqueued retry", async () => {
-    fetchMock.mockResolvedValue(Response.json({ revisionId: "revision", messageCount: 2, completeness: "partial" }));
+    fetchMock.mockImplementation(async () => Response.json({ revisionId: "revision", messageCount: 2, completeness: "partial" }));
     await send({ type: "enqueueCapture", payload: snapshot("current") });
     await send({ type: "enqueueCapture", payload: snapshot("current") });
     expect(fetchMock).toHaveBeenCalledTimes(2);

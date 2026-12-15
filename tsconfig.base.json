@@ -9,6 +9,9 @@
       "@ai-archive/contracts/presentation": ["packages/contracts/src/presentation.ts"]
     },
     "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true,
     "esModuleInterop": true,

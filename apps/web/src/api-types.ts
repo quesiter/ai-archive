@@ -178,6 +178,8 @@ export type HostStatus = {
   history?: HostSample[]; alerts?: SystemAlert[]; error?: string;
 } & ({ available: false } | { available: true; collectedAt: string; cpuPercent: number; memory: HostResource; swap: HostResource });
 export interface ProjectStorage {
+  databaseBreakdown?: { revisions: number; search: number; logs: number } | null;
+  backupBytes?: number; backupFiles?: number;
   usedBytes: number; budgetBytes: number | null; percent: number | null; databaseBytes: number;
   importBytes: number; importFiles: number; restoreBytes: number; restoreFiles: number;
   restoreFailedRetentionDays: number; importRetentionDays: { processed: number; failed: number };

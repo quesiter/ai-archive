@@ -8,6 +8,7 @@ import { semanticCandidates } from "./semantic-search.js";
 type SearchInput = {
   q: string; limit: number; offset: number; mode: "keyword" | "hybrid";
   userId?: string | undefined; conversationId?: string | undefined; projectId?: string | undefined; role?: string | undefined;
+  hideTools?: boolean;
 };
 type Hit = {
   conversationId: string; title: string; provider: string; revisionId: string;
@@ -32,8 +33,15 @@ const variantBody = sql`(select string_agg(part->>'content',chr(10) order by pos
 const physicalBody = sql`(select string_agg(s.content,chr(10) order by s.ordinal)
   from message_segments s where s.message_id=m.id)`;
 
+// Apply the reader's filter before pagination, including after resolving a reviewed
+// message's actual role. Otherwise a long tool run can consume entire pages.
+function roleFilter(input: SearchInput, role: SQL) {
+  if (input.role) return sql`${role}=${input.role}`;
+  return input.hideTools ? sql`${role} not in ('tool','system')` : sql`true`;
+}
+
 async function outline(input: SearchInput) {
-  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId)}, physical as (
+  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId, input.projectId)}, physical as (
     select distinct on (m.ordinal) m.id,m.ordinal,m.role from (
       select h.head_id as id,0 as depth from heads h where h.storage_kind<>'delta'
       union all select l.id,l.depth from legacy l
@@ -48,7 +56,7 @@ async function outline(input: SearchInput) {
     join conversation_revisions r on r.id=h.head_id left join physical m on m.ordinal=p.stored_ordinal
     where h.reviewed
   ), page as (
-    select * from entries ${input.role ? sql`where role=${input.role}` : sql``}
+    select * from entries where ${roleFilter(input, sql`role`)}
     order by ordinal limit ${input.limit + 1} offset ${input.offset}
   )
   select p.cid as "conversationId",p.title,p.provider,p.head_id as "revisionId",
@@ -91,12 +99,8 @@ export async function searchMessages(input: SearchInput, forAnswer = false) {
   const relaxed = forAnswer ? terms.filter(term => term !== input.q.toLowerCase()) : [];
   const lexical = matchText(sql`k.content`,sql`k.search_vector`,input.q,relaxed);
   const actual = matchText(sql`a.content`,sql`to_tsvector('simple',a.content)`,input.q,relaxed);
-  const roleScope = input.role ? sql`(m.role=${input.role} or h.reviewed or exists (
+  const scopeFilter = input.role || input.hideTools ? sql`(${roleFilter(input, sql`m.role`)} or h.reviewed or exists (
     select from conversation_revision_observations o where o.revision_id=h.head_id))` : sql`true`;
-  const projectScope = input.projectId
-    ? sql`exists (select 1 from conversation_projects cp where cp.conversation_id=h.cid and cp.project_id=${input.projectId})`
-    : sql`true`;
-  const scopeFilter = sql`(${roleScope}) and (${projectScope})`;
   const semantic = input.mode === "hybrid"
     ? await semanticCandidates(input.q, Math.min(2000, Math.max(120,(input.offset + input.limit + 1) * 3)), scopeFilter)
     : undefined;
@@ -115,7 +119,7 @@ export async function searchMessages(input: SearchInput, forAnswer = false) {
       (row_number() over(partition by o.revision_id order by
         case o.category when 'inactive' then 0 when 'resolved' then 1 else 2 end,o.ordinal)-1)::int
       from matched_heads h join conversation_revision_observations o on o.revision_id=h.head_id`;
-  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId)}, lexical as (
+  const rows = await db.execute<Hit>(sql`with recursive ${searchHeads(input.conversationId, input.userId, input.projectId)}, lexical as (
       select k.id,${lexical.strength} as strength from ${currentSearchChunks} where ${scopeFilter} and ${lexical.match} ${candidateFilter}
     ), scores as (
       ${neighbors ? sql`select id,sum(weight)::float8 as score,bool_or(is_vector) as is_vector from (
@@ -159,7 +163,7 @@ export async function searchMessages(input: SearchInput, forAnswer = false) {
       ) and (${actual.match} or (sr.is_vector and strpos(a.content,sr.content)>0))
     ), hits as (
       select distinct on (cid,mid) * from sources
-      ${input.role ? sql`where role=${input.role}` : sql``}
+      where ${roleFilter(input, sql`role`)}
       order by cid,mid,score desc,chunk_index
     )
     select cid as "conversationId",title,provider,head_id as "revisionId",mid as "messageId",anchor as "messageOrdinal",

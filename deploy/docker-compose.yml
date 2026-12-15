@@ -79,6 +79,28 @@ services:
       - SETGID
       - SETUID
 
+  migrate:
+    image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
+    command: ["node", "dist/migrate.js"]
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}
+      ARCHIVE_RUNTIME_DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-}
+      APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
+      APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
+      TZ: ${TZ:-Asia/Shanghai}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
   app:
     image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
     build:
@@ -86,21 +108,23 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
-    command: ["sh", "-c", "node dist/migrate.js && node dist/index.js"]
+    command: ["node", "dist/index.js"]
     environment:
       NODE_ENV: production
       PORT: 8080
-      DATABASE_URL: postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}
+      DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
       APP_ALTERNATE_ORIGINS: ${APP_ALTERNATE_ORIGINS:-}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
       COOKIE_SECURE: "true"
       TRUST_PROXY: ${TRUST_PROXY:-false}
-      EXTENSION_ORIGINS: ${EXTENSION_ORIGINS:-chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi}
+      EXTENSION_ORIGINS: ${EXTENSION_ORIGINS:-chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi,chrome-extension://dingehbjbnhdplhkmhpidpkdaffmklkj}
       ALLOW_PRIVATE_NETWORK_TARGETS: ${ALLOW_PRIVATE_NETWORK_TARGETS:-false}
       IMPORT_INBOX: /data/imports/inbox
       IMPORT_PROCESSED: /data/imports/processed
       IMPORT_FAILED: /data/imports/failed
+      IMPORT_PROCESSED_RETENTION_DAYS: ${IMPORT_PROCESSED_RETENTION_DAYS:-30}
+      IMPORT_FAILED_RETENTION_DAYS: ${IMPORT_FAILED_RETENTION_DAYS:-30}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       BACKUP_DIR: /data/backups
       RESTORE_STAGING: /data/restores
@@ -115,13 +139,13 @@ services:
     volumes:
       - ${ARCHIVE_DATA_DIR:-./data}/imports:/data/imports
       - ${ARCHIVE_DATA_DIR:-./data}/restores:/data/restores
-      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups
+      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups:ro
       - ${ARCHIVE_DATA_DIR:-./data}/windows-sync-updates:/data/windows-sync-updates:ro
     ports:
       - "127.0.0.1:${ARCHIVE_PORT:-18080}:8080"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>{if(!r.ok)process.exit(1)})"]
       interval: 30s
@@ -143,12 +167,14 @@ services:
     command: ["node", "dist/worker.js"]
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}
+      DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
       IMPORT_INBOX: /data/imports/inbox
       IMPORT_PROCESSED: /data/imports/processed
       IMPORT_FAILED: /data/imports/failed
+      IMPORT_PROCESSED_RETENTION_DAYS: ${IMPORT_PROCESSED_RETENTION_DAYS:-30}
+      IMPORT_FAILED_RETENTION_DAYS: ${IMPORT_FAILED_RETENTION_DAYS:-30}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
       BACKUP_DIR: /data/backups
       RESTORE_STAGING: /data/restores

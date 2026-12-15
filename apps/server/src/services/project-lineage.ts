@@ -10,7 +10,7 @@ import { mainConversationFilter } from "./conversation-lineage.js";
 export function projectConversationMembershipQuery(projectId?: string) {
   return sql`
     with recursive project_ancestry as (
-      select assignment.project_id, source.id, source.provider,
+      select assignment.project_id, source.id, source.user_id, source.provider,
         source.parent_external_session_id,
         assignment.updated_at as assignment_updated_at,
         source.updated_at as conversation_updated_at
@@ -19,11 +19,12 @@ export function projectConversationMembershipQuery(projectId?: string) {
       where assignment.project_id is not null and source.deleted_at is null
         ${projectId ? sql`and assignment.project_id = ${projectId}` : sql``}
       union
-      select ancestry.project_id, parent.id, parent.provider,
+      select ancestry.project_id, parent.id, parent.user_id, parent.provider,
         parent.parent_external_session_id,
         ancestry.assignment_updated_at, ancestry.conversation_updated_at
       from project_ancestry ancestry
       join conversations parent on parent.provider = ancestry.provider
+        and parent.user_id is not distinct from ancestry.user_id
         and parent.external_session_id = ancestry.parent_external_session_id
         and parent.deleted_at is null
     )

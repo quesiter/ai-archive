@@ -6,6 +6,13 @@ import {
 } from "../src/services/operation-log.js";
 
 describe("operation log redaction", () => {
+  it("removes archive credentials from both log fields and unstructured text", () => {
+    const credentials = "archive_ro_private_1234567890 archive_session=private_1234567890 X-Archive-Signature: private_1234567890";
+    expect(redactLogText(credentials)).not.toContain("private_");
+    expect(normalizeLogMetadata({ pairingCode: "123456", nested: { signature: "abc" } }))
+      .toEqual({ pairingCode: "[REDACTED]", nested: { signature: "[REDACTED]" } });
+  });
+
   it("redacts bearer credentials and secret-looking key/value pairs", () => {
     const result = redactLogText(
       "Authorization: Bearer abcdefghijklmnopqrstuvwxyz api_key=sk-abcdefghijklmnop",

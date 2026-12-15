@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import { adapterDefinitions } from "../../lib/adapters/definitions";
+import { isSourceCleanupBuild, sourceCleanupName } from "../../lib/edition";
 import type { ExtensionSettings, ExtensionMessage } from "../../lib/messages";
 import type { OutboxSummary } from "../../lib/outbox";
 import "./style.css";
+import { CleanupQueue } from "./CleanupQueue";
 
 function queueError(item: OutboxSummary): string {
   if (item.authRevoked) return "设备授权已失效，请重新配对";
@@ -75,7 +77,7 @@ function Options() {
     return "诊断文件已导出。";
   }
   return <main>
-    <header><img src="/icon/48.png" width="40" height="40" alt="" /><div><h1>扩展设置</h1><span>{settings.deviceName ?? "设备待配对"}</span></div></header>
+    <header><img src="/icon/48.png" width="40" height="40" alt="" /><div><h1>{isSourceCleanupBuild ? sourceCleanupName : "扩展设置"}</h1><span>{settings.deviceName ?? "设备待配对"}</span></div></header>
     <section><h2>站点权限</h2>
       {adapterDefinitions.map(({ provider, hosts }) => {
         const origins = hosts.map(host => `https://${host}/*`);
@@ -95,10 +97,10 @@ function Options() {
             return paused ? "已恢复本站采集。" : "已暂停本站采集。";
           })}>{paused ? "恢复采集" : "暂停采集"}</button></div></div>;
       })}
-      <label><input type="checkbox" checked={settings.showFloatingIndicator !== false} onChange={event => {
+      {!isSourceCleanupBuild && <label><input type="checkbox" checked={settings.showFloatingIndicator !== false} onChange={event => {
         const showFloatingIndicator = event.currentTarget.checked;
         void action(async () => { await browser.storage.local.set({ showFloatingIndicator }); return "浮窗设置已保存。"; });
-      }}/> 在站点显示采集浮窗</label>
+      }}/> 在站点显示采集浮窗</label>}
     </section>
     <section><div className="section-title"><h2>待上传 · {items.length}</h2><button disabled={busy || !items.length || !settings.deviceId} onClick={() => void retry({ type: "retryAllOutbox" })}>全部重试</button></div>
       {items.map(item => <div className="row" key={item.id}><div><strong>{providerLabels[item.provider]} · {item.title}</strong><small>{queueError(item)} · 已尝试 {item.attempts} 次</small></div><div className="actions"><button disabled={busy || !settings.deviceId} onClick={() => void retry({ type: "retryOutboxItem", id: item.id })}>重试</button><button disabled={busy} onClick={() => setRemoving(item)}>移除</button></div></div>)}
@@ -119,4 +121,4 @@ function Options() {
   </main>;
 }
 
-createRoot(document.getElementById("root")!).render(<Options />);
+createRoot(document.getElementById("root")!).render(location.hash === "#queue" && !isSourceCleanupBuild ? <CleanupQueue /> : <Options />);

@@ -4,6 +4,10 @@ dist/
 .output/
 .wxt/
 .env
+**/.env.local
+**/.env.production
+*.dump
+*.dump.sha256
 *.log
 *_Conflict.*
 *.tsbuildinfo

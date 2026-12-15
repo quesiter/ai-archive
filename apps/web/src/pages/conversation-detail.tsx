@@ -1,21 +1,20 @@
 import { ArchiveMarkdown, CodeBlock } from "../transcript-markdown.js";
-import { useMessageHighlight } from "../use-message-highlight.js";
+import { revealMessage, useMessageHighlight } from "../use-message-highlight.js";
 import { MessageResults } from "../message-search.js";
-import { useDialogs } from "../dialogs.js";
-import type { ArchivedSegment, ArchivedMessage, ConversationDetailResponse, ProjectOption, Tag } from "../api-types.js";
+import { ConversationManagement } from "../conversation-management.js";
+import type { ArchivedSegment, ArchivedMessage, ConversationDetailResponse } from "../api-types.js";
 import { ConversationEvidence } from "../conversation-evidence.js";
 import { CodexProcessRange } from "../codex-process-range.js";
 import { conversationMessageQuery, conversationPageSearch, fallbackMessagePagination, messageTargetOrdinal, conversationTargetInEvidence, targetIndex } from "../conversation-pagination.js";
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
 import { providerLabels, stripInternalConversationMetadata } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
-import { api, jsonBody } from "../api.js";
+import { api } from "../api.js";
 import { sourceDeviceLabel } from "../source-device.js";
 import { ConversationArchiveSummary, conversationMessageAnchor, withoutLegacyRevision } from "../conversation-archive.js";
 import { ConversationParentLink, ConversationSubagents } from "../conversation-lineage.js";
-import { SearchableSelect } from "../searchable-select.js";
-import { errorText, useLoad, Loading, ErrorBanner, Pagination, PageHeader, statusLabel, captureModeLabels, triggerReasonLabels, formatTaskTime, ExportLinks, safeExternalHref, splitSystemContext } from "../shared-ui.js";
+import { useLoad, Loading, ErrorBanner, Pagination, PageHeader, statusLabel, captureModeLabels, triggerReasonLabels, formatTaskTime, safeExternalHref, splitSystemContext } from "../shared-ui.js";
 
 export function speakerLabel(message: Pick<ArchivedMessage, "role" | "model">): string {
   switch (message.role) {
@@ -92,150 +91,95 @@ function prepareTranscript(data: ConversationDetailResponse) {
 }
 
 export function ConversationDetail() {
-  const dialogs = useDialogs();
   const { id } = useParams();
+  return <ConversationReader key={id} id={id!} />;
+}
+
+function ConversationReader({ id }: { id: string }) {
   const navigate = useNavigate();
   const location = useLocation();
   const legacyLocation = withoutLegacyRevision(location);
   const messageQuery = conversationMessageQuery(location.search, legacyLocation ? "" : location.hash);
   const state = useLoad(() => api<ConversationDetailResponse>(`/api/v1/conversations/${id}?${messageQuery}`), [id, messageQuery]);
-  const projectsState = useLoad(() => api<ProjectOption[]>("/api/v1/projects/options"), [], "/api/v1/projects/options");
-  const [actionError, setActionError] = useState("");
+  const transcript = useRef<HTMLElement>(null);
+  const [turn, setTurn] = useState<{
+    fromKey: string; pathname: string; search: string; previous: ConversationDetailResponse; forward: boolean;
+  } | null>(null);
+  // Keep just the page that the reader is leaving, and only for this exact navigation.
+  const pendingPage = turn?.pathname === location.pathname && turn.search === location.search ? turn : null;
+  const visiblePage = state.data ?? pendingPage?.previous;
+  useLayoutEffect(() => {
+    if (!turn || turn.fromKey === location.key) return;
+    if (!pendingPage) { setTurn(null); return; }
+    if (!state.data) return;
+    const section = transcript.current;
+    const edge = turn.forward ? section?.firstElementChild : section?.lastElementChild;
+    if (section && edge instanceof HTMLElement) {
+      section.focus({ preventScroll: true });
+      edge.scrollIntoView?.({ block: turn.forward ? "start" : "end" });
+    }
+    setTurn(null);
+  }, [turn, location.key, pendingPage, state.data]);
+  const [managementLoaded, setManagementLoaded] = useState(false);
+  const readerParams = new URLSearchParams(location.search);
+  const { conversationListSearch, conversationListAnchor, cursorTrail } = location.state ?? {};
+  const listLink = { pathname: "/conversations", search: typeof conversationListSearch === "string" ? conversationListSearch : "" };
+  const listState = { conversationListAnchor, cursorTrail };
+  const backLink = <Link className="ghost small back-link" to={listLink} state={listState}>← 返回会话列表</Link>;
 
   const evidenceOffset = targetIndex(location.search, "evidence");
   const presentationOrdinal = targetIndex(location.search, "presentation");
   const targetOrdinal = messageTargetOrdinal(location.hash);
-  const query = new URLSearchParams(location.search).get("q") ?? "";
+  const query = readerParams.get("q") ?? "";
   const transcriptAnchor = presentationOrdinal !== undefined ? `presented-${presentationOrdinal}`
     : targetOrdinal !== undefined ? `message-${targetOrdinal}` : "";
   useEffect(() => {
-    if (legacyLocation || state.loading || !transcriptAnchor) return;
+    if (legacyLocation || !state.data || !transcriptAnchor) return;
     const frame = requestAnimationFrame(() => {
       const target = document.getElementById(transcriptAnchor);
-      for (let parent = target; parent; parent = parent.parentElement) {
-        if (parent instanceof HTMLDetailsElement) parent.open = true;
-      }
-      target?.scrollIntoView({ block: "center" });
+      if (target) revealMessage(target, query);
     });
     return () => cancelAnimationFrame(frame);
-  }, [Boolean(legacyLocation), state.loading, state.data, transcriptAnchor]);
+    // Refreshing tags or the project should never pull the reader back to the initial hit.
+  }, [id, Boolean(legacyLocation), Boolean(state.data), transcriptAnchor, query]);
   useMessageHighlight(transcriptAnchor, query, state.data);
 
-  async function assignProject(projectId: string): Promise<void> {
-    setActionError("");
-    try {
-      await api(`/api/v1/conversations/${id}/project`, {
-        method: "PUT",
-        ...jsonBody({ projectId: projectId || null, mode: "lock" }),
-      });
-      state.reload();
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    }
-  }
-
-  async function releaseProjectLock(): Promise<void> {
-    setActionError("");
-    try {
-      await api(`/api/v1/conversations/${id}/project`, {
-        method: "PUT",
-        ...jsonBody({
-          projectId: data.projectAssignment?.projectId ?? null,
-          mode: "auto",
-        }),
-      });
-      state.reload();
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    }
-  }
-
-  async function addConversationTag(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    setActionError("");
-    try {
-      await api(`/api/v1/conversations/${id}/tags`, {
-        method: "POST",
-        ...jsonBody({ name: form.get("name"), lockedByUser: true }),
-      });
-      formElement.reset();
-      state.reload();
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    }
-  }
-
-  async function toggleConversationTag(tag: Tag) {
-    setActionError("");
-    try {
-      await api(`/api/v1/conversations/${id}/tags/${tag.id}`, {
-        method: "PATCH",
-        ...jsonBody({ lockedByUser: !tag.lockedByUser }),
-      });
-      state.reload();
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    }
-  }
-
-  async function removeConversationTag(tag: Tag) {
-    setActionError("");
-    try {
-      await api(`/api/v1/conversations/${id}/tags/${tag.id}`, { method: "DELETE" });
-      state.reload();
-    } catch (reason) {
-      setActionError(reason instanceof Error ? reason.message : String(reason));
-    }
-  }
-
-  async function removeConversation(): Promise<void> {
-    if (!await dialogs.confirm("确认将这个会话移入回收站？30 天内可以恢复。", "移入回收站", true)) return;
-    await api(`/api/v1/conversations/${id}`, { method: "DELETE" });
-    navigate("/conversations");
-  }
-
-  const prepared = useMemo(() => state.data ? prepareTranscript(state.data) : null, [state.data]);
-  const readerParams = new URLSearchParams(location.search);
+  const prepared = useMemo(() => visiblePage ? prepareTranscript(visiblePage) : null, [visiblePage]);
   const reader = readerParams.get("reader") ?? "";
   const find = readerParams.get("find") ?? "";
   function setReader(mode: string, query = "") {
     const params = new URLSearchParams(location.search);
-    params.delete("presentation");
-    params.delete("evidence");
-    params.delete("q");
+    for (const name of ["presentation", "evidence", "source", "q", "resultOffset", "showTools"]) params.delete(name);
     if (mode) params.set("reader", mode); else params.delete("reader");
     if (query) params.set("find", query); else params.delete("find");
-    navigate({ pathname: location.pathname, search: params.toString(), hash: "" });
+    navigate({ pathname: location.pathname, search: params.toString(), hash: "" }, { state: location.state });
   }
 
-  if (legacyLocation) return <Navigate to={legacyLocation} replace />;
-  if (state.loading) return <Loading />;
-  if (state.error) return <ErrorBanner message={state.error} />;
-  const data = state.data!;
+  if (legacyLocation) return <Navigate to={legacyLocation} state={location.state} replace />;
+  if (state.loading && !visiblePage) return <Loading />;
+  const error = state.error && <>
+    <ErrorBanner message={pendingPage ? `翻页失败，仍显示原页。${state.error}` : state.data ? `会话刷新失败，当前显示上次读取的内容。${state.error}` : state.error} />
+    <button type="button" className="secondary small" onClick={state.reload}>重新加载会话</button>
+  </>;
+  if (!visiblePage) return <>{backLink}{error}</>;
+  const data = visiblePage;
   const { displayMessages, items } = prepared!;
   const archive = data.selectedRevision;
   const pagination = data.messagePagination ?? fallbackMessagePagination(data.messages.length);
   const searchQuery = query;
   const anchoredMessages = data.processTarget ? [...data.messages, data.processTarget] : data.messages;
-  const evidenceTarget = conversationTargetInEvidence(anchoredMessages, targetOrdinal, searchQuery) ? targetOrdinal : undefined;
+  const evidenceTarget = readerParams.get("source") !== "transcript" && conversationTargetInEvidence(anchoredMessages, targetOrdinal, searchQuery) ? targetOrdinal : undefined;
   function changeMessageOffset(offset: number): void {
-    navigate({ pathname: location.pathname, search: conversationPageSearch(location.search, offset), hash: "" });
+    const search = conversationPageSearch(location.search, offset);
+    if (search === location.search && state.error) { state.reload(); return; }
+    setTurn({ fromKey: location.key, pathname: location.pathname, search, previous: data, forward: offset > pagination.offset });
+    navigate({ pathname: location.pathname, search, hash: "" }, { state: location.state, replace: !!pendingPage });
   }
   const archiveReview = data.archiveReview;
   const countLabel = data.processRanges
     ? `正文分段（共 ${archive?.messageCount ?? pagination.total} 条原始消息）`
     : undefined;
-  const projectOptions = (projectsState.data ?? [])
-    .filter((project) => !project.archived || project.id === data.projectAssignment?.projectId)
-    .map((project) => ({
-      value: project.id,
-      label: `${project.name}${project.archived ? "（已归档）" : ""}`,
-    }));
-  const assignedProject = data.projectAssignment?.projectId
-    ? projectsState.data?.find((project) => project.id === data.projectAssignment?.projectId)
-    : null;
+  const assignedProject = data.projectAssignment;
   function transcriptId(message: ArchivedMessage) {
     return presentationOrdinal === message.ordinal ? `presented-${message.ordinal}` : conversationMessageAnchor(message);
   }
@@ -245,66 +189,27 @@ export function ConversationDetail() {
       <div className="message-segments">{message.segments.map((segment, i) => renderPreparedSegment(segment, segment.id ?? `${message.id}-process-${i}`))}</div>
     </details>;
   }
-  const canonicalUrl = safeExternalHref(data.conversation.canonicalUrl);
   return <>
     <div className="detail-top-nav">
-      <Link className="ghost small back-link" to="/conversations">← 返回会话列表</Link>
-      {assignedProject && (
-        <Link className="pill detail-project-pill" to={`/conversations?projectId=${assignedProject.id}`}>
-          项目：{assignedProject.name} ↗
+      {backLink}
+      {assignedProject?.projectId && assignedProject.projectName && (
+        <Link className="pill detail-project-pill" to={`/conversations?projectId=${assignedProject.projectId}`}>
+          项目：{assignedProject.projectName} ↗
         </Link>
       )}
     </div>
     <ConversationParentLink parent={data.parentConversation ?? null} />
     <PageHeader title={data.conversation.title || "未命名会话"} subtitle={`${providerLabels[data.conversation.provider as Provider]} · ${data.conversation.externalSessionId}`} />
-    <ErrorBanner message={actionError} />
+    {(!pendingPage || !pendingPage.forward) && error}
+    {pendingPage && state.loading && <span role="status" className="visually-hidden">正在加载{pendingPage.forward ? "下一页" : "上一页"}会话正文</span>}
+    {state.refreshing && <p role="status" className="muted">正在刷新会话…</p>}
     <ConversationSubagents key={id} conversations={data.childConversations ?? []} formatTime={formatTaskTime} />
-    <details className="panel reader-metadata"><summary>归档信息与管理</summary>
-      <div className="button-group"><ExportLinks path={`/api/v1/conversations/${id}/export`} />
-        {canonicalUrl && <a className="button-link" href={canonicalUrl} target="_blank" rel="noopener noreferrer">打开原会话</a>}
-        <button className="danger" onClick={() => void removeConversation().catch(reason => setActionError(errorText(reason)))}>移入回收站</button></div>
-    <div className="toolbar conversation-detail-toolbar"><div className="detail-project-picker"><span>项目（选择后人工锁定）</span><SearchableSelect ariaLabel="选择所属项目" disabled={projectsState.loading} value={data.projectAssignment?.projectId ?? ""} onChange={(nextProjectId) => void assignProject(nextProjectId)} options={projectOptions} emptyLabel="待归类" placeholder="搜索项目…" /></div>{data.projectAssignment?.lockedByUser ? <><span className="pill complete">人工锁定</span><button className="secondary small" onClick={() => void releaseProjectLock()}>交还 AI 调整</button></> : <span className="pill">AI 可动态调整</span>}</div>
-    <section className="panel conversation-tags-panel">
-      <div className="section-title-row">
-        <div><h2>标签</h2><p className="panel-subtitle">人工标签默认锁定；自动整理不会覆盖人工或已锁定关联。</p></div>
-        <form className="inline-form" onSubmit={addConversationTag}>
-          <input name="name" aria-label="新增标签" placeholder="新增标签" required />
-          <button>添加</button>
-        </form>
-      </div>
-      <div className="conversation-tag-editor">
-        {(data.tags ?? []).map((tag: Tag) => {
-          const sourceInfo = tag.source === "manual" ? "人工添加" : `AI 置信度 ${typeof tag.confidence === "number" ? Math.round(tag.confidence * 100) + "%" : "未知"}`;
-          return (
-            <span
-              className={`tag-editor-chip ${tag.lockedByUser ? "locked" : ""}`}
-              key={tag.id}
-              title={`${sourceInfo}${tag.lockedByUser ? " · 已人工固定" : " · AI 可调整"}`}
-            >
-              <Link to={`/conversations?tagIds=${tag.id}`}>{tag.name}</Link>
-              <button
-                type="button"
-                className="ghost small tag-chip-lock"
-                aria-label={tag.lockedByUser ? "交还 AI 管理" : "人工固定"}
-                title={tag.lockedByUser ? "已人工固定（点击交还 AI 管理）" : "点击人工固定"}
-                onClick={() => void toggleConversationTag(tag)}
-              >
-                {tag.lockedByUser ? "🔒" : "🔓"}
-              </button>
-              <button
-                type="button"
-                className="ghost small tag-chip-remove"
-                aria-label={`移除标签 ${tag.name}`}
-                onClick={() => void removeConversationTag(tag)}
-              >
-                ×
-              </button>
-            </span>
-          );
-        })}
-        {!data.tags?.length && <span className="muted">暂无标签</span>}
-      </div>
-    </section>
+    <details className="panel reader-metadata" onToggle={event => {
+      if (event.currentTarget.open) setManagementLoaded(true);
+    }}>
+      <summary>归档信息与管理</summary>
+      {managementLoaded && <ConversationManagement key={data.conversation.id} data={data} disabled={state.loading || state.refreshing || Boolean(state.error)}
+        reload={state.reload} onDeleted={() => navigate(listLink, { replace: true, state: listState })} />}
     {archive && <ConversationArchiveSummary
       messageCount={archive.messageCount ?? data.messages.length}
       capturedAt={formatTaskTime(archive.capturedAt)}
@@ -329,8 +234,8 @@ export function ConversationDetail() {
     </div>
     {["find", "outline", "questions"].includes(reader) ? <MessageResults key={`${id}:${reader}:${find}`} conversationId={id}
       role={reader === "questions" ? "user" : undefined} query={reader === "find" ? find : ""} /> : <>
-    <Pagination pagination={pagination} countLabel={countLabel} onOffsetChange={changeMessageOffset} />
-    <section className="transcript">{items.map((item, index) => {
+    <Pagination pagination={pagination} loading={state.loading} countLabel={countLabel} onOffsetChange={changeMessageOffset} />
+    <section className="transcript" tabIndex={-1} ref={transcript} aria-label="会话正文" aria-busy={state.loading}>{items.map((item, index) => {
       if ("range" in item) {
         const { first, last } = item.range;
         const target = data.processTarget;
@@ -371,8 +276,9 @@ export function ConversationDetail() {
         </details>}
       </article>;
     })}</section>
-    <Pagination pagination={pagination} countLabel={countLabel} onOffsetChange={changeMessageOffset} />
-    <ConversationEvidence key={id} conversationId={id!} revisionId={archive?.id} targetOrdinal={evidenceTarget} targetEvidenceOffset={evidenceOffset} searchQuery={searchQuery} primaryMessageOrdinals={data.messages.map(message => message.storedOrdinal ?? message.ordinal)} primaryProcessRanges={data.processRanges} renderSegment={renderSegment} speakerLabel={speakerLabel} />
+    {pendingPage?.forward && error}
+    <Pagination pagination={pagination} loading={state.loading} countLabel={countLabel} onOffsetChange={changeMessageOffset} />
+    <ConversationEvidence key={id} conversationId={id} revisionId={archive?.id} targetOrdinal={evidenceTarget} targetEvidenceOffset={evidenceOffset} searchQuery={searchQuery} primaryMessageOrdinals={data.messages.map(message => message.storedOrdinal ?? message.ordinal)} primaryProcessRanges={data.processRanges} renderSegment={renderSegment} speakerLabel={speakerLabel} />
   </>}
   </>;
 }

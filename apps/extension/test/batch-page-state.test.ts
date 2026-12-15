@@ -13,6 +13,12 @@ describe("batch source-page failures", () => {
   it.each(["Too many requests", "Verify you are human", "登录已过期，请重新登录", "Unable to load conversation 123", "Unusual activity detected", "账户异常"])("pauses a shared browser problem: %s", text => {
     expect(classifyBatchNotice(text)?.outcome).toBe("attention");
   });
+  it("detects the inline temporary limit even without a toast", () => {
+    document.body.innerHTML = '<main><div><div>由于受到临时限制，此聊天暂时无法加载。请稍后重试。</div><button disabled>再试一次</button></div></main>';
+    expect(readBatchPageIssue(document)?.outcome).toBe("attention");
+    document.querySelector("main")!.setAttribute("data-message-id", "message");
+    expect(readBatchPageIssue(document)).toBeUndefined();
+  });
   it("ignores error phrases in conversation messages and hidden notices", () => {
     document.body.innerHTML = '<article data-testid="conversation-turn-4"><h2>Conversation not found</h2><div role="alert">Too many requests</div></article><div role="alert" hidden>请重新登录</div><div role="alert" style="display:none">对话不存在</div>';
     expect(readBatchPageIssue(document)).toBeUndefined();

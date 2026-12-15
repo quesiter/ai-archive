@@ -1,8 +1,9 @@
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { JSONParser } from "@streamparser/json";
 import { BACKUP_FORMAT, NDJSON_BACKUP_FORMAT, MAX_BACKUP_COMPRESSED_BYTES, MAX_BACKUP_UNCOMPRESSED_BYTES,
-  MAX_BACKUP_ROWS_PER_TABLE, tableSpecs, type BackupRow } from "./backup.js";
+  MAX_BACKUP_ROWS_PER_TABLE, MAX_RECORD_BYTES, tableSpecs, type BackupRow } from "./backup.js";
 
 export interface BackupHeader {
   format: string;
@@ -15,7 +16,6 @@ export interface BackupHeader {
 const allowed = new Set([...tableSpecs.map(s => s.key), "knowledgeItems", "knowledge_items"]);
 const isRow = (value: unknown): value is BackupRow => Boolean(value && typeof value === "object" && !Array.isArray(value));
 const validTable = (value: unknown): value is string => typeof value === "string" && allowed.has(value);
-const MAX_RECORD_BYTES = 64 * 1024 * 1024;
 
 async function* decodedBackup(source: Readable, filename: string) {
   const iterator = source[Symbol.asyncIterator]();
@@ -39,7 +39,11 @@ async function* decodedBackup(source: Readable, filename: string) {
     }
     const compressed = filename.toLowerCase().endsWith(".gz") || (prefix[0] === 0x1f && prefix[1] === 0x8b);
     const input = Readable.from(boundedInput(), { objectMode: false });
-    const decoded = compressed ? input.compose(createGunzip()) : input;
+    const gunzip = compressed ? createGunzip() : null;
+    const decoded = gunzip ?? input;
+    // Keep the decompressor's error listener attached through teardown. A rejected
+    // row can end iteration while zlib is still producing the next chunk.
+    const pump = gunzip ? pipeline(input, gunzip).catch((error: unknown) => error) : undefined;
     let size = 0;
     try {
       for await (const chunk of decoded) {
@@ -48,7 +52,13 @@ async function* decodedBackup(source: Readable, filename: string) {
         if (size > MAX_BACKUP_UNCOMPRESSED_BYTES) throw new Error("Backup expands beyond the allowed size");
         for (let i = 0; i < bytes.length; i += 65_536) yield bytes.subarray(i, i + 65_536);
       }
-    } finally { decoded.destroy(); input.destroy(); }
+      const failure = await pump;
+      if (failure) throw failure;
+    } finally {
+      decoded.destroy();
+      input.destroy();
+      await pump;
+    }
   } finally { await iterator.return?.(); }
 }
 

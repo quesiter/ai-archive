@@ -1,8 +1,8 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { link, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { measureImportStorage } from "../src/services/project-storage.js";
+import { measureImportStorage, measureStorageGroups, totalUsage } from "../src/services/project-storage.js";
 
 const temporaryPaths: string[] = [];
 
@@ -11,6 +11,20 @@ afterEach(async () => {
 });
 
 describe("project storage", () => {
+  it("counts nested backup roots and hard-linked copies once", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ai-archive-storage-"));
+    temporaryPaths.push(root);
+    const backups = join(root, "backups");
+    await mkdir(backups);
+    await writeFile(join(root, "import.zip"), "123");
+    await writeFile(join(backups, "daily"), "12345");
+    await link(join(backups, "daily"), join(backups, "weekly"));
+    const usage = await measureStorageGroups({ root, backups, duplicate: backups });
+    expect(usage.root.bytes).toBe(3);
+    expect(usage.backups.bytes).toBe(5);
+    expect(totalUsage(...Object.values(usage))).toEqual({ bytes: 8, files: 2, incomplete: false });
+  });
+
   it("counts only actual files below the configured import directories", async () => {
     const root = await mkdtemp(join(tmpdir(), "ai-archive-storage-"));
     temporaryPaths.push(root);

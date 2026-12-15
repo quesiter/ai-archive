@@ -332,7 +332,7 @@ export default function App() {
         <Route path="/classification" element={<Navigate to="/projects" replace />} />
         <Route path="/reports" element={<Reports />} />
         <Route path="/reports/:id" element={<ReportDetail />} />
-        <Route path="/imports" element={<Imports />} />
+        <Route path="/imports" element={<Imports canCleanup={currentUser?.role === "admin"} />} />
         <Route path="/devices" element={<Devices />} />
         <Route path="/users" element={currentUser?.role === "admin" ? <Users /> : <Navigate to="/" replace />} />
         <Route path="/logs" element={currentUser?.role === "admin" ? <Logs /> : <Navigate to="/" replace />} />

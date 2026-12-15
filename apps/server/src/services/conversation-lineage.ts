@@ -6,22 +6,25 @@ import { conversations } from "../schema.js";
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 export function parentLineageValidationQuery(input: {
+  conversationId: string;
   provider: CapturePayloadV1["provider"];
   sessionId: string;
   parentSessionId: string;
 }) {
   return sql`
     with recursive ancestry as (
-      select external_session_id, parent_external_session_id,
+      select user_id, external_session_id, parent_external_session_id,
         array[external_session_id]::text[] as path, false as cycle
       from conversations
       where provider = ${input.provider} and external_session_id = ${input.parentSessionId}
+        and user_id is not distinct from (select user_id from conversations where id = ${input.conversationId})
       union all
-      select parent.external_session_id, parent.parent_external_session_id,
+      select parent.user_id, parent.external_session_id, parent.parent_external_session_id,
         ancestry.path || parent.external_session_id,
         parent.external_session_id = any(ancestry.path)
       from ancestry
       join conversations parent on parent.provider = ${input.provider}
+        and parent.user_id is not distinct from ancestry.user_id
         and parent.external_session_id = ancestry.parent_external_session_id
       where not ancestry.cycle
     )
@@ -44,7 +47,7 @@ export async function persistConversationParent(
   // both validate against the pre-update graph. Missing parents are allowed.
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`conversation-lineage:${payload.provider}`}, 0))`);
   const [invalid] = await tx.execute<{ invalid: boolean }>(
-    parentLineageValidationQuery({ ...payload, parentSessionId }),
+    parentLineageValidationQuery({ ...payload, parentSessionId, conversationId }),
   );
   if (invalid) return;
   await tx.update(conversations).set({ parentExternalSessionId: parentSessionId })
@@ -65,6 +68,7 @@ export function conversationChildCount() {
   return sql<number>`(
     select count(*)::int from conversations child
     where child.provider = ${sql.identifier("conversations")}.${sql.identifier("provider")}
+      and child.user_id is not distinct from ${sql.identifier("conversations")}.${sql.identifier("user_id")}
       and child.parent_external_session_id = ${sql.identifier("conversations")}.${sql.identifier("external_session_id")}
       and child.id <> ${sql.identifier("conversations")}.${sql.identifier("id")}
       and child.deleted_at is null
@@ -75,12 +79,13 @@ export function conversationChildCount() {
 export function ancestorConversationQuery(ids: readonly string[]) {
   return sql`
     with recursive ancestry as (
-      select id, provider, parent_external_session_id from conversations
+      select id, user_id, provider, parent_external_session_id from conversations
       where ${inArray(conversations.id, [...ids])} and deleted_at is null
       union
-      select parent.id, parent.provider, parent.parent_external_session_id
+      select parent.id, parent.user_id, parent.provider, parent.parent_external_session_id
       from ancestry
       join conversations parent on parent.provider = ancestry.provider
+        and parent.user_id is not distinct from ancestry.user_id
         and parent.external_session_id = ancestry.parent_external_session_id
         and parent.deleted_at is null
     )
@@ -95,6 +100,7 @@ export async function includeConversationAncestors(ids: readonly string[]): Prom
 }
 
 export async function loadConversationLineage(conversation: typeof conversations.$inferSelect) {
+  const sameOwner = conversation.userId ? eq(conversations.userId, conversation.userId) : isNull(conversations.userId);
   const [parentConversation] = conversation.parentExternalSessionId &&
     conversation.parentExternalSessionId !== conversation.externalSessionId
     ? await db.select({
@@ -102,6 +108,7 @@ export async function loadConversationLineage(conversation: typeof conversations
         title: conversations.title,
         externalSessionId: conversations.externalSessionId,
       }).from(conversations).where(and(
+        sameOwner,
         eq(conversations.provider, conversation.provider),
         eq(conversations.externalSessionId, conversation.parentExternalSessionId),
         isNull(conversations.deletedAt),
@@ -118,6 +125,7 @@ export async function loadConversationLineage(conversation: typeof conversations
       where summary.conversation_id = ${sql.identifier("conversations")}.id
     ), 0)::int`,
   }).from(conversations).where(and(
+    sameOwner,
     eq(conversations.provider, conversation.provider),
     eq(conversations.parentExternalSessionId, conversation.externalSessionId),
     sql`${conversations.id} <> ${conversation.id}`,

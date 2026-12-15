@@ -144,10 +144,30 @@ const SearchArchiveArgs = z.object({
 });
 
 const ConversationMessagesArgs = z.object({
-  conversationId: z.string().uuid(),
+  conversationId: z.guid(),
   offset: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(100).default(40),
 });
+
+export async function readConversationMessages(fetchJson: ArchiveFetchFn, rawArgs: unknown) {
+  const { conversationId, offset, limit } = ConversationMessagesArgs.parse(rawArgs);
+  const { conversation, messages, messagePagination } = await fetchJson<{
+    conversation: { id: string; title: string | null; provider: string };
+    messagePagination: { total: number; offset: number };
+    messages: unknown[];
+  }>(`/api/v1/conversations/${conversationId}?messageOffset=${offset}&messageLimit=${limit}`);
+  return {
+    id: conversation.id,
+    title: conversation.title,
+    provider: conversation.provider,
+    totalMessages: messagePagination.total,
+    offset,
+    limit,
+    // The web detail endpoint clamps an out-of-range offset to its last page.
+    // A caller iterating by offset needs an empty page, not duplicate messages.
+    messages: offset >= messagePagination.total ? [] : messages,
+  };
+}
 
 const ListProjectsArgs = z.object({
   q: z.string().trim().max(200).optional(),
@@ -192,26 +212,8 @@ async function executeMcpTool(
       if (args.role) qs.set("role", args.role);
       return fetchJson(`/api/v1/search/messages?${qs.toString()}`);
     }
-    case "get_conversation_messages": {
-      const args = ConversationMessagesArgs.parse(rawArgs);
-      const detail = await fetchJson<{
-        id: string;
-        title: string;
-        provider: string;
-        messages?: Array<unknown>;
-      }>(`/api/v1/conversations/${args.conversationId}`);
-      const allMessages = Array.isArray(detail.messages) ? detail.messages : [];
-      const slice = allMessages.slice(args.offset, args.offset + args.limit);
-      return {
-        id: detail.id,
-        title: detail.title,
-        provider: detail.provider,
-        totalMessages: allMessages.length,
-        offset: args.offset,
-        limit: args.limit,
-        messages: slice,
-      };
-    }
+    case "get_conversation_messages":
+      return readConversationMessages(fetchJson, rawArgs);
     case "list_projects": {
       const args = ListProjectsArgs.parse(rawArgs);
       const qs = new URLSearchParams({
@@ -273,7 +275,7 @@ export async function handleMcpJsonRpcRequest(
           instructions: ARCHIVE_REPLY_LANGUAGE,
           serverInfo: {
             name: "zhiyan-archive-mcp",
-            version: "2.7.6",
+            version: "2.8.0",
           },
         },
       };

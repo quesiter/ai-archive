@@ -1108,6 +1108,7 @@ function accumulatedSnapshot(input: {
         invalidatedByCapture: { capturedAt: input.incoming.capturedAt, reason: newBranch ? "new_branch" : "order_changed" } };
     }
   }
+  let branchProof: CaptureReceipt["branchProof"];
   if (evidence.sourceReview) {
     const reviewed = projectSourceReview({ sessionId: snapshot.sessionId, provider: snapshot.provider,
       sourceReview: evidence.sourceReview, primaryMessages: snapshot.messages,
@@ -1128,6 +1129,20 @@ function accumulatedSnapshot(input: {
       // Capturing every available body and finishing source generation are
       // separate facts. Unsupported content still prevents complete capture.
       snapshot.completeness = nativeCaptureCompleteness(input.incoming);
+      // Prove only the exact ordered projection selected by the fresh native
+      // chain. The physical archive (including edits) remains the append base.
+      const inactive = reviewed.inactiveMessages;
+      if (freshFullObservation && sourceComplete && nativeReview.captureComplete &&
+          input.incoming.triggerReason === "manual_retry" && inactive.length &&
+          inactive.length + observed.length === snapshot.messages.length &&
+          observed.length === reviewed.projectedMessages.length && observed.every((message, index) =>
+            sourceReviewBodyHash(message) === sourceReviewBodyHash(reviewed.projectedMessages[index]!))) {
+        const tuple = (m: CaptureMessage) => [m.externalMessageId, m.role,
+          m.segments.map(s => [s.type, s.content.replace(/\r+\n/g, "\n"), s.href ?? null, s.language ?? null])];
+        branchProof = { version: 2, sessionId: input.incoming.sessionId, capturedAt: input.incoming.capturedAt,
+          inactiveCount: inactive.length, digest: createHash("sha256")
+            .update(JSON.stringify(reviewed.projectedMessages.map(tuple))).digest("hex") };
+      }
     } else if (completeReviewedContinuation) {
       // The source can cover the reviewed active branch plus a new tail while
       // intentionally omitting retained inactive edits. This proves archive
@@ -1142,7 +1157,7 @@ function accumulatedSnapshot(input: {
       }
     }
   }
-  return { snapshot, evidence, sourceMatchesArchive,
+  return { snapshot, evidence, sourceMatchesArchive, branchProof,
     bodyChanged: !input.existing || !storedBodiesEqual(input.existing.messages, snapshot.messages) };
 }
 
@@ -1502,6 +1517,9 @@ export async function ingestCapture(rawPayload: unknown, deviceId: string | null
         revisionIdentityFromSnapshotHash(merged.snapshot, legacySnapshotHash(merged.snapshot)))) &&
       JSON.stringify(merged.evidence) === JSON.stringify(previousEvidence));
     const receipt = captureReceipt({ conversationId, revision, source, sourceMessageCount: source.messages.length, sourceMatchesArchive: merged.sourceMatchesArchive, unchanged });
+    if (merged.branchProof && revision.completeness === "complete" &&
+        revision.messageCount === source.messages.length + merged.branchProof.inactiveCount &&
+        revision.presentationMessageCount === source.messages.length) receipt.branchProof = merged.branchProof;
     await insertCaptureRun(tx, {
       deviceId, provider: payload.provider, sessionId: payload.sessionId, idempotencyKey,
       requestHash, receipt, snapshotHash: revision.snapshotHash,

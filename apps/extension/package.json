@@ -1,11 +1,12 @@
 {
   "name": "@ai-archive/extension",
-  "version": "2.7.6",
+  "version": "2.8.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
+    "build:source-cleanup": "wxt build --mode source-cleanup",
     "zip": "wxt zip",
     "prepare": "wxt prepare",
     "typecheck": "wxt prepare && tsc -p tsconfig.json --noEmit",

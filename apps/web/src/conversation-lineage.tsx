@@ -16,13 +16,15 @@ export type ChildConversation = RelatedConversation & {
 export function ConversationSubagentLink({
   conversationId,
   childCount,
+  state,
 }: {
   conversationId: string;
   childCount: number;
+  state?: unknown;
 }) {
   if (!(childCount > 0)) return null;
   return (
-    <Link className="conversation-subagent-link" to={`/conversations/${conversationId}#subagents`}>
+    <Link className="conversation-subagent-link" to={`/conversations/${conversationId}#subagents`} state={state}>
       {childCount} 个子代理 <span aria-hidden="true">↗</span>
     </Link>
   );
@@ -48,10 +50,11 @@ export function ConversationGroupedTitle({
 }
 
 export function ConversationParentLink({ parent }: { parent?: RelatedConversation | null }) {
+  const location = useLocation();
   if (!parent) return null;
   return (
     <nav className="conversation-parent-nav" aria-label="父子会话导航">
-      <Link to={`/conversations/${parent.id}#subagents`}>
+      <Link to={`/conversations/${parent.id}#subagents`} state={location.state}>
         <span aria-hidden="true">←</span>
         <span>返回父会话</span>
         <strong>{parent.title || parent.externalSessionId}</strong>
@@ -98,7 +101,7 @@ export function ConversationSubagents({
       <ul className="subagent-list">
         {conversations.map((conversation) => (
           <li key={conversation.id}>
-            <Link className="subagent-record" to={`/conversations/${conversation.id}`}>
+            <Link className="subagent-record" to={`/conversations/${conversation.id}`} state={location.state}>
               <div className="subagent-record-title">
                 <strong>{conversation.title || conversation.externalSessionId}</strong>
                 <code>{conversation.externalSessionId}</code>

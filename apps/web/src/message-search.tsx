@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
 import { api, jsonBody } from "./api.js";
@@ -26,6 +26,7 @@ export function HighlightText({ text, query, terms }: { text: string; query: str
 }
 
 function Hits({ items, query, scoped, numbered, terms, grouped = false }: { items: MessageHit[]; query: string; scoped?: boolean; numbered?: boolean; terms?: string[] | undefined; grouped?: boolean }) {
+  const location = useLocation();
   if (grouped && !scoped) {
     const groups: Array<{ conversationId: string; title: string; provider: Provider; hits: MessageHit[] }> = [];
     const indexByConversation = new Map<string, number>();
@@ -77,7 +78,7 @@ function Hits({ items, query, scoped, numbered, terms, grouped = false }: { item
   }
   return <ol className="message-hits">{items.map((hit, index) =>
     <li key={`${hit.conversationId}:${hit.source}:${hit.evidenceOffset ?? hit.presentationOrdinal ?? hit.messageOrdinal}:${hit.messageId}`}>
-      <Link to={conversationArchiveHref(hit.conversationId, hit, query)}>
+      <Link to={conversationArchiveHref(hit.conversationId, hit, query)} state={scoped ? location.state : undefined}>
         <small>{numbered && `[${index + 1}] `}{!scoped && `${providerLabels[hit.provider] ?? hit.provider} · ${hit.title || "未命名会话"} · `}
           {hit.source === "evidence" ? "历史采集" : "消息"} #{hit.displayOrdinal ?? hit.messageOrdinal}{hit.role && ` · ${speakers[hit.role] ?? hit.role}`}</small>
         <span><HighlightText text={hit.excerpt || "查看原消息"} query={query} terms={hit.highlightTerms ?? terms} /></span>
@@ -88,32 +89,48 @@ function Hits({ items, query, scoped, numbered, terms, grouped = false }: { item
 export function MessageResults({ query, mode = "keyword", conversationId, role, grouped = false }: {
   query: string; mode?: "keyword" | "hybrid"; conversationId?: string | undefined; role?: "user" | undefined; grouped?: boolean;
 }) {
-  const [offset, setOffset] = useState(0);
-  const [hideTools, setHideTools] = useState(Boolean(conversationId && !role));
+  const location = useLocation();
+  const [search, setSearch] = useSearchParams();
   const limit = 30;
+  const start = Number(search.get("resultOffset"));
+  const offset = Number.isSafeInteger(start) && start > 0 && start % limit === 0 ? start : 0;
+  const canHideTools = Boolean(conversationId && !role);
+  const hideTools = canHideTools && search.get("showTools") !== "1";
+  function changeResults(next: number, showTools?: boolean) {
+    const updated = new URLSearchParams(search);
+    if (next) updated.set("resultOffset", String(next)); else updated.delete("resultOffset");
+    if (showTools === true) updated.set("showTools", "1");
+    if (showTools === false) updated.delete("showTools");
+    setSearch(updated, { state: location.state });
+  }
   const params = new URLSearchParams({ q: query, limit: String(limit), offset: String(offset), mode,
+    ...(hideTools ? { hideTools: "1" } : {}),
     ...(conversationId ? { conversationId } : {}), ...(role ? { role } : {}) });
   const path = `/api/v1/search/messages?${params}`;
   const state = useLoad(() => api<{items: MessageHit[]; hasMore: boolean; retrieval?: Retrieval; highlightTerms?: string[]}>(path), [path]);
-  if (state.loading) return <Loading label="正在读取消息…" />;
-  if (state.error) return <ErrorBanner message={state.error} />;
-  const rawItems = state.data?.items ?? [];
-  const items = hideTools ? rawItems.filter((item) => item.role !== "tool" && item.role !== "system") : rawItems;
+  const items = state.data?.items ?? [];
   return <>
-    {conversationId && !role && rawItems.length > 0 && (
+    {canHideTools && (
       <div className="message-results-toolbar">
-        <span className="muted">本页命中 {items.length} 条{hideTools && rawItems.length !== items.length ? `（已过滤 ${rawItems.length - items.length} 条工具/系统过程）` : ""}</span>
+        <span className="muted" role="status">{!state.loading && !state.error && `本页${query ? "命中" : ""} ${items.length} 条`}</span>
         <label className="inline-checkbox">
-          <input type="checkbox" checked={hideTools} onChange={(event) => setHideTools(event.target.checked)} />
+          <input type="checkbox" checked={hideTools} onChange={(event) => changeResults(0, !event.target.checked)} />
           <span>仅看对话正文</span>
         </label>
       </div>
     )}
+    {state.loading ? <Loading label="正在读取消息…" /> : state.error ? <>
+      <ErrorBanner message={state.error} /><button type="button" className="secondary small" onClick={state.reload}>重试</button>
+    </> : <>
     {state.data?.retrieval?.notice && <p className="muted" role="status">{state.data.retrieval.notice}</p>}
     {items.length ? <Hits items={items} query={query} scoped={Boolean(conversationId)} grouped={grouped} terms={state.data?.highlightTerms ?? state.data?.retrieval?.highlightTerms} />
-    : <p className="empty-state">{query ? "没有命中，可以缩短关键词或取消“仅看对话正文”再试。" : role ? "这个会话没有归档你的提问。" : "这个会话尚无消息。"}</p>}
-    {(offset > 0 || state.data?.hasMore) && <div className="dialog-actions"><button className="secondary" disabled={!offset} onClick={() => setOffset(offset - limit)}>上一页</button>
-      <button className="secondary" disabled={!state.data?.hasMore} onClick={() => setOffset(offset + limit)}>下一页</button></div>}
+    : <p className="empty-state">{offset ? "本页已无消息，请返回上一页。" : hideTools ? "没有符合条件的正文，取消“仅看对话正文”可查看工具和系统消息。" :
+        query ? "没有命中，请尝试缩短关键词。" : role ? "这个会话没有归档你的提问。" : "这个会话尚无消息。"}</p>}
+    </>}
+    {(offset > 0 || state.data?.hasMore) && <div className="dialog-actions">
+      <span className="muted">第 {offset / limit + 1} 页</span>
+      <button className="secondary" disabled={!offset || state.loading} onClick={() => changeResults(offset - limit)}>上一页</button>
+      <button className="secondary" disabled={!state.data?.hasMore || state.loading} onClick={() => changeResults(offset + limit)}>下一页</button></div>}
   </>;
 }
 

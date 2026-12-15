@@ -20,7 +20,8 @@ describe("local-sync MCP bridge", () => {
     const run = (command: string, ...args: string[]) => execFileSync(
       process.execPath,
       ["--import", "tsx", "src/index.ts", command, ...flags, ...args],
-      { encoding: "utf8", env: { ...process.env, AI_ARCHIVE_MCP_CONFIG: configPath }, timeout: 5000 },
+      // A cold TypeScript loader on a busy Windows runner can take several seconds.
+      { encoding: "utf8", env: { ...process.env, AI_ARCHIVE_MCP_CONFIG: configPath }, timeout: 15_000 },
     );
 
     try {
@@ -36,7 +37,7 @@ describe("local-sync MCP bridge", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
-  });
+  }, 35_000);
 
   it("builds HMAC headers and decrypts AES-256-GCM envelopes", () => {
     const cfg = {
@@ -151,5 +152,27 @@ describe("local-sync MCP bridge", () => {
     const fetchMock = vi.fn(async (path: string) => ({ path }));
     const res = await runQueryCommand(["search", "--q", "oauth", "--limit", "5"], fetchMock as never);
     expect(res).toEqual({ path: "/api/v1/search/messages?q=oauth&mode=hybrid&limit=5" });
+  });
+
+  it("reads late pages through the same detail API for CLI and MCP without slicing twice", async () => {
+    const conversation = { id: "00000000-0000-4000-8000-000000000001", title: "长对话", provider: "codex" };
+    const fetchMock = vi.fn(async () => ({
+      conversation,
+      messagePagination: { offset: 80, total: 81, limit: 40, hasMore: false },
+      messages: [{ ordinal: 80 }],
+    }));
+    const expected = { ...conversation, totalMessages: 81, offset: 80, limit: 40, messages: [{ ordinal: 80 }] };
+    const cli = await runQueryCommand(["conversation", "--id", conversation.id, "--offset", "80"], fetchMock as never);
+    expect(cli).toEqual(expected);
+    const response = await handleMcpJsonRpcRequest({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "get_conversation_messages", arguments: { conversationId: conversation.id, offset: 80, limit: 40 } },
+    }, fetchMock as never);
+    const content = (response?.result as { content: Array<{ text: string }> }).content;
+    expect(JSON.parse(content[0]!.text)).toEqual(expected);
+    const url = `/api/v1/conversations/${conversation.id}?messageOffset=80&messageLimit=40`;
+    expect(fetchMock.mock.calls).toEqual([[url], [url]]);
+    const end = await runQueryCommand(["conversation", "--id", conversation.id, "--offset", "120"], fetchMock as never);
+    expect(end).toMatchObject({ offset: 120, messages: [], totalMessages: 81 });
   });
 });

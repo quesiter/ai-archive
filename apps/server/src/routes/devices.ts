@@ -85,7 +85,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/devices/heartbeat", async (request, reply) => {
-    const device = await requireDevice(request, reply);
+    const device = await requireDevice(request, reply, { updateLastSeen: false });
     if (!device) return;
     const input = z.object({
       clientVersion: z.string().min(1).max(64),

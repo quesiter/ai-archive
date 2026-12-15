@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import type { RecaptureJob, RecaptureItemStatus } from "@ai-archive/contracts";
 import { api, ApiError, jsonBody } from "./api.js";
-import { useTaskRefresh } from "./task-tray.js";
+import { useTaskListReload, useTaskRefresh } from "./task-tray.js";
 
 const labels: Record<RecaptureItemStatus, string> = { pending: "待处理", running: "正在采集", complete: "已完整", partial: "仍不完整", failed: "失败", skipped: "已跳过" };
 const jobLabels: Record<RecaptureJob["status"], string> = { running: "执行中", paused: "已暂停", completed: "已完成", cancelled: "已终止" };
@@ -194,6 +194,7 @@ export function createRecaptureController({ onChange, request = api, now = Date.
 
 export function RecapturePage() {
   const dialogs = useDialogs();
+  const reloadTasks = useTaskListReload();
   const location = useLocation();
   const selectedIds = Array.isArray(location.state?.conversationIds)
     ? [...new Set<string>(location.state.conversationIds.filter((id: unknown): id is string => typeof id === "string"))]
@@ -215,12 +216,12 @@ export function RecapturePage() {
     const device = state.devices.find(item => item.id === state.deviceId)?.name ?? "所选设备";
     const source = all ? "归档中的全部 ChatGPT 不完整会话" : `选中的 ${selectedCount} 个会话`;
     if (await dialogs.confirm(`将从${source}中筛出符合条件的会话，在“${device}”上逐条补采。每次最多处理 500 个。`, "开始补采")) {
-      await controller.current?.create(all, selectedIds, selection);
+      if (await controller.current?.create(all, selectedIds, selection)) reloadTasks();
     }
   }
   async function act(jobId: string, action: RecaptureAction) {
     if (action === "cancel" && !await dialogs.confirm("终止此任务的剩余补采？已采集的内容会保留。", "终止任务", true)) return;
-    await controller.current?.action(jobId, action);
+    if (await controller.current?.action(jobId, action)) reloadTasks();
   }
   return <RecaptureView state={state} selectedIds={selectedIds} selectedCount={selectedCount}
     onRefresh={() => void controller.current?.refresh()}

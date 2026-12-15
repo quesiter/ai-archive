@@ -14,3 +14,28 @@ button:focus-visible, input:focus-visible { outline: 2px solid Highlight; outlin
 button:disabled { opacity: .55; cursor: default; }
 label { margin-top: 1rem; } p[role="status"]:not(:empty) { position: sticky; bottom: .5rem; border: 1px solid GrayText; background: Canvas; padding: .6rem; }
 @media(max-width: 420px) { .row { align-items: start; flex-direction: column; } }
+
+.cleanup { font: 1rem/1.55 system-ui, sans-serif; isolation: isolate; }
+.cleanup .actions { flex-wrap: wrap; }
+.cleanup details { margin-top: 1rem; }
+.cleanup summary { cursor: pointer; }
+.cleanup textarea { display: block; box-sizing: border-box; width: 100%; margin: .5rem 0; }
+/* Keep translucent URLs and disabled controls below the opaque action panel. */
+.cleanup section { position: sticky; top: 0; z-index: 1; background: Canvas; }
+.cleanup section p { margin: .5rem 0 .8rem; font-size: .93rem; }
+.cleanup section strong { font-size: 1.1rem; }
+.cleanup input { scroll-margin-block-start: 17rem; }
+.cleanup button { padding: .45rem .8rem; }
+.cleanup .save, .cleanup .remove { color: white; border: none; background: #007867; }
+.cleanup .remove { background: #a72e32; }
+.cleanup [role=status] { margin-top: .75rem; }
+.cleanup .row { justify-content: flex-start; margin: 0; overflow-wrap: anywhere; cursor: pointer; }
+.cleanup input { width: 1.2rem; height: 1.2rem; flex: none; accent-color: #007867; }
+.cleanup .row span { min-width: 0; }
+.cleanup small { color: color-mix(in srgb, CanvasText 70%, Canvas); }
+@media (max-height: 640px), (max-width: 640px) {
+  .cleanup section { position: static; }
+  .cleanup input { scroll-margin-block-start: .5rem; }
+  .cleanup .row { flex-direction: row; align-items: flex-start; }
+  .cleanup section button { flex: 1 1 100%; }
+}

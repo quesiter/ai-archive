@@ -5,7 +5,7 @@ import { sqlClient } from "../db.js";
 import { backfillArchiveReadModels } from "./archive-read-models.js";
 import { backfillMessageFingerprints } from "./message-fingerprints.js";
 import { readBackupRows, type BackupHeader } from "./backup-reader.js";
-import { masterKeyFingerprint, prepareBackupRow, quoteIdentifier, quotedTableName, sanitizeBackupRow, tableSpecs,
+import { masterKeyFingerprint, prepareBackupRow, quoteIdentifier, quotedTableName, sanitizeBackupRow, tableSpecs, validAttachment,
   type BackupImportResult, type BackupPhase, type BackupRow, type BackupVerificationResult } from "./backup.js";
 import { consolidateArchiveConversations } from "./conversation-accumulation.js";
 import { normalizeProjectName } from "./projects.js";
@@ -20,6 +20,7 @@ async function stageBackup(tx: Connection, filename: string, source: Readable) {
   const header: BackupHeader = { format: "", schemaVersion: 0, exportedAt: "", metadata: {}, counts: {} };
   async function* records() {
     for await (const { table, row } of readBackupRows(source, filename, header)) {
+      if (table === "conversationAttachments" && !validAttachment(row)) throw new Error("会话附件内容或摘要无效");
       const json = JSON.stringify(row);
       // JSON escapes tabs, newlines and U+0001. This COPY CSV dialect can
       // carry a JSON document verbatim, including backslashes and quote marks.
@@ -35,6 +36,7 @@ async function stageBackup(tx: Connection, filename: string, source: Readable) {
 }
 
 const references: Array<[string, string, string, boolean?]> = [
+  ["conversationAttachments","conversationId","conversations"],
   ["conversationRevisions","conversationId","conversations"], ["conversationRevisions","sourceDeviceId","devices",true],
   ["messages","revisionId","conversationRevisions"], ["messageSegments","messageId","messages"],
   ["captureRuns","deviceId","devices",true], ["recaptureJobs","deviceId","devices"], ["recaptureItems","jobId","recaptureJobs"],
@@ -49,6 +51,13 @@ async function verifyStage(tx: Connection, header: BackupHeader): Promise<Backup
   const optionalV1 = new Set(["recaptureJobs", "recaptureItems", "projects", "conversationRevisions", "captureRuns", "backgroundTasks"]);
   const counts = Object.fromEntries(tableSpecs.map(({key}) => [key, header.counts[key] ?? 0]));
   for (const {key} of tableSpecs) {
+    if (key === "conversationAttachments" && !Object.hasOwn(header.counts, key)) {
+      warnings.push("旧版备份未包含会话附件。");
+      if ((await tx.unsafe("select 1 from conversation_attachments limit 1")).length) {
+        errors.push("当前归档包含附件，不能使用缺少附件清单的旧备份覆盖。请先在隔离库中恢复。");
+      }
+      continue;
+    }
     if (!Object.hasOwn(header.counts, key) && (header.schemaVersion !== 1 || !optionalV1.has(key))) errors.push(`缺少业务表 ${key}`);
   }
   for (const [table, field, target, nullable] of references) {
@@ -188,6 +197,12 @@ export async function restoreBackupStream(filename: string, source: Readable, op
       await tx.unsafe("select pg_advisory_xact_lock(193481962)");
       await options.onPhase?.("restoring", 35);
       await tx.unsafe("select pg_advisory_xact_lock(847231955)");
+      if (!Object.hasOwn(header.counts, "conversationAttachments")) {
+        await tx.unsafe("lock table conversation_attachments in share row exclusive mode");
+        if ((await tx.unsafe("select 1 from conversation_attachments limit 1")).length) {
+          throw new Error("恢复期间检测到新附件，已取消旧版备份覆盖。");
+        }
+      }
       for (const spec of [...tableSpecs].reverse()) await tx.unsafe(`delete from ${quotedTableName(spec.table)}`);
       const counts: Record<string, number> = {};
       for (const spec of tableSpecs) counts[spec.key] = await restoreTable(tx, spec, rules, verification.masterKeyMatches);

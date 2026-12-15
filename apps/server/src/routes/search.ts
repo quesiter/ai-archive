@@ -10,6 +10,7 @@ const Query = z.object({
   conversationId: z.guid().optional(),
   projectId: z.guid().optional(),
   role: z.enum(["user", "assistant", "system", "tool", "unknown"]).optional(),
+  hideTools: z.enum(["0", "1"]).optional().transform(value => value === "1"),
   mode: z.enum(["keyword", "hybrid"]).default("keyword"),
   limit: z.coerce.number().int().min(1).max(200).default(30),
   offset: z.coerce.number().int().nonnegative().default(0),

@@ -1,4 +1,5 @@
 import type { CaptureMessage } from "@ai-archive/contracts";
+import { planOriginals, retryDelay } from "./originals";
 
 export interface NativeConversation {
   title?: string;
@@ -37,6 +38,7 @@ export interface NativeConversationReadDiagnostic {
 }
 
 export interface NativeConversationReadOptions {
+  prepareOriginals?: boolean;
   manualRetry?: boolean;
   onDiagnostic?: (diagnostic: NativeConversationReadDiagnostic) => void;
 }
@@ -325,6 +327,18 @@ export function createNativeConversationReader() {
       stage = "parse";
       const parsed = parseChatGptConversation(data, sessionId, visibleMessageIds, (reason) => { parseReason = reason; });
       if (!parsed) throw new NativeConversationReadError("parse_rejected");
+      if (options.prepareOriginals) {
+        const token = session.accessToken;
+        planOriginals(parsed, data, sessionId, async id => {
+          const url = new URL(`/backend-api/files/${encodeURIComponent(id)}/download`, origin);
+          url.searchParams.set("conversation_id", sessionId);
+          const response = await fetch(url, { credentials: "same-origin", redirect: "error",
+            headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
+          if (response.status === 429) report({ stage: "conversation", code: "rate_limited",
+            httpStatus: 429, retryAfterMs: retryDelay(response) });
+          return response.ok ? response.json() : null;
+        });
+      }
       retries.delete(retryKey);
       report(parsed.incompleteReason
         ? { stage, code: "partial_content", parseReason: parsed.incompleteKind ?? "unsupported_content", messageCount: parsed.messages.length }
@@ -339,7 +353,7 @@ export function createNativeConversationReader() {
         const requestedDelay = requestError?.retryAfterMs ?? 0;
         const retryAfterMs = Math.max(
           Math.min(300_000, 30_000 * 2 ** Math.min(failures - 1, 4)),
-          Number.isFinite(requestedDelay) ? Math.min(3_600_000, requestedDelay) : 0,
+          Number.isFinite(requestedDelay) ? requestedDelay : 0,
         );
         const retryAt = Date.now() + retryAfterMs;
         const rateLimited = requestError?.httpStatus === 429;

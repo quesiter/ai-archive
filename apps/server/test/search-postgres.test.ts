@@ -56,6 +56,19 @@ beforeAll(async () => {
 afterAll(async () => { await app.close(); await pg.close(); });
 
 describe("matched messages, pgvector and grounded answers", () => {
+  it("filters tools before slicing outline and search pages and keeps original anchors", async () => {
+    const source = snapshot(Array.from({ length: 35 }, () => "dialoguepage"));
+    for (const message of source.messages.slice(0, 33)) message.role = message.ordinal % 2 ? "system" : "tool";
+    const { conversationId } = await ingestCapture(source, null);
+    for (const q of ["", "dialoguepage"]) {
+      const input = { conversationId, q, limit: "1", hideTools: "1" };
+      expect(await search(input)).toMatchObject({ items: [{ messageOrdinal: 33 }], hasMore: true });
+      expect(await search({ ...input, offset: "1" })).toMatchObject({ items: [{ messageOrdinal: 34 }], hasMore: false });
+      expect(await search({ conversationId, q, limit: "1" })).toMatchObject({ items: [{ messageOrdinal: 0 }], hasMore: true });
+    }
+    await state.database.delete(schema.conversations).where(eq(schema.conversations.id, conversationId));
+  });
+
   it("uses an explicit lexical fallback before configuration, installation, and initial indexing", async () => {
     const { conversationId } = await ingestCapture(snapshot(["目标词 中文搜索","提取不同中文搜索位置"]),null);
     const input = { q: "中文", conversationId, mode: "hybrid", limit: "1" };

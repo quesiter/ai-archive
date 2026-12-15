@@ -1,6 +1,6 @@
 {
   "name": "ai-conversation-archive",
-  "version": "2.7.6",
+  "version": "2.8.0",
   "private": true,
   "packageManager": "pnpm@11.8.0",
   "engines": {
@@ -26,7 +26,8 @@
     "package:windows-sync": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package-windows-sync.ps1",
     "package:macos-sync": "python scripts/package-macos-sync.py",
     "package:release": "node scripts/package-release.mjs",
-    "lint": "pnpm -r --if-present lint",
+    "lint": "pnpm typecheck && pnpm docs:check && pnpm -r --if-present lint",
+    "quality": "pnpm --filter @ai-archive/contracts build && pnpm lint && pnpm -r --workspace-concurrency=1 exec vitest run --maxWorkers=3 --minWorkers=1 --testTimeout=40000 --hookTimeout=60000",
     "dev:server": "pnpm --filter @ai-archive/server dev",
     "dev:web": "pnpm --filter @ai-archive/web dev",
     "dev:extension": "pnpm --filter @ai-archive/extension dev",

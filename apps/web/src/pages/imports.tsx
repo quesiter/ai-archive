@@ -1,23 +1,16 @@
-import { ErrorBanner, Notice, useNotice, errorText } from "../shared-ui.js";
+import { ErrorBanner, Notice, useNotice, errorText, measuredProgress } from "../shared-ui.js";
 import { useDialogs } from "../dialogs.js";
 import type { ImportJob } from "../api-types.js";
 import { FormEvent, useState } from "react";
-import { useTaskRefresh } from "../task-tray.js";
+import { useTaskListReload, useTaskRefresh } from "../task-tray.js";
 import { providerLabels } from "@ai-archive/contracts/presentation";
 import type { Provider } from "@ai-archive/contracts";
 import { api, jsonBody } from "../api.js";
 import { PageEnvelope, useLoad, Loading, Pagination, PageHeader, isActiveStatus, statusLabel, statusClass, stageLabel, formatTaskTime, compactErrorMessage } from "../shared-ui.js";
 
-export function importJobPercent(job: ImportJob): number {
-  if (["completed", "partial", "failed"].includes(String(job.status))) return 100;
-  const stats = job.stats ?? {};
-  const total = Number(stats.snapshots ?? 0);
-  const processed = Number(stats.imported ?? 0) + Number(stats.unchanged ?? 0);
-  if (total <= 0) {
-    if (job.status !== "processing") return 0;
-    return stats.stage === "importing" ? 15 : 8;
-  }
-  return Math.min(100, Math.max(0, Math.round((processed / total) * 100)));
+export function importJobPercent(job: ImportJob) {
+  const { processed, total } = importJobStats(job);
+  return measuredProgress(job.status, processed, total);
 }
 
 export function importJobStats(job: ImportJob) {
@@ -25,8 +18,8 @@ export function importJobStats(job: ImportJob) {
   const imported = Number(stats.imported ?? 0);
   const unchanged = Number(stats.unchanged ?? 0);
   const total = Number(stats.snapshots ?? 0);
-  const processed = imported + unchanged;
   const failed = Number(stats.failed ?? 0);
+  const processed = imported + unchanged + failed;
   return {
     stats,
     imported: Number.isFinite(imported) ? imported : 0,
@@ -39,12 +32,12 @@ export function importJobStats(job: ImportJob) {
 
 export function importJobText(job: ImportJob): string {
   const { stats, imported, unchanged, failed, total, processed } = importJobStats(job);
-  if (job.status === "queued") return "等待 Worker 接手";
+  if (job.status === "queued") return "已排队，等待开始导入";
   if (job.status === "failed") {
     return `导入失败${job.error ? `：${compactErrorMessage(job.error)}` : ""}`;
   }
   if (job.status === "partial") {
-    return `部分完成：成功 ${imported}，未变化 ${unchanged}，失败 ${failed}，总数 ${total || processed + failed}`;
+    return `部分完成：成功 ${imported}，未变化 ${unchanged}，失败 ${failed}，总数 ${total || processed}`;
   }
   if (job.status === "completed") {
     return `已完成 ${processed}/${total || processed}，新增 ${imported}，未变 ${unchanged}`;
@@ -52,7 +45,7 @@ export function importJobText(job: ImportJob): string {
   if (stats.stage === "parsing" || total <= 0) {
     return "正在解析 ZIP，解析完成后会显示总会话数";
   }
-  return `已处理 ${processed}/${total}，新增 ${imported}，未变 ${unchanged}`;
+  return `已处理 ${processed}/${total}，新增 ${imported}，未变 ${unchanged}${failed ? `，失败 ${failed}` : ""}`;
 }
 
 export function importJobMetaText(job: ImportJob): string {
@@ -73,8 +66,10 @@ export function importJobMetaText(job: ImportJob): string {
   return parts.join(" · ");
 }
 
-export function Imports() {
+export function Imports({ canCleanup = false }: { canCleanup?: boolean }) {
   const dialogs = useDialogs();
+  const reloadTasks = useTaskListReload();
+  const [pending, setPending] = useState("");
   const [offset, setOffset] = useState(0);
   const state = useLoad(
     () => api<PageEnvelope<ImportJob>>(`/api/v1/imports?limit=50&offset=${offset}`),
@@ -87,30 +82,41 @@ export function Imports() {
 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    if (pending) return;
+    const element = event.currentTarget;
+    const form = new FormData(element);
+    setPending("upload");
     setMessage("上传中…", "warning");
     try {
-      await api("/api/v1/imports", { method: "POST", body: form });
-      setMessage("已进入导入队列");
-      state.reload();
+      const result = await api<{ duplicate?: boolean; retried?: boolean; job?: ImportJob }>("/api/v1/imports", { method: "POST", body: form });
+      element.reset();
+      setMessage(result.duplicate ? `相同文件已存在，已跳过重复导入（${statusLabel(result.job?.status)}）。`
+        : result.retried ? "已重新加入导入队列" : "已进入导入队列");
+      reloadTasks();
+      if (offset && !result.duplicate) setOffset(0); else state.reload();
     } catch (reason) {
       setMessage(errorText(reason), "error");
-    }
+    } finally { setPending(""); }
   }
 
   async function retryImport(job: ImportJob) {
+    if (pending) return;
+    setPending(job.id);
     setMessage("正在重新入队…", "warning");
     try {
       await api(`/api/v1/imports/${job.id}/retry`, { method: "POST" });
       setMessage("失败任务已重新入队");
+      reloadTasks();
       state.reload();
     } catch (reason) {
       setMessage(errorText(reason), "error");
-    }
+    } finally { setPending(""); }
   }
 
   async function cleanupImports(includeUnexpired = false) {
+    if (pending) return;
     if (includeUnexpired && !await dialogs.confirm("确认立即删除 Processed 和 Failed 中的全部 ZIP？导入的数据不会删除。", "删除全部 ZIP", true)) return;
+    setPending("cleanup");
     setMessage("正在清理导入文件…", "warning");
     try {
       const result = await api<{ processed?: { files: number }; failed?: { files: number } }>("/api/v1/imports/cleanup", {
@@ -120,7 +126,7 @@ export function Imports() {
       setMessage(`已清理 ${Number(result.processed?.files ?? 0) + Number(result.failed?.files ?? 0)} 个 ZIP`);
     } catch (reason) {
       setMessage(errorText(reason), "error");
-    }
+    } finally { setPending(""); }
   }
 
   return (
@@ -128,8 +134,8 @@ export function Imports() {
       <PageHeader title="历史导入" subtitle="支持 ChatGPT、Gemini Takeout 与 Chat Memo 多平台 ZIP" />
       <section className="panel">
         <form className="upload-box" onSubmit={upload}>
-          <input type="file" name="file" aria-label="导入 ZIP 归档" accept=".zip,application/zip" required />
-          <button>上传归档</button>
+          <input type="file" name="file" disabled={pending === "upload"} aria-label="导入 ZIP 归档" accept=".zip,application/zip" required />
+          <button disabled={Boolean(pending)}>{pending === "upload" ? "上传中…" : "上传归档"}</button>
           <Notice value={message} />
         </form>
         <p className="muted">也可以把 ZIP 放入 Synology Drive 对应的 imports/inbox 目录，Worker 每五分钟自动发现。</p>
@@ -141,15 +147,17 @@ export function Imports() {
             {activeJobs.length > 0 && (
               <span className="live-indicator">
                 <span className="live-dot" />
-                {activeJobs.length} 个导入正在运行，进度将自动更新
+                {activeJobs.length} 个导入任务待完成，进度将自动更新
               </span>
             )}
-            <button className="secondary small" onClick={() => state.reload()}>刷新</button>
-            <button className="ghost small" onClick={() => void cleanupImports(false)}>清理过期文件</button>
-            <button className="danger small" onClick={() => void cleanupImports(true)}>立即清理全部 ZIP</button>
+            <button className="secondary small" disabled={state.loading || state.refreshing} onClick={state.reload}>{state.refreshing ? "刷新中…" : "刷新"}</button>
+            {canCleanup && <>
+              <button className="ghost small" disabled={Boolean(pending)} onClick={() => void cleanupImports(false)}>清理过期文件</button>
+              <button className="danger small" disabled={Boolean(pending)} onClick={() => void cleanupImports(true)}>立即清理全部 ZIP</button>
+            </>}
           </div>
         </div>
-        <ErrorBanner message={state.error} />
+        <ErrorBanner message={state.error && (state.data ? `刷新失败，暂时显示上次的导入记录。${state.error}` : state.error)} />
         {state.loading ? (
           <Loading />
         ) : jobs.length ? (
@@ -171,9 +179,9 @@ export function Imports() {
                   <div className="run-progress">
                     <div className="import-progress-head">
                       <small>{importJobText(job)}</small>
-                      <strong>{percent}%</strong>
+                      {percent !== undefined && <strong>{percent}%</strong>}
                     </div>
-                    <div className="progress-bar"><span style={{ width: `${percent}%` }} /></div>
+                    {(percent !== undefined || active) && <progress aria-label="导入进度" max={100} value={percent} />}
                     <small>{importJobMetaText(job)}</small>
                   </div>
                   <div className="button-group">
@@ -182,7 +190,7 @@ export function Imports() {
                       {statusLabel(job.status)}
                     </span>
                     {(job.status === "failed" || job.status === "partial") && (
-                      <button className="secondary small" onClick={() => void retryImport(job)}>重试</button>
+                      <button className="secondary small" disabled={Boolean(pending)} onClick={() => void retryImport(job)}>{pending === job.id ? "重新排队中…" : "重试"}</button>
                     )}
                   </div>
                 </div>
@@ -190,7 +198,7 @@ export function Imports() {
             })}
           </div>
         ) : (
-          <p className="muted">还没有导入记录</p>
+          !state.error && <p className="muted">还没有导入记录</p>
         )}
         <Pagination
           loading={state.loading}

@@ -121,6 +121,15 @@ export const archiveAccessTokens = pgTable("archive_access_tokens", {
   createdAt,
 });
 
+export const archiveRequestNonces = pgTable("archive_request_nonces", {
+  tokenId: uuid("token_id").notNull().references(() => archiveAccessTokens.id, { onDelete: "cascade" }),
+  nonceHash: text("nonce_hash").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, table => [
+  primaryKey({ columns: [table.tokenId, table.nonceHash] }),
+  index("archive_request_nonces_expiry_idx").on(table.expiresAt),
+]);
+
 export const webSessions = pgTable(
   "web_sessions",
   {
@@ -200,6 +209,17 @@ export const conversations = pgTable(
   ],
 );
 
+const binary = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+export const conversationAttachments = pgTable("conversation_attachments", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  conversationId: uuid("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
+  messageKey: text("message_key").notNull(),
+  filename: text("filename").notNull(),
+  digest: text("digest").notNull(),
+  payload: binary("payload").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => [uniqueIndex("attachment_identity").on(table.conversationId, table.messageKey, table.filename, table.digest)]);
+
 export const conversationRevisions = pgTable(
   "conversation_revisions",
   {
@@ -274,7 +294,6 @@ export const conversationRevisions = pgTable(
     ),
     uniqueIndex("conversation_accumulated_revision_uidx").on(table.conversationId).where(sql`${table.isAccumulated}`),
     index("conversation_revision_snapshot_idx").on(table.conversationId, table.snapshotHash),
-    index("conversation_revision_conversation_idx").on(table.conversationId),
     index("conversation_revision_base_idx").on(table.baseRevisionId),
     index("conversation_revision_captured_idx").on(table.capturedAt),
     index("conversation_revision_current_idx").on(table.conversationId, table.isAccumulated.desc(),
@@ -404,7 +423,6 @@ export const conversationSearchChunks = pgTable(
     ),
     index("conversation_search_chunks_revision_idx").on(table.revisionId, table.id),
     index("conversation_search_chunks_vector_gin_idx").using("gin", table.searchVector),
-    index("conversation_search_chunks_message_idx").on(table.messageId),
     index("conversation_search_chunks_content_trgm_idx").using("gin", table.content.op("gin_trgm_ops")),
   ],
 );
@@ -429,6 +447,7 @@ export const captureRuns = pgTable(
       completeness: "complete" | "partial";
       messageCount: number;
       archiveMessageCount: number;
+      branchProof?: { version: 2; sessionId: string; capturedAt: string; inactiveCount: number; digest: string };
       archiveCompleteness: "complete" | "partial";
       baselineContentHash?: string;
       captureMode: CaptureMode;

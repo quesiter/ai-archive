@@ -41,6 +41,7 @@ async function fixture(captureStatus = 200) {
   await writeFile(statePath, JSON.stringify({ files: {}, codexHistoryLineageVersion: 1 }));
   const heartbeats: Array<Record<string, unknown>> = [];
   const captures: Array<{ messages: unknown[] }> = [];
+  let captureResponse: string | undefined;
   const server = createServer(async (request, response) => {
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/api/v1/captures" || request.url === "/api/v1/devices/heartbeat") {
@@ -55,7 +56,7 @@ async function fixture(captureStatus = 200) {
       } else {
         captures.push(body);
         response.statusCode = captureStatus;
-        response.end(JSON.stringify(captureStatus === 200 ? {
+        response.end(captureResponse ?? JSON.stringify(captureStatus === 200 ? {
           revisionId: "11111111-1111-4111-8111-111111111111",
           messageCount: body.messages.length,
           completeness: "complete",
@@ -80,14 +81,16 @@ async function fixture(captureStatus = 200) {
   }));
   return {
     path, captures, heartbeats, content,
+    setCaptureResponse: (response?: string) => { captureResponse = response; },
+    status: () => readFile(join(directory, "sync-status.html"), "utf8"),
     readState: async () => JSON.parse(await readFile(statePath, "utf8")) as {
       files: Record<string, { lastSkippedReason?: string; lastSuccessfulSyncAt?: string }>;
     },
     addUser: async () => appendFile(path, JSON.stringify({
       type: "response_item", payload: { type: "message", role: "user", content: "Now archive this" },
     }) + "\n"),
-    run: () => execFileAsync(process.execPath, [
-      "--import", loader, cliPath, "rebuild", "--recent-days", "0", "--max-files", "0", "--delay-ms", "0",
+    run: (...args: string[]) => execFileAsync(process.execPath, [
+      "--import", loader, cliPath, "rebuild", "--recent-days", "0", "--max-files", "0", ...args, "--delay-ms", "0",
     ], {
       cwd: directory,
       env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
@@ -96,7 +99,42 @@ async function fixture(captureStatus = 200) {
   };
 }
 
-describe("Codex transcripts without user text", () => {
+describe("Codex sync progress", () => {
+  it("does not acknowledge a 200 response without a receipt and retries unchanged input", async () => {
+    const test = await fixture();
+    await test.addUser();
+    for (const response of ["<html>Login required</html>", '{"ok":true}']) {
+      test.setCaptureResponse(response);
+      const result = await test.run();
+      expect(result.stderr).toContain("Invalid capture receipt");
+      expect((await test.readState()).files[test.path]).toBeUndefined();
+      expect(test.heartbeats.at(-1)).toMatchObject({ lastErrorCode: "SYNC_FAILED" });
+      expect(await test.status()).toContain("同步遇到问题");
+    }
+    test.setCaptureResponse();
+    await test.run();
+    expect(test.captures).toHaveLength(3);
+    expect((await test.readState()).files[test.path]?.lastSuccessfulSyncAt).toBeTruthy();
+    expect(test.heartbeats.at(-1)).toMatchObject({ lastErrorCode: null });
+  }, 30_000);
+
+  it("reconsiders unchanged files after the message limit is relaxed", async () => {
+    const test = await fixture();
+    await test.addUser();
+    await appendFile(test.path, JSON.stringify({
+      type: "response_item", payload: { type: "message", role: "assistant", content: "Archived" },
+    }) + "\n");
+    await test.run("--max-messages", "1");
+    expect(test.captures).toHaveLength(0);
+    expect(test.heartbeats.at(-1)).toMatchObject({ skippedFiles: 1 });
+    await test.run("--max-messages", "2");
+    expect(test.captures[0]?.messages).toHaveLength(2);
+    expect(test.heartbeats.at(-1)).toMatchObject({ skippedFiles: 0 });
+    // With no work, even a throttle longer than the subprocess timeout must not block a scan.
+    await test.run("--delay-ms", "30000");
+    expect(test.captures).toHaveLength(1);
+  }, 30_000);
+
   it("skips once without an error heartbeat, then uploads when user text appears", async () => {
     const test = await fixture();
     const first = await test.run();

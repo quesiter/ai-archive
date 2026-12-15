@@ -9,7 +9,7 @@ import {
   signedArchiveFetch,
   type McpBridgeConfig,
 } from "./mcp-client.js";
-import { ARCHIVE_REPLY_LANGUAGE, type ArchiveFetchFn } from "./mcp-server.js";
+import { ARCHIVE_REPLY_LANGUAGE, readConversationMessages, type ArchiveFetchFn } from "./mcp-server.js";
 
 export function buildArchiveSkillMarkdown(cliCommand: string): string {
   return `---
@@ -121,24 +121,9 @@ export async function runQueryCommand(
   if (subcommand === "conversation") {
     const id = argVal(rest, "--id");
     if (!id) throw new Error("Usage: query conversation --id <conversationId>");
-    const offset = Number(argVal(rest, "--offset") ?? "0");
-    const limit = Number(argVal(rest, "--limit") ?? "40");
-    const detail = await fetchJson<{
-      id: string;
-      title: string;
-      provider: string;
-      messages?: Array<unknown>;
-    }>(`/api/v1/conversations/${id}`);
-    const msgs = Array.isArray(detail.messages) ? detail.messages : [];
-    return {
-      id: detail.id,
-      title: detail.title,
-      provider: detail.provider,
-      totalMessages: msgs.length,
-      offset,
-      limit,
-      messages: msgs.slice(offset, offset + limit),
-    };
+    return readConversationMessages(fetchJson, {
+      conversationId: id, offset: argVal(rest, "--offset"), limit: argVal(rest, "--limit"),
+    });
   }
 
   if (subcommand === "reports") {

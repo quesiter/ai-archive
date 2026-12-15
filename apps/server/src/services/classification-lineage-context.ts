@@ -62,18 +62,19 @@ type ExcerptRow = {
 export function classificationLineageAncestryQuery(conversationId: string) {
   return sql`
     with recursive ancestry as (
-      select source.id, source.provider, source.external_session_id,
+      select source.id, source.user_id, source.provider, source.external_session_id,
         source.parent_external_session_id, source.title,
         0 as depth, array[source.id]::uuid[] as path, false as cycle
       from conversations source
       where source.id = ${conversationId} and source.deleted_at is null
       union all
-      select parent.id, parent.provider, parent.external_session_id,
+      select parent.id, parent.user_id, parent.provider, parent.external_session_id,
         parent.parent_external_session_id, parent.title,
         ancestry.depth + 1, ancestry.path || parent.id,
         parent.id = any(ancestry.path)
       from ancestry
       join conversations parent on parent.provider = ancestry.provider
+        and parent.user_id is not distinct from ancestry.user_id
         and parent.external_session_id = ancestry.parent_external_session_id
         and parent.deleted_at is null
       where not ancestry.cycle and ancestry.depth < ${MAX_ANCESTRY_DEPTH}
@@ -85,6 +86,7 @@ export function classificationLineageAncestryQuery(conversationId: string) {
       exists (
         select 1 from conversations parent
         where parent.provider = ancestry.provider
+          and parent.user_id is not distinct from ancestry.user_id
           and parent.external_session_id = ancestry.parent_external_session_id
           and parent.deleted_at is null
       ) as "hasActiveParent",

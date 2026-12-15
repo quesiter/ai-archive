@@ -29,6 +29,7 @@ export function conversationPageSearch(search: string, offset: number): string {
   query.delete("revisionId");
   query.delete("presentation");
   query.delete("evidence");
+  query.delete("source");
   query.set("messageOffset", String(Math.max(0, Math.floor(offset))));
   return `?${query}`;
 }

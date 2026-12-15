@@ -9,6 +9,11 @@ import { createAdapterRuntime } from "../lib/adapters/runtime";
 import { messageTextFingerprint } from "../lib/scanner";
 
 vi.mock("wxt/utils/define-content-script", () => ({ defineContentScript: (value: unknown) => value }));
+const edition = vi.hoisted(() => ({ cleanup: false }));
+vi.mock("../lib/edition", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../lib/edition")>(),
+  get isSourceCleanupBuild() { return edition.cleanup; },
+}));
 const native = vi.hoisted(() => ({ read: vi.fn(async (..._args: unknown[]): Promise<NativeConversation | null> => null) }));
 vi.mock("../lib/native-conversation", () => ({ createNativeConversationReader: () => native.read }));
 import content from "../entrypoints/content";
@@ -16,7 +21,7 @@ import content from "../entrypoints/content";
 let cleanup: (() => void) | undefined;
 let stored: Record<string, unknown>;
 let payloads: CapturePayloadV1[];
-let runtimeListener: (message: ExtensionMessage) => unknown;
+let runtimeListener: (message: ExtensionMessage, sender?: { id?: string; url?: string }) => unknown;
 let sendMessage: ReturnType<typeof vi.fn>;
 let writeScroll: ReturnType<typeof vi.fn>;
 let contextInvalid = false;
@@ -60,6 +65,7 @@ async function tick(milliseconds = 6_000) {
 
 beforeEach(() => {
   vi.useFakeTimers();
+  edition.cleanup = false;
   contextInvalid = false;
   // Keep real SHA-256 results without racing native worker callbacks against fake time.
   vi.spyOn(crypto.subtle, "digest").mockImplementation(async (_algorithm, data) => {
@@ -104,8 +110,47 @@ beforeEach(() => {
       },
       onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
     },
-    runtime: { sendMessage, onMessage: { addListener: vi.fn((fn: typeof runtimeListener) => { runtimeListener = fn; }), removeListener: vi.fn() } },
+    runtime: { id: "unit-test", getURL: (path: string) => `chrome-extension://unit-test${path}`, sendMessage,
+      onMessage: { addListener: vi.fn((fn: typeof runtimeListener) => { runtimeListener = fn; }), removeListener: vi.fn() } },
   });
+});
+
+it("rejects a manual capture after a conversation switch", async () => {
+  start();
+  expect(await runtimeListener({ type: "manualCapture", sessionId: "previous", pageUrl: location.href })).toHaveProperty("error");
+  expect(await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href + "#old" })).toHaveProperty("error");
+});
+
+it("rejects a cleanup command from the page in the merged extension", () => {
+  start();
+  expect(runtimeListener({ type: "manualCaptureAndDelete", pageUrl: location.href, sessionId: "session" },
+    { id: "unit-test", url: location.href })).toBeUndefined();
+});
+
+it("runs standalone cleanup only on the conversation selected by its own popup", async () => {
+  edition.cleanup = true;
+  vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  native.read.mockResolvedValue({ messages: [
+    { ordinal: 0, externalMessageId: "u1", role: "user", segments: [{ type: "text", content: "Question" }] },
+    { ordinal: 1, externalMessageId: "a1", role: "assistant", segments: [{ type: "text", content: "Answer" }] },
+  ] });
+  stored.showFloatingIndicator = true;
+  start();
+  await tick(40_000);
+  expect(payloads).toHaveLength(0);
+  expect(document.querySelector("#ai-archive-floating-indicator")).toBeNull();
+
+  const message = { type: "manualCaptureAndDelete", pageUrl: location.href, sessionId: "session" } as const;
+  const popup = { id: "unit-test", url: "chrome-extension://unit-test/popup.html" };
+  expect(runtimeListener(message, { ...popup, url: location.href })).toBeUndefined();
+  expect(await runtimeListener({ ...message, sessionId: "different-session" }, popup)).toHaveProperty("error");
+  expect(payloads).toHaveLength(0);
+
+  const result = runtimeListener(message, popup);
+  await tick(2_000);
+  expect(await result).toEqual({ ok: true });
+  expect(payloads).toHaveLength(1);
+  expect(stored.lastManualCapture).toMatchObject({ message: expect.stringContaining("已保留原对话") });
 });
 
 afterEach(() => {
@@ -212,7 +257,7 @@ describe("automatic capture lifecycle", () => {
     let resolveNative!: (value: NativeConversation) => void;
     native.read.mockImplementationOnce(() => new Promise((resolve) => { resolveNative = resolve; }));
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(1_500);
     window.dispatchEvent(new Event("wheel"));
     const signal = native.read.mock.calls[0]?.[3] as AbortSignal;
@@ -274,7 +319,7 @@ describe("automatic capture lifecycle", () => {
   it("reports missing messages after a manual click instead of silently doing nothing", async () => {
     document.querySelector("main")!.replaceChildren();
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(500);
     const statuses = sendMessage.mock.calls.map(([message]) => message as ExtensionMessage)
       .filter((message) => message.type === "captureState").map((message) => message.state);
@@ -287,7 +332,7 @@ describe("automatic capture lifecycle", () => {
     vi.stubGlobal("location", new URL("https://chatgpt.com/"));
     document.querySelector("main")!.removeAttribute("data-conversation-id");
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: null, pageUrl: location.href });
     await tick(500);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "captureState", state: expect.objectContaining({ status: "failed", message: expect.stringContaining("没有识别到会话编号") }),
@@ -298,7 +343,7 @@ describe("automatic capture lifecycle", () => {
   it("explains a paused manual request without capturing", async () => {
     stored.pausedHosts = { "chatgpt.com": true };
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(500);
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({
       type: "captureState", state: expect.objectContaining({ message: expect.stringContaining("本站已暂停") }),
@@ -428,7 +473,7 @@ describe("automatic capture lifecycle", () => {
   it("starts manual capture during generation and stops scrolling on user input", async () => {
     document.body.insertAdjacentHTML("beforeend", '<button data-testid="stop-button">Stop</button>');
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(500);
     expect(writeScroll).not.toHaveBeenCalled();
     await tick(3_000);
@@ -451,7 +496,7 @@ describe("automatic capture lifecycle", () => {
       { ordinal: 1, externalMessageId: "a1", role: "assistant", segments: [{ type: "text", content: "Current answer" }] },
     ] });
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(500);
     const saved = payloads.find(payload => payload.triggerReason === "manual_retry");
     expect(saved).toMatchObject({ completeness: { status: "complete" }, sourceKind: "chatgpt_current_branch" });
@@ -463,7 +508,7 @@ describe("automatic capture lifecycle", () => {
     start();
     await tick();
     expect(native.read.mock.calls[0]?.[4]).toMatchObject({ manualRetry: false });
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(2_000);
     expect(native.read.mock.calls.at(-1)?.[4]).toMatchObject({ manualRetry: true });
   });
@@ -475,7 +520,7 @@ describe("automatic capture lifecycle", () => {
     let resolveNative!: (value: null) => void;
     native.read.mockImplementationOnce(() => new Promise((resolve) => { resolveNative = resolve; }));
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(1_500);
     window.dispatchEvent(new Event("wheel"));
     if (changed) {
@@ -498,7 +543,7 @@ describe("automatic capture lifecycle", () => {
     native.read.mockImplementationOnce(() => new Promise((resolve) => { resolveNative = resolve; }));
     document.body.insertAdjacentHTML("beforeend", '<div role="textbox" tabindex="0"></div><div id="ai-archive-floating-indicator"><button>Show status</button></div>');
     start();
-    await runtimeListener({ type: "manualCapture" });
+    await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(1_500);
     document.querySelector('[role="textbox"]')!.dispatchEvent(new Event("focusin", { bubbles: true }));
     document.querySelector('[role="textbox"]')!.dispatchEvent(new Event("input", { bubbles: true }));
