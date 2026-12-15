@@ -64,9 +64,14 @@ archive_partial=
 trap 'rm -f "$partial"; if [ -n "$archive_partial" ]; then rm -f "$archive_partial"; fi' EXIT
 pg() { docker_cli compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres "$@"; }
 database=$(pg printenv POSTGRES_DB </dev/null)
-user=$(pg printenv POSTGRES_USER </dev/null)
+backup_login=$(awk '/^[[:space:]]*(export[[:space:]]+)?ARCHIVE_BACKUP_USER([[:space:]]|=|$)/ {sub(/\r$/, ""); print}' "$ENV_FILE")
+case "$backup_login" in
+  ARCHIVE_BACKUP_USER=archive_backup) user=archive_backup ;;
+  '') user=$(pg printenv POSTGRES_USER </dev/null) ;;
+  *) echo "Invalid ARCHIVE_BACKUP_USER" >&2; exit 1 ;;
+esac
 [ -n "$database" ] && [ -n "$user" ] || { echo "Database configuration unavailable" >&2; exit 1; }
-pg pg_dump -U "$user" -d "$database" --role=pg_read_all_data \
+pg pg_dump -U "$user" -d "$database" --role=pg_read_all_data --no-password \
   --format=custom --no-owner --no-privileges "$@" > "$partial"
 
 # Do not publish or prune previous dumps unless PostgreSQL can read the new archive.
