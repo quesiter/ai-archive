@@ -1,6 +1,6 @@
 {
   "name": "ai-conversation-archive",
-  "version": "2.8.0",
+  "version": "2.8.5",
   "private": true,
   "packageManager": "pnpm@11.8.0",
   "engines": {
@@ -10,6 +10,7 @@
     "build": "pnpm -r --if-present build",
     "typecheck": "pnpm -r --if-present typecheck",
     "test": "pnpm --filter @ai-archive/contracts build && pnpm -r --if-present test",
+    "test:attachments-postgres": "pnpm --filter @ai-archive/server exec tsx ../../scripts/test-attachments-postgres.ts",
     "test:recapture-postgres": "pnpm --filter @ai-archive/server exec tsx ../../scripts/test-recapture-postgres.ts",
     "test:reliability-postgres": "pnpm --filter @ai-archive/server exec tsx ../../scripts/test-reliability-postgres.ts",
     "test:e2e-api": "node scripts/e2e-api.mjs",

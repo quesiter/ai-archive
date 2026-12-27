@@ -2,7 +2,7 @@ import { listenForRedactionChanges } from "./services/redaction.js";
 import { Cron } from "croner";
 import { z } from "zod";
 import { config } from "./config.js";
-import { closeDatabase } from "./db.js";
+import { closeDatabase, sqlClient } from "./db.js";
 import {
   cleanupImportArchives,
   processArchive,
@@ -286,6 +286,7 @@ const housekeepingCron = new Cron(
     await cleanupExpiredAuthState();
     await cleanupImportArchives();
     await cleanupExpiredRestoreFiles();
+    await sqlClient`DELETE FROM attachment_upload_parts WHERE touched_at < now() - interval '2 hours'`;
     await purgeDeletedConversations(30);
   },
 );

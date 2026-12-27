@@ -16,6 +16,7 @@ export function captureIdempotencyKey(input: {
 
 export async function* lfSeparatedLines(
   input: AsyncIterable<string | Buffer>,
+  preserveCR = false,
 ): AsyncGenerator<string> {
   let pending = "";
   for await (const chunk of input) {
@@ -23,7 +24,7 @@ export async function* lfSeparatedLines(
     let newline = pending.indexOf("\n");
     while (newline >= 0) {
       const rawLine = pending.slice(0, newline);
-      yield rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+      yield !preserveCR && rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
       pending = pending.slice(newline + 1);
       newline = pending.indexOf("\n");
     }

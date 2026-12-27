@@ -1,0 +1,5 @@
+6e8b1b34f9c1a013daa2dc65750e8f686342d57de7dc6ce10d2c05a412266bc7  ai-archiveextension-V2.8.5-chrome.zip
+95943b92636e5832262a60ebd3d704ecf3bd88fe446eb93944255b2c0fe9668f  ai-conversation-archive-windows-sync-V2.8.5.zip
+0fa1a0f806ca1eced38ee8e6a7f6e13c1c6e537c7dd89f6131c1f87206ffc186  ai-conversation-archive-macos-sync-V2.8.5.tar.gz
+aafab1aa9231bcea98b6bf684be50aedff5d48711ad9cdd2071247ee1c8ec98e  ai-conversation-archive-nas-V2.8.5-clean-install.tar.gz
+7e2c639ddc85a95d03c44b581be66aafc21307e4abde0fea5481fc8351fb9173  release-qualification-V2.8.5.json

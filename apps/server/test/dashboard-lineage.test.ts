@@ -17,13 +17,15 @@ const assignment = (projectId: string, conversationId = "main", at = old) => ({
 
 describe("dashboard main conversation statistics", () => {
   it("uses the same visible main filter as the conversation list", () => {
-    const query = buildDashboardConversationCountQuery().toSQL();
+    const query = buildDashboardConversationCountQuery("owner").toSQL();
+    expect(query.params).toContain("owner");
     expect(query.sql).toContain('"conversations"."is_main"');
     expect(query.sql).not.toContain("recursive");
   });
 
   it("treats a parent with classified children as classified", () => {
-    const query = buildDashboardUnclassifiedCountQuery().toSQL();
+    const query = buildDashboardUnclassifiedCountQuery("owner").toSQL();
+    expect(query.params).toContain("owner");
     expect(query.sql).toContain("not exists");
     expect(query.sql).toContain("project_conversation_rollups");
 

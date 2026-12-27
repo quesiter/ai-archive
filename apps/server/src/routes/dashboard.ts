@@ -40,14 +40,17 @@ function dashboardTimestamp(value: DashboardDate): number | null {
 
 type DashboardReader = Pick<typeof db, "select" | "execute">;
 
-export function buildDashboardConversationCountQuery(reader: DashboardReader = db) {
+export function buildDashboardConversationCountQuery(userId: string, reader: DashboardReader = db) {
   return reader.select({ value: count() }).from(conversations)
-    .where(and(isNull(conversations.deletedAt), mainConversationFilter()));
+    .where(and(eq(conversations.userId, userId), isNull(conversations.deletedAt), mainConversationFilter()));
 }
 
-export function buildDashboardUnclassifiedCountQuery(reader: DashboardReader = db) {
+export function buildDashboardUnclassifiedCountQuery(userId: string, reader: DashboardReader = db) {
   return reader.select({ value: count() }).from(conversations)
-    .where(and(isNull(conversations.deletedAt), mainConversationFilter(), sql`not exists (select 1 from project_conversation_rollups r where r.conversation_id = ${conversations.id})`));
+    .where(and(eq(conversations.userId, userId), isNull(conversations.deletedAt), mainConversationFilter(), sql`not exists (
+      select 1 from project_conversation_rollups r join projects p on p.id = r.project_id
+      where r.conversation_id = ${conversations.id} and p.user_id = ${userId}
+    )`));
 }
 
 export function dashboardProjectAssignmentsQuery() {
@@ -149,7 +152,7 @@ type DashboardTokenStatsRow = {
   latest_message_count?: number | string | null;
 };
 
-export function dashboardTextStatsQuery() {
+export function dashboardTextStatsQuery(userId: string | null) {
   return sql`
     WITH conversation_stats AS (
       SELECT
@@ -164,7 +167,7 @@ export function dashboardTextStatsQuery() {
         COALESCE(summary.reported_total_tokens, ceil(summary.archived_text_units / 1.7)) AS model_tokens
       FROM conversation_summaries summary
       INNER JOIN conversations conversation ON conversation.id = summary.conversation_id
-      WHERE conversation.deleted_at IS NULL
+      WHERE conversation.deleted_at IS NULL AND conversation.user_id IS NOT DISTINCT FROM ${userId}::uuid
     )
     SELECT
       COALESCE(sum(text_units), 0) AS text_units,
@@ -270,8 +273,8 @@ export function dashboardTokenStatsFromRow(
   };
 }
 
-async function loadDashboardTextStats() {
-  const rows = await db.execute<DashboardTokenStatsRow>(dashboardTextStatsQuery());
+async function loadDashboardTextStats(userId: string) {
+  const rows = await db.execute<DashboardTokenStatsRow>(dashboardTextStatsQuery(userId));
   const row = rows[0];
   return {
     ...dashboardTokenStatsFromRow(row),
@@ -282,19 +285,22 @@ async function loadDashboardTextStats() {
   };
 }
 
-async function loadDashboardOrganization(since7d = new Date(Date.now() - 7 * 24 * 60 * 60_000)) {
+async function loadDashboardOrganization(userId: string, since7d = new Date(Date.now() - 7 * 24 * 60 * 60_000)) {
   return db.transaction(async tx => {
     await tx.execute(sql`SET LOCAL jit = off`);
-    return loadDashboardOrganizationData(since7d, tx);
+    return loadDashboardOrganizationData(userId, since7d, tx);
   }, { accessMode: "read only" });
 }
 
-export function dashboardOrganizationQuery(since7d: Date) {
+export function dashboardOrganizationQuery(since7d: Date, userId: string | null) {
   return sql`
     WITH membership AS MATERIALIZED (
       SELECT rollup.project_id, rollup.conversation_id, max(rollup.activity_at) AS activity_at
       FROM project_conversation_rollups rollup
       JOIN projects p ON p.id = rollup.project_id AND NOT p.archived
+      JOIN conversations owned ON owned.id = rollup.conversation_id
+      WHERE p.user_id IS NOT DISTINCT FROM ${userId}::uuid
+        AND owned.user_id IS NOT DISTINCT FROM ${userId}::uuid AND owned.deleted_at IS NULL
       GROUP BY rollup.project_id, rollup.conversation_id
     ), project_counts AS (
       SELECT project_id, count(*)::int AS conversation_count,
@@ -306,10 +312,12 @@ export function dashboardOrganizationQuery(since7d: Date) {
         coalesce(pc.growth_7d, 0) AS "growth7d",
         greatest(p.updated_at, pc.latest_activity_at) AS "latestActivityAt"
       FROM projects p LEFT JOIN project_counts pc ON pc.project_id = p.id WHERE NOT p.archived
+        AND p.user_id IS NOT DISTINCT FROM ${userId}::uuid
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(c) || jsonb_build_object('tagCount', (
           SELECT count(DISTINCT ct.tag_id) FROM conversation_projects cp
           JOIN conversation_tags ct ON ct.conversation_id = cp.conversation_id
+          JOIN tags t ON t.id = ct.tag_id AND t.user_id IS NOT DISTINCT FROM ${userId}::uuid
           WHERE cp.project_id = c."projectId"
         )) ORDER BY "latestActivityAt" DESC, "growth7d" DESC, "projectName")
         FROM (SELECT * FROM categories WHERE "growth7d" > 0
@@ -324,10 +332,10 @@ export function dashboardOrganizationQuery(since7d: Date) {
   `;
 }
 
-async function loadDashboardOrganizationData(since7d: Date, reader: DashboardReader) {
+async function loadDashboardOrganizationData(userId: string, since7d: Date, reader: DashboardReader) {
   const [[[conversationCount], [unclassifiedCount]], rows] = await Promise.all([
-    Promise.all([buildDashboardConversationCountQuery(reader), buildDashboardUnclassifiedCountQuery(reader)]),
-    reader.execute<{ categoryStats: unknown[]; categoryTotals: Record<string, number> }>(dashboardOrganizationQuery(since7d)),
+    Promise.all([buildDashboardConversationCountQuery(userId, reader), buildDashboardUnclassifiedCountQuery(userId, reader)]),
+    reader.execute<{ categoryStats: unknown[]; categoryTotals: Record<string, number> }>(dashboardOrganizationQuery(since7d, userId)),
   ]);
   return {
     conversationCount: conversationCount?.value ?? 0,
@@ -341,13 +349,15 @@ async function loadDashboardOrganizationData(since7d: Date, reader: DashboardRea
 
 export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/dashboard/text-stats", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
-    return loadDashboardTextStats();
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    return loadDashboardTextStats(user.id);
   });
 
   app.get("/api/v1/dashboard/organization", async (request, reply) => {
-    if (!(await requireWebUser(request, reply))) return;
-    return loadDashboardOrganization();
+    const user = await requireWebUser(request, reply);
+    if (!user) return;
+    return loadDashboardOrganization(user.id);
   });
 
   app.get("/api/v1/dashboard", async (request, reply) => {
@@ -372,8 +382,8 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
       db.select({ value: count() }).from(projects).where(eq(projects.userId, user.id)),
       db.select({ value: count() }).from(tags).where(eq(tags.userId, user.id)),
       db.select({ value: count() }).from(devices).where(and(eq(devices.userId, user.id), isNull(devices.revokedAt))),
-      includeOrganization ? loadDashboardOrganization() : Promise.resolve(null),
-      includeTextStats ? loadDashboardTextStats() : Promise.resolve(null),
+      includeOrganization ? loadDashboardOrganization(user.id) : Promise.resolve(null),
+      includeTextStats ? loadDashboardTextStats(user.id) : Promise.resolve(null),
       db
         .select({
           provider: captureRuns.provider,
@@ -381,7 +391,13 @@ export async function dashboardRoutes(app: FastifyInstance): Promise<void> {
           count: count(),
         })
         .from(captureRuns)
-        .where(gte(captureRuns.createdAt, since)).groupBy(captureRuns.provider, captureRuns.status),
+        .where(and(gte(captureRuns.createdAt, since), sql`(
+          ${captureRuns.deviceId} IN (SELECT id FROM devices WHERE user_id = ${user.id})
+          OR (${captureRuns.deviceId} IS NULL AND EXISTS (
+            SELECT 1 FROM conversations c WHERE c.user_id = ${user.id}
+            AND c.id::text = ${captureRuns.receipt}->>'conversationId'
+          ))
+        )`)).groupBy(captureRuns.provider, captureRuns.status),
       db
         .select({
           id: reports.id,

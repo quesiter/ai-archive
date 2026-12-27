@@ -564,7 +564,7 @@ function contentItemsText(value: unknown): string {
     .map((item) => {
       if (!item || typeof item !== "object") return text(item);
       const record = item as Record<string, unknown>;
-      if (record.type === "input_image" || record.type === "image") return "";
+      if (isCodexImage(record)) return "";
       return text(record.text ?? record.content ?? record.output ?? record.result ?? "");
     })
     .filter(Boolean)
@@ -680,7 +680,12 @@ function fitCodexMessages(messages: CaptureMessage[]): CaptureMessage[] {
   return output.map((message, ordinal) => ({ ...message, ordinal }));
 }
 
-function codexMessageFromPayload(
+export function isCodexImage(item: unknown): item is { type: string; image_url?: unknown; url?: unknown } {
+  return !!item && typeof item === "object" && "type" in item &&
+    ["image", "image_url", "input_image", "output_image"].includes(String(item.type));
+}
+
+export function codexMessageFromPayload(
   payload: Record<string, unknown>,
   ordinal: number,
   timestamp: unknown,
@@ -689,7 +694,9 @@ function codexMessageFromPayload(
   if (type === "message") {
     const role = codexRole(payload.role);
     if (!role) return null;
-    const content = contentItemsText(payload.content).trim();
+    const content = contentItemsText(payload.content).trim() ||
+      ((role === "user" || role === "assistant") && Array.isArray(payload.content) && payload.content.some(isCodexImage)
+        ? "[图片]" : "");
     if (!content) return null;
     return {
       ordinal,

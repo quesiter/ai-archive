@@ -19,8 +19,6 @@ export function ConversationManagement({ data, disabled, reload, onDeleted }: Ma
   const sourceUrl = safeExternalHref(canonicalUrl);
   const path = `/api/v1/conversations/${id}`;
   const projects = useLoad(() => api<ProjectOption[]>("/api/v1/projects/options"), [], "/api/v1/projects/options");
-  const attachments = useLoad(() => api<{ id: string; filename: string; size: number; digest: string }[]>(
-    `${path}/attachments`), [path]);
   const [actionError, setActionError] = useState("");
   const [pending, setPending] = useState("");
   const controls = useRef<HTMLDivElement>(null);
@@ -146,16 +144,5 @@ export function ConversationManagement({ data, disabled, reload, onDeleted }: Ma
         {!data.tags?.length && <span className="muted">暂无标签</span>}
       </div>
     </section>
-    {attachments.loading ? <p className="muted" role="status">正在读取归档原件…</p> : attachments.error ? <>
-      <ErrorBanner message={`原件列表加载失败，${attachments.error}`} />
-      <button type="button" className="secondary small" onClick={attachments.reload}>重试加载原件</button>
-    </> : !!attachments.data?.length && <section className="panel">
-      <h2>已归档原件</h2>
-      <p className="muted">下列文件已单独校验并保存。消息正文保留采集时的附件提示。</p>
-      {attachments.data.map(file => <p key={file.id} style={{ overflowWrap: "anywhere" }}>
-        <a download href={`/api/v1/attachments/${file.id}`}>{file.filename}</a> · {file.size.toLocaleString()} 字节
-        <small title={file.digest}> · SHA-256 {file.digest.slice(0, 12)}…</small>
-      </p>)}
-    </section>}
   </>;
 }

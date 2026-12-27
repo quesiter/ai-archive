@@ -8,7 +8,8 @@ describe("dashboard token stats", () => {
     const { dashboardTextStatsQuery } = await import(
       "../src/routes/dashboard.js"
     );
-    const query = new PgDialect().sqlToQuery(dashboardTextStatsQuery());
+    const query = new PgDialect().sqlToQuery(dashboardTextStatsQuery("owner"));
+    expect(query.params).toContain("owner");
     expect(query.sql).toContain("count(*) AS latest_revision_count");
     expect(query.sql).toContain("COALESCE(sum(message_count), 0) AS latest_message_count");
     expect(query.sql).toContain("FROM conversation_stats");

@@ -329,6 +329,8 @@ export default defineBackground(() => {
           method: "POST", headers: { Authorization: `Bearer ${settings.deviceToken}`, "Content-Type": "application/json" },
           body: JSON.stringify(message.upload),
         }, 90000, true);
+        if (response.status === 204 && message.upload.reuse) return null;
+        if (!response.ok && message.upload.reuse) throw new Error("附件核验请求失败");
         return response.ok ? response.json() : null;
       })();
     }

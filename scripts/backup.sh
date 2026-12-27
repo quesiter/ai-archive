@@ -72,7 +72,7 @@ case "$backup_login" in
 esac
 [ -n "$database" ] && [ -n "$user" ] || { echo "Database configuration unavailable" >&2; exit 1; }
 pg pg_dump -U "$user" -d "$database" --role=pg_read_all_data --no-password \
-  --format=custom --no-owner --no-privileges "$@" > "$partial"
+  --format=custom --no-owner --no-privileges --exclude-table-data=public.attachment_upload_parts "$@" > "$partial"
 
 # Do not publish or prune previous dumps unless PostgreSQL can read the new archive.
 toc=$(pg pg_restore --list < "$partial")

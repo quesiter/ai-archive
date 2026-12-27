@@ -33,7 +33,7 @@ async function run() {
     return Number(ordered[Math.max(0, Math.ceil(ordered.length * fraction) - 1)]!.toFixed(2));
   }
 
-  async function seed() {
+  async function seed(userId: string) {
     const [existing] = await sql`select count(*)::int as count from conversations`;
     if (Number(existing!.count) > 0) {
       assert.equal(Number(existing!.count), conversationCount, "Existing synthetic dataset scale differs from requested scale");
@@ -44,8 +44,8 @@ async function run() {
       return;
     }
     await sql`
-      insert into conversations(id,provider,external_session_id,parent_external_session_id,title,updated_at)
-      select md5('conversation-'||i)::uuid,case when i<=${conversationCount / 2} then 'chatgpt' else 'codex' end,
+      insert into conversations(id,user_id,provider,external_session_id,parent_external_session_id,title,updated_at)
+      select md5('conversation-'||i)::uuid,${userId}::uuid,case when i<=${conversationCount / 2} then 'chatgpt' else 'codex' end,
         'synthetic-'||i,case when i%20=0 then 'synthetic-'||(i-1) else null end,
         '合成项目 '||i||case when i%500=0 then ' 标题独有' else '' end,
         timestamptz '2026-10-25 00:00:00+00' - i*interval '1 minute'
@@ -76,13 +76,15 @@ async function run() {
   let app: Awaited<ReturnType<typeof buildApp>> | undefined;
   async function main() {
     const seededAt = performance.now();
-    await seed();
+    const [admin] = await sql`insert into users(username,role,password_hash,totp_secret_encrypted)
+      values('synthetic-performance','admin','unused','unused') on conflict(username) do update set role='admin' returning id`;
+    await seed(admin!.id);
+    const [owned] = await sql`select count(*)::int as n from conversations where user_id=${admin!.id}`;
+    assert.equal(owned!.n, conversationCount, "Performance fixtures require a fresh database with owned conversations");
     const {rebuildConversationSearchDocuments} = await import("../apps/server/src/services/search-documents.js");
     await db.transaction(tx => rebuildConversationSearchDocuments(tx));
     console.log(`SEEDED ${conversationCount} conversations / ${conversationCount * messagesPerConversation} messages+chunks in ${((performance.now() - seededAt) / 1000).toFixed(2)}s`);
     const token = randomBytes(32).toString("hex");
-    const [admin] = await sql`insert into users(singleton_key,username,password_hash,totp_secret_encrypted)
-      values(1,'synthetic-performance','unused','unused') on conflict(singleton_key) do update set username=excluded.username returning id`;
     await sql`insert into web_sessions(user_id,token_hash,expires_at) values(${admin!.id},${createHash("sha256").update(token).digest("hex")},now()+interval '90 days')`;
     app = await buildApp();
     const cases = [
@@ -102,6 +104,8 @@ async function run() {
       capturing = false;
       assert.equal(first.statusCode, 200, `${item.id} failed: ${first.body.slice(0, 400)}`);
       const body = first.json() as { pagination: { total: number }; items: unknown[] };
+      if (item.id === "search-no-match") assert.equal(body.pagination.total, 0);
+      else assert.ok(body.items.length > 0, `${item.id} unexpectedly measured an empty page`);
       const uniqueQueries = [...new Map(traces.map(trace => [trace.query, trace])).values()];
       const durations: number[] = [];
       for (let iteration = 0; iteration < repetitions; iteration++) {

@@ -1,0 +1,1 @@
+ALTER TABLE conversation_attachments ADD COLUMN source_modified_at timestamptz;

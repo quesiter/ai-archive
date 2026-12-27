@@ -26,7 +26,7 @@ export function verifyWindowsSyncUpdate(payload: unknown, current: string, publi
   return { bundle, sha256: update.sha256, version: update.version };
 }
 
-async function readUpdateResponse(response: Response): Promise<unknown> {
+export async function readUpdateResponse(response: Response, limit = WINDOWS_SYNC_UPDATE_LIMIT): Promise<unknown> {
   if (!response.body) throw new Error("Missing Windows sync update body");
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -36,7 +36,7 @@ async function readUpdateResponse(response: Response): Promise<unknown> {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > WINDOWS_SYNC_UPDATE_LIMIT) throw new Error("Windows sync update exceeds size limit");
+      if (size > limit) throw new Error("Windows sync update exceeds size limit");
       chunks.push(value);
     }
   } finally {

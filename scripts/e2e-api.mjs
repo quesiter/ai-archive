@@ -560,6 +560,9 @@ const allConversations = await expectPage(
 const dashboard = await expectOk(
   await fetch(`${base}/api/v1/dashboard`, { headers: { cookie } }),
 );
+assert.equal(allConversations.length, 3, "Imported conversations must belong to the uploader");
+assert.ok(allConversations.some(item => item.title === exportData[0].title), "Imported title must be visible");
+assert.equal(dashboard.counts.conversations, allConversations.length, "Dashboard and list must agree");
 const systemStatus = await expectOk(
   await fetch(`${base}/api/v1/system/status`, { headers: { cookie } }),
 );

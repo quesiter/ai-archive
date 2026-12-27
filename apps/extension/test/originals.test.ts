@@ -3,13 +3,51 @@ import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
 import { InlineImages, archiveOriginals, originalFailure, planOriginals, type OriginalUpload } from "../lib/originals";
 import type { NativeConversation } from "../lib/native-conversation";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+it("leaves the original conversation intact and skips the download for a video", async () => {
+  const native: NativeConversation = { messages: [{ externalMessageId: "m", ordinal: 0, role: "user",
+    segments: [{ type: "text", content: "Video" }] }] };
+  const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
+    sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
+  const read = vi.fn(async () => ({}));
+  planOriginals(native, { conversation_id: "s", mapping: { node: { message: {
+    id: "m", metadata: { attachments: [{ id:"file-movie", name:"movie.MP4", size:15 }] }, content: { parts: [] },
+  } } } }, "s", read);
+  const upload = vi.fn();
+  expect(await archiveOriginals(native, snapshot, "rev", () => true, upload)).toBe(0);
+  expect(originalFailure(native)).toContain("视频不归档");
+  expect(read).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it.each([true, false])("distinguishes an MPEG transport stream from TypeScript before upload (video=%s)", async video => {
+  const native: NativeConversation = { messages: [{ externalMessageId: "m", ordinal: 0, role: "user",
+    segments: [{ type: "text", content: "File" }] }] };
+  const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
+    sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
+  const bytes = new Uint8Array(4 * 188);
+  if (video) for (const offset of [0, 188, 376, 564]) bytes[offset] = 0x47;
+  else bytes.set(new TextEncoder().encode("export const answer = 42;"));
+  planOriginals(native, { conversation_id: "s", mapping: { node: { message: {
+    id: "m", metadata: { attachments: [{ id: "file-ts", name: "stream.ts", size: bytes.length }] },
+    content: { parts: [] },
+  } } } }, "s", async () => ({ download_url: "https://chatgpt.com/stream" }));
+  vi.stubGlobal("location", new URL("https://chatgpt.com/c/s"));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(bytes)));
+  const upload = vi.fn(async (f: OriginalUpload) => ({ ...f, id: "saved" }));
+  expect(await archiveOriginals(native, snapshot, "rev", () => true, upload)).toBe(video ? 0 : 1);
+  expect(upload).toHaveBeenCalledTimes(video ? 0 : 1);
+  if (video) expect(originalFailure(native)).toContain("视频不归档");
+});
 
 it("continues through a mixed batch but does not release deletion when any original is missing", async () => {
   const native: NativeConversation = { messages: [{ externalMessageId: "m", ordinal: 0, role: "user",
     segments: [{ type: "text", content: "Files" }] }] };
   const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
     sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
+  let now = 10000;
+  vi.spyOn(Date, "now").mockImplementation(() => now += 1000);
   const attachments = Array.from({ length: 14 }, (_, i) => ({
     id: "file-" + i, name: i < 9 ? i + ".md" : i + ".png", size: i === 1 ? undefined : 3,
   }));
@@ -35,7 +73,7 @@ it.each(["ok", "missing", "mismatch", "too-large", "changed", "corrupt", "untrus
       segments: [{ type: "text", content: "Question" }] }] };
     const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
       sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
-    const file = { id: "file-example", size: scenario === "too-large" ? 17000000 : 3, name: "file.webp" };
+    const file = { id: "file-example", size: scenario === "too-large" ? 536870913 : 3, name: "file.webp" };
     const raw = { conversation_id: "s", mapping: { node: { message: { id: "m",
       content: { parts: [{ content_type: "image_asset_pointer",
         asset_pointer: "sediment://" + (scenario === "mismatch" ? "file-other" : file.id) }] },
@@ -104,4 +142,57 @@ it.each([
   const upload = vi.fn(async (f: OriginalUpload) => ({ ...f, id: "saved" }));
   expect(await archiveOriginals(native, snapshot, "rev", () => true, upload)).toBe(expected);
   expect(upload).toHaveBeenCalledTimes(expected);
+});
+
+it.each(["saved", "expired", "wrong-image", "partial-response", "rate-limit", "header-limit"])(
+  "archives generated files by message without exposing temporary links: %s", async scenario => {
+    const filename = "京台高速跨海大桥_北线俯视图.png";
+    const path = "/workspace/scratch/c6e28e3d110c/" + filename;
+    const text = "[俯视图](sandbox:" + encodeURI(path) + ")";
+    const native: NativeConversation = { messages: [
+      { externalMessageId: "u", ordinal: 0, role: "user", segments: [{ type: "text", content: text }] },
+      { externalMessageId: "a", ordinal: 1, role: "assistant", segments: [
+        { type: "text", content: text + "\n" + text + "\n[x](sandbox:/mnt/data/%2e%2e/private)" },
+        { type: "code", content: "[x](sandbox:/mnt/data/code.txt)" },
+      ] },
+    ] };
+    const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
+      sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
+    const read = vi.fn(async () => scenario === "header-limit" ? { limited: true, retryAfterMs: 3000 } :
+      { download_url: "https://files.openai.com/temporary?private" });
+    planOriginals(native, { conversation_id: "s", mapping: {
+      u: { message: { id: "u" } }, a: { message: { id: "a" } },
+    } }, "s", read);
+    vi.stubGlobal("location", new URL("https://chatgpt.com/c/s"));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(scenario === "wrong-image" ? "error" :
+      new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), {
+      status: scenario === "expired" ? 403 : scenario === "rate-limit" ? 429 : scenario === "partial-response" ? 206 : 200,
+      headers: { "Retry-After": "3" },
+    })));
+    const upload = vi.fn(async (f: OriginalUpload) => ({ ...f, id: "stored" }));
+    const limited = vi.fn();
+    const count = await archiveOriginals(native, snapshot, "r", () => true, upload, limited);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith(path, "a");
+    expect(count).toBe(scenario === "saved" ? 1 : 0);
+    if (scenario === "saved") {
+      expect(upload.mock.calls[0]?.[0]).toMatchObject({ filename, size: 8, messageKey: "a" });
+      expect(JSON.stringify(upload.mock.calls)).not.toContain("private");
+    } else expect(upload).not.toHaveBeenCalled();
+    if (scenario.endsWith("-limit")) expect(limited).toHaveBeenCalledWith(3000);
+  });
+
+it("captures an image pointer with a declared size even without parallel metadata", async () => {
+  const native: NativeConversation = { messages: [{ externalMessageId: "a", ordinal: 0, role: "assistant",
+    segments: [{ type: "text", content: "[图片附件：原图未归档，请在原会话查看]" }] }] };
+  const snapshot = { messages: native.messages, sessionId: "s", provider: "chatgpt",
+    sourceKind: "chatgpt_current_branch" } as CaptureSnapshotV1;
+  planOriginals(native, { conversation_id: "s", mapping: { a: { message: { id: "a", content: { parts: [
+    { content_type: "image_asset_pointer", asset_pointer: "sediment://file-example", size_bytes: 8 },
+  ] } } } } }, "s", async () => ({ download_url: "https://chatgpt.com/file" }));
+  vi.stubGlobal("location", new URL("https://chatgpt.com/c/s"));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]))));
+  const upload = vi.fn(async (f: OriginalUpload) => ({ ...f, id: "stored" }));
+  expect(await archiveOriginals(native, snapshot, "r", () => true, upload)).toBe(1);
+  expect(upload.mock.calls[0]?.[0].filename).toMatch(/^inline-[a-f0-9]{64}\.png$/);
 });

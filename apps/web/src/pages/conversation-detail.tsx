@@ -1,6 +1,7 @@
 import { ArchiveMarkdown, CodeBlock } from "../transcript-markdown.js";
 import { revealMessage, useMessageHighlight } from "../use-message-highlight.js";
 import { MessageResults } from "../message-search.js";
+import { ConversationAttachments, filesForMessage, MessageAttachments, useAttachments, type Attachment } from "../conversation-attachments.js";
 import { ConversationManagement } from "../conversation-management.js";
 import type { ArchivedSegment, ArchivedMessage, ConversationDetailResponse } from "../api-types.js";
 import { ConversationEvidence } from "../conversation-evidence.js";
@@ -49,6 +50,15 @@ export function messageTime(value: unknown): string {
   return formatTaskTime(date);
 }
 
+function MessageHeader({ message }: { message: ArchivedMessage }) {
+  const archived = messageTime(message.createdAt);
+  const timestamp = messageTime(message.sourceCreatedAt) || (archived ? `发送时间未知 · 入库 ${archived}` : "发送时间未知");
+  return <header className="message-header">
+    <span className="speaker-chip">{speakerLabel(message)}</span>
+    <span className="message-meta">#{message.ordinal} · {timestamp}</span>
+  </header>;
+}
+
 export function cleanSegmentContent(segment: ArchivedSegment): string {
   return stripInternalConversationMetadata(String(segment.content ?? ""));
 }
@@ -58,13 +68,15 @@ export function renderSegment(segment: ArchivedSegment, key: string) {
   return renderPreparedSegment({ ...segment, content: cleanSegmentContent(segment) }, key);
 }
 
-function renderPreparedSegment(segment: ArchivedSegment, key: string) {
-  const content = segment.content;
+function renderPreparedSegment(segment: ArchivedSegment, key: string, codexFiles?: Attachment[] | null) {
+  const content = segment.type === "text"
+    ? segment.content.replace(/:chatgpt-content-reference\{index="\d+"(?: presentation="image")?\}/g, "")
+    : segment.content;
   if (!content) return null;
   const href = safeExternalHref(segment.href);
   return <div key={key} className={`segment ${segment.type}`}>
     {segment.type !== "text" && <small className="segment-label">{segmentLabel(segment.type)}</small>}
-    {segment.type === "code" ? <CodeBlock language={segment.language} code={content} /> : href ? <a href={href} target="_blank" rel="noopener noreferrer">{content}</a> : segment.type === "text" ? <ArchiveMarkdown text={content} /> : <p>{content}</p>}
+    {segment.type === "code" ? <CodeBlock language={segment.language} code={content} /> : href ? <a href={href} target="_blank" rel="noopener noreferrer">{content}</a> : segment.type === "text" ? <ArchiveMarkdown text={content} codexFiles={codexFiles} /> : <p>{content}</p>}
   </div>;
 }
 
@@ -75,12 +87,16 @@ function prepareTranscript(data: ConversationDetailResponse) {
     const contentSegments = segments.filter((segment) => segment.type !== "tool_status" && segment.type !== "reasoning");
     const isCodexInternal = data.conversation.provider === "codex" && (message.role === "tool" || message.role === "system");
     if (!contentSegments.length && !processSegments.length) return [];
-    return [{ ...message, segments, contentSegments, processSegments, isCodexInternal }];
+    const processOnly = !contentSegments.length && (message.role === "assistant" || message.role === "tool");
+    const fold = processOnly ? "process" : isCodexInternal ? "codex" : undefined;
+    return [{ ...message, segments, contentSegments, processSegments, fold }];
   });
   const groups: (typeof displayMessages)[] = [];
   for (const message of displayMessages) {
     const last = groups.at(-1);
-    if (message.isCodexInternal && last?.[0]?.isCodexInternal) last.push(message);
+    const previous = last?.at(-1);
+    // Ordinal gaps can contain separately loaded ranges or filtered messages.
+    if (last && previous && message.fold && previous.fold === message.fold && message.ordinal === previous.ordinal + 1) last.push(message);
     else groups.push([message]);
   }
   const items = [
@@ -100,6 +116,7 @@ function ConversationReader({ id }: { id: string }) {
   const location = useLocation();
   const legacyLocation = withoutLegacyRevision(location);
   const messageQuery = conversationMessageQuery(location.search, legacyLocation ? "" : location.hash);
+  const attachments = useAttachments(id);
   const state = useLoad(() => api<ConversationDetailResponse>(`/api/v1/conversations/${id}?${messageQuery}`), [id, messageQuery]);
   const transcript = useRef<HTMLElement>(null);
   const [turn, setTurn] = useState<{
@@ -163,6 +180,7 @@ function ConversationReader({ id }: { id: string }) {
   </>;
   if (!visiblePage) return <>{backLink}{error}</>;
   const data = visiblePage;
+  const codex = data.conversation.provider === "codex";
   const { displayMessages, items } = prepared!;
   const archive = data.selectedRevision;
   const pagination = data.messagePagination ?? fallbackMessagePagination(data.messages.length);
@@ -224,6 +242,7 @@ function ConversationReader({ id }: { id: string }) {
       reviewedAt={archiveReview ? formatTaskTime(archiveReview.verifiedAt) : undefined}
     />}
     </details>
+    <ConversationAttachments state={attachments} messages={data.messages} codex={codex} />
     <div className="reader-tools">
       <div className="button-group" role="group" aria-label="阅读方式">{[["", "全文"], ["outline", "消息大纲"], ["questions", "只看我的提问"]].map(([mode, label]) =>
         <button className="secondary small" key={mode} aria-pressed={reader === mode} onClick={() => setReader(mode!)}>{label}</button>)}</div>
@@ -246,7 +265,23 @@ function ConversationReader({ id }: { id: string }) {
       }
       const group = item.group;
       const message = group[0]!;
-      if (message.isCodexInternal) {
+      if (message.fold === "process" && group.length > 1) {
+        const segmentCount = group.reduce((total, entry) => total + entry.processSegments.length, 0);
+        return <details className="tool-details tool-chain process-chain" key={message.id}>
+          <summary>
+            <span>过程信息 · {group.length} 条 · {segmentCount} 段</span>
+            <small>消息 #{message.ordinal}–#{group.at(-1)!.ordinal}</small>
+          </summary>
+          {group.map(entry => <article key={entry.id} id={transcriptId(entry)} data-presentation-ordinal={entry.ordinal}
+            className={`message ${entry.role}`}>
+            <MessageHeader message={entry} />
+            <div className="message-segments">{entry.processSegments.map((segment, i) =>
+              renderPreparedSegment(segment, segment.id ?? `${entry.id}-process-${i}`))}</div>
+            <MessageAttachments message={entry} files={attachments.data} />
+          </article>)}
+        </details>;
+      }
+      if (message.fold === "codex") {
         if (group.length === 1) return toolMessage(message);
         return <details className="tool-details tool-chain" key={message.id}>
           <summary><span>Codex 工具链 · {group.length} 条</span><small>消息 #{message.ordinal}–#{group.at(-1)!.ordinal}</small></summary>
@@ -254,22 +289,24 @@ function ConversationReader({ id }: { id: string }) {
         </details>;
       }
       const prior = items[index - 1];
-      const previous = prior && "group" in prior ? prior.group.at(-1) : undefined;
+      const previous = prior && "group" in prior && prior.group.length === 1 ? prior.group[0] : undefined;
       const sameSpeaker = Boolean(previous && previous.role === message.role);
-      const sourceTimestamp = messageTime(message.sourceCreatedAt);
-      const archivedTimestamp = messageTime(message.createdAt);
-      const timestamp = sourceTimestamp || (archivedTimestamp ? `发送时间未知 · 入库 ${archivedTimestamp}` : "发送时间未知");
       const firstText = message.contentSegments[0]?.content ?? "";
+      const linked = filesForMessage(message, attachments.data, codex);
+      const body = message.contentSegments.map((segment, i) =>
+        renderPreparedSegment(segment, segment.id ?? `${message.id}-${i}`, codex ? linked : undefined));
       const sysCtx = message.role === "user" && firstText ? splitSystemContext(firstText) : { isSystemContext: false, label: "" };
       if (sysCtx.isSystemContext) {
         return <details id={transcriptId(message)} data-presentation-ordinal={message.ordinal} className="tool-details system-context-details" key={message.id}>
           <summary><span>{sysCtx.label}</span><small>消息 #{message.ordinal} · 点击展开</small></summary>
-          <div className="message-segments">{message.contentSegments.map((segment, segmentIndex) => renderPreparedSegment(segment, segment.id ?? `${message.id}-${segmentIndex}`))}</div>
+          <div className="message-segments">{body}</div>
+          <MessageAttachments message={message} files={attachments.data} linked={linked} />
         </details>;
       }
       return <article id={transcriptId(message)} data-presentation-ordinal={message.ordinal} className={`message ${message.role} ${sameSpeaker ? "same-speaker" : "speaker-start"}`} key={message.id}>
-        {!sameSpeaker && <header className="message-header"><span className="speaker-chip">{speakerLabel(message)}</span><span className="message-meta">#{message.ordinal}{timestamp ? ` · ${timestamp}` : ""}</span></header>}
-        <div className="message-segments">{message.contentSegments.map((segment, segmentIndex) => renderPreparedSegment(segment, segment.id ?? `${message.id}-${segmentIndex}`))}</div>
+        {!sameSpeaker && <MessageHeader message={message} />}
+        <div className="message-segments">{body}</div>
+        <MessageAttachments message={message} files={attachments.data} linked={linked} />
         {message.processSegments.length > 0 && <details className="tool-details inline-process">
           <summary><span>过程信息已折叠</span><small>{message.processSegments.length} 段 · 点击查看</small></summary>
           <div className="message-segments">{message.processSegments.map((segment, segmentIndex) => renderPreparedSegment(segment, segment.id ?? `${message.id}-process-${segmentIndex}`))}</div>

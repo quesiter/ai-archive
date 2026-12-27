@@ -59,6 +59,15 @@ insert into conversation_search_chunks(revision_id,message_id,chunk_index,conten
 create schema if not exists archive_semantic;
 create table archive_semantic.test_dependency(chunk_id uuid references conversation_search_chunks(id) on delete cascade);
 insert into archive_semantic.test_dependency select id from conversation_search_chunks;
+insert into attachment_blobs(digest,byte_size)
+  values(encode(sha256('fixture'::bytea),'hex'),7);
+insert into attachment_parts(digest,part,payload,part_hash)
+  select digest,0,'fixture'::bytea,digest from attachment_blobs;
+insert into conversation_attachments(conversation_id,message_key,filename,digest)
+  select c.id,'fixture',f.name,b.digest from conversations c cross join attachment_blobs b
+  cross join (values ('one.txt'),('two.txt')) f(name);
+insert into attachment_upload_parts(actor,digest,part,payload)
+  select 'unfinished',digest,0,'partial'::bytea from attachment_blobs;
 SQL
 BACKUP_MODE=full sh scripts/backup.sh
 full=$(find "$BACKUP_ROOT/daily" -name '*.dump')
@@ -74,6 +83,12 @@ if printf 'CANCEL\n' | sh scripts/restore.sh "$full"; then exit 1; fi
 psql -X -v ON_ERROR_STOP=1 -c "update message_segments set content='after backup'"
 printf 'RESTORE\n' | sh scripts/restore.sh "$facts"
 [ "$(psql -XAtc 'select content from message_segments')" = 'restore fixture' ]
+[ "$(psql -XAtc 'select count(*) from attachment_upload_parts')" = 0 ]
+[ "$(psql -XAtc 'select count(*) from conversation_attachments')" = 2 ]
+[ "$(psql -XAtc 'select link_count from attachment_blobs')" = 2 ]
+[ "$(psql -XAtc "select count(*) from attachment_parts where encode(sha256(payload),'hex') = digest")" = 1 ]
+psql -X -v ON_ERROR_STOP=1 -c "delete from conversation_attachments where filename='one.txt'"
+[ "$(psql -XAtc 'select link_count from attachment_blobs')" = 1 ]
 [ "$(psql -XAtc "select count(*) from pg_database where datname like 'archive_previous_%' and not datallowconn")" = "$((previous_count+1))" ]
 [ "$(cat "$ACTIONS")" = "$(printf 'stop\nstart')" ]
 (

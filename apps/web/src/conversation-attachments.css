@@ -1,0 +1,21 @@
+.archive-attachments { margin-block: 12px; }
+.attachment-toolbar, .attachment-files li { display: flex; align-items: center; gap: 10px; }
+.attachment-toolbar { flex-wrap: wrap; font-size: 13px; }
+.attachment-toolbar > button:last-of-type, .attachment-download { margin-inline-start: auto; }
+.attachment-toolbar input[hidden] { display: none; }
+.attachment-panel { margin-top: 10px; padding: 14px; background: var(--surface, white); border: 1px solid var(--line); border-radius: 8px; }
+.attachment-panel select { max-width: min(100%, 26rem); }
+.attachment-panel p, .attachment-note, .attachment-files small { color: var(--muted); font-size: 13px; }
+.attachment-files { padding: 0; list-style: none; margin: 10px 0 0; }
+.attachment-files li { border-top: 1px solid var(--line); padding-block: 10px; font-size: 14px; }
+.attachment-files li > small { flex: none; }
+.attachment-files li > div { min-width: 0; overflow-wrap: anywhere; }
+.attachment-files small, .attachment-note { display: block; margin-top: 4px; }
+.local-file-status { color: var(--muted); font-size: 0.85em; font-weight: normal; }
+.attachment-files img { display: block; object-fit: contain; width: 64px; height: 64px; border-radius: 5px; }
+.attachment-download { flex: none; padding: 6px; }
+.message .attachment-files img { width: min(18vw, 144px); height: 100px; }
+@media (max-width: 520px) {
+  .attachment-toolbar span { order: 3; width: 100%; }
+  .attachment-files img { width: 44px; height: 44px; }
+}

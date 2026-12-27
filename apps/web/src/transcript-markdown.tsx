@@ -1,5 +1,7 @@
-import { isValidElement, memo, useMemo, useState, type ReactNode } from "react";
+import { Children, Fragment, isValidElement, memo, useMemo, useState, type ReactNode } from "react";
 import type { Components } from "react-markdown";
+import { codexFileLink, codexOutputFiles } from "@ai-archive/contracts";
+import type { Attachment } from "./conversation-attachments.js";
 import { MarkdownContent } from "./markdown-content.js";
 import { safeExternalHref } from "./shared-ui.js";
 
@@ -44,6 +46,52 @@ const components: Components = {
   },
 };
 
-export const ArchiveMarkdown = memo(function ArchiveMarkdown({ text }: { text: string }) {
-  return <div className="archive-markdown"><MarkdownContent skipHtml components={components}>{text}</MarkdownContent></div>;
+// A drive letter would otherwise be stripped as an unknown URL scheme. Keep
+// local references only for matching, never as the href or src of a DOM node.
+function codexUrl(url: string) {
+  return codexFileLink(url) ? url : safeExternalHref(url) ?? "";
+}
+
+function codexComponents(files: Attachment[] | null): Components {
+  function local(url: string, label: ReactNode, image: boolean) {
+    const ref = codexFileLink(url);
+    if (!ref) return null;
+    const matches = files?.filter(file => file.filename === ref.filename);
+    const file = matches?.length === 1 ? matches[0] : undefined;
+    if (file) {
+      // Images already have a preview and download control in the attachment
+      // list. Keep Markdown image labels valid even inside a linked image.
+      if (image) return <span>{label || ref.filename}</span>;
+      return <a href={`/api/v1/attachments/${file.id}`} download>{label || ref.filename}</a>;
+    }
+    const status = !matches ? "附件状态待确认" : matches.length ? "同名文件，请在下方选择" : "原件未归档";
+    return <span>{label || ref.filename} <small className="local-file-status">（{status}）</small></span>;
+  }
+  return {
+    ...components,
+    p: ({ children }) => <p>{Children.map(children, child => {
+      if (typeof child !== "string" || !child.includes(":codex-file-citation{")) return child;
+      const pieces: ReactNode[] = [];
+      let pos = 0;
+      for (const ref of codexOutputFiles(child)) {
+        pieces.push(child.slice(pos, ref.start), <Fragment key={ref.start}>{local(ref.url, ref.file.filename, false)}</Fragment>);
+        pos = ref.end;
+      }
+      return [...pieces, child.slice(pos)];
+    })}</p>,
+    a: ({ href, children }) => {
+      const link = href && local(href, children, false);
+      if (link) return link;
+      const safe = safeExternalHref(href);
+      return safe ? <a href={safe} rel="noopener noreferrer" target="_blank">{children}</a> : <>{children}</>;
+    },
+    img: ({ src, alt }) => (typeof src === "string" && local(src, alt, true)) || <span>{alt || "[归档图片]"}</span>,
+  };
+}
+
+export const ArchiveMarkdown = memo(function ArchiveMarkdown({ text, codexFiles }: {
+  text: string; codexFiles?: Attachment[] | null | undefined;
+}) {
+  const options = codexFiles === undefined ? { components } : { components: codexComponents(codexFiles), urlTransform: codexUrl };
+  return <div className="archive-markdown"><MarkdownContent skipHtml {...options}>{text}</MarkdownContent></div>;
 });

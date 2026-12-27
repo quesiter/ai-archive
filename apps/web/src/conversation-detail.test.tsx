@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { ConversationDetailResponse } from "./api-types.js";
 import { ConversationDetail } from "./pages/conversation-detail.js";
 
-const fixture = vi.hoisted(() => ({ detail: null as ConversationDetailResponse | null }));
+const fixture = vi.hoisted(() => ({ files: [] as unknown[], detail: null as ConversationDetailResponse | null }));
 vi.mock("./shared-ui.js", async importOriginal => {
   const actual = await importOriginal<typeof import("./shared-ui.js")>();
   return { ...actual, useLoad: (_loader: unknown, dependencies: unknown[] = []) => ({
-    data: dependencies.length === 2 ? fixture.detail : dependencies.length === 0 ? [] : null,
+    data: dependencies.length === 2 ? fixture.detail : dependencies.length === 0 ? [] :
+      dependencies.length === 1 && String(dependencies[0]).endsWith("/attachments") ? fixture.files : null,
     error: "", loading: false, reload: vi.fn(),
   }) };
 });
@@ -32,6 +33,46 @@ function render() {
 }
 
 describe("paged archive presentation", () => {
+  it("shows one expandable row for consecutive AI and tool steps, retaining the original anchors and attachments", () => {
+    fixture.detail = detail();
+    fixture.detail.conversation.provider = "chatgpt";
+    fixture.detail.messages = [
+      { id: "ai1", ordinal: 17, role: "assistant", segments: [{ type: "reasoning", content: "确认范围" }] },
+      { id: "tool1", ordinal: 18, storedOrdinal: 42, role: "tool", externalMessageId: "tool-file",
+        segments: [{ type: "tool_status", content: "读取资料" }] },
+      { id: "ai2", ordinal: 19, role: "assistant", segments: [
+        { type: "reasoning", content: "比较结果" }, { type: "tool_status", content: "核对完成" },
+      ] },
+      { id: "reply", ordinal: 20, role: "assistant", segments: [
+        { type: "text", content: "这是正文" }, { type: "reasoning", content: "单独折叠" },
+      ] },
+    ];
+    fixture.files = [{ id: "saved-file", filename: "资料.txt", digest: "0".repeat(64), size: 16, messageKey: "tool-file" }];
+    const html = render();
+    fixture.files = [];
+    const chain = html.match(/<details class="tool-details tool-chain process-chain">[\s\S]*?<\/details>/g);
+    expect(chain).toHaveLength(1);
+    expect(chain![0]).toContain("过程信息 · 3 条 · 4 段");
+    expect(chain![0]).toContain("消息 #17–#19");
+    expect(chain![0]).toMatch(/message-17.*确认范围.*message-42.*读取资料.*下载 资料.txt.*message-19.*比较结果.*核对完成/s);
+    expect(chain![0]).not.toContain("inline-process");
+    expect(chain![0]).not.toContain("这是正文");
+    expect(html).toMatch(/message-20.*#20 · .*这是正文.*inline-process.*单独折叠/s);
+  });
+
+  it("does not merge through a user turn, ordinary text or an unloaded ordinal", () => {
+    fixture.detail = detail();
+    fixture.detail.conversation.provider = "openclaw";
+    fixture.detail.messages = [1, 2, 3, 4, 5, 6, 8, 9, 10, 11].map(ordinal => ({
+      id: String(ordinal), ordinal, role: ordinal === 3 ? "user" : "assistant",
+      segments: [{ type: ordinal === 3 || ordinal === 10 ? "text" : "tool_status", content: "内容" + ordinal }],
+    }));
+    const html = render();
+    expect(html.match(/class="tool-details tool-chain process-chain"/g)).toHaveLength(3);
+    for (const range of ["#1–#2", "#4–#6", "#8–#9"]) expect(html).toContain("消息 " + range);
+    expect(html.match(/class="tool-details inline-process"/g)).toHaveLength(1);
+  });
+
   it("shows the full archive count while rendering only the loaded page", () => {
     fixture.detail = detail();
     const html = render();
@@ -79,4 +120,23 @@ describe("paged archive presentation", () => {
     fixture.detail.conversation.provider = "openclaw";
     expect(render()).not.toContain('class="tool-details tool-chain"');
   });
+});
+
+it("distinguishes a generated file reference, a session copy and a linked server attachment", () => {
+  fixture.detail = detail();
+  const message = fixture.detail.messages[0]!;
+  message.externalMessageId = "source-id";
+  message.segments[0]!.content = ':chatgpt-content-reference{index="2"}[生成文件](sandbox:/workspace/scratch/a.png)';
+  expect(render()).toContain("尚未关联原件");
+  const file = { id: "file-id", filename: "俯视图.png", digest: "0".repeat(64), size: 128, previewType: "image/png" };
+  fixture.files = [{ ...file, messageKey: null }];
+  expect(render()).toContain("会话附件（1）");
+  expect(render()).not.toContain("/api/v1/attachments/file-id");
+  fixture.files = [{ ...file, messageKey: "source-id" }];
+  const html = render();
+  expect(html).toContain("/api/v1/attachments/file-id?preview=1");
+  expect(html).toContain("下载 俯视图.png");
+  expect(html).not.toContain("chatgpt-content-reference");
+  expect(html).not.toContain("尚未关联原件");
+  fixture.files = [];
 });

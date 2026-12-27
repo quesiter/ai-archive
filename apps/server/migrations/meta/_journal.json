@@ -309,6 +309,27 @@
       "when": 1797300000043,
       "tag": "0043_shared_request_nonces",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797300000044,
+      "tag": "0044_attachment_capacity",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797300000045,
+      "tag": "0045_attachment_source_time",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797300000046,
+      "tag": "0046_shared_attachment_content",
+      "breakpoints": true
     }
   ]
 }

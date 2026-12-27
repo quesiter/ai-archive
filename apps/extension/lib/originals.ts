@@ -1,5 +1,6 @@
+import { browserFileDigest, uploadBrowserParts } from "@ai-archive/contracts/browser-file";
 import type { NativeConversation } from "./native-conversation";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import { ATTACHMENT_PROBE_BYTES, isVideoAttachment, MAX_INLINE_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES as maxSize, type CaptureSnapshotV1 } from "@ai-archive/contracts";
 
 export function retryDelay(response: Response): number {
   const raw = response.headers.get("Retry-After");
@@ -10,15 +11,15 @@ export function retryDelay(response: Response): number {
 
 export type OriginalUpload = {
   revisionId: string; sessionId: string; messageKey: string; filename: string;
-  size: number; digest: string; data: string;
+  size: number; digest: string; data?: string; part?: number; reuse?: true;
 };
 
-type Original = { id: string; filename: string; size: number; messageKey: string };
-type Reader = (id: string) => Promise<unknown>;
+type Original = { id: string; filename: string; size?: number; messageKey: string; sandbox?: boolean; image?: boolean };
+type Reader = (id: string, sandboxMessageKey?: string) => Promise<unknown>;
 const plans = new WeakMap<NativeConversation, { files: Original[]; issues: string[]; read: Reader; sessionId: string }>();
 const failures = new WeakMap<NativeConversation, string>();
 export function originalFailure(native: NativeConversation) { return failures.get(native); }
-const maxSize = 16 * 1024 * 1024;
+export function hasOriginalPlan(native: NativeConversation) { return plans.has(native); }
 const verifiedByMessage = new WeakMap<NativeConversation, Map<string, number>>();
 
 export function verifiedOriginalCounts(native: NativeConversation) {
@@ -29,11 +30,42 @@ function obj(value: unknown) {
   return value && typeof value === "object" ? value as Record<string, unknown> : {};
 }
 
+// A generated file is scoped to the displayed assistant message. Never follow
+// an arbitrary link in the transcript or request a user-supplied URL.
+function generatedFiles(message: NativeConversation["messages"][number], messageKey: string): Original[] {
+  if (message.role !== "assistant") return [];
+  const found = new Map<string, Original>();
+  for (const segment of message.segments) {
+    if (segment.type !== "text") continue;
+    const text = segment.content.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, "");
+    for (const match of text.matchAll(/\]\(<?sandbox:(\/(?:mnt\/data|workspace\/scratch)\/[^<>\r\n)]{1,2048})>?\)/gi)) {
+      try {
+        const path = decodeURIComponent(match[1]!);
+        const parts = path.slice(1).split("/");
+        const filename = parts.at(-1)!;
+        if (parts.some(part => !part.trim() || part === "." || part === ".." || /[\\?#%\x00-\x1f]/.test(part)) ||
+            filename.length > 256) continue;
+        found.set(path, { id: path, filename, messageKey, sandbox: true });
+      } catch { /* Malformed paths cannot be fetched. Keep the source. */ }
+    }
+  }
+  return [...found.values()];
+}
+
+function imageFormat(bytes: Uint8Array) {
+  const head = Array.from(bytes.subarray(0, 12), b => b.toString(16).padStart(2, "0")).join("");
+  if (head.startsWith("89504e470d0a1a0a")) return "png";
+  if (head.startsWith("ffd8ff")) return "jpeg";
+  if (/^47494638(37|39)61/.test(head)) return "gif";
+  if (/^52494646.{8}57454250/.test(head)) return "webp";
+  return "";
+}
+
 // Resolve references only for the parsed, mounted branch. File IDs and signed
 // links never enter snapshots, logs, persisted extension state or the archive.
 export function planOriginals(native: NativeConversation, raw: unknown, sessionId: string, read: Reader) {
   const data = obj(raw);
-  if ((data.conversation_id ?? data.id) !== sessionId || native.incompleteReason) return;
+  if ((data.conversation_id ?? data.id) !== sessionId) return;
   const byId = new Map<string, Record<string, unknown>>();
   for (const node of Object.values(obj(data.mapping))) {
     const msg = obj(obj(node).message);
@@ -47,6 +79,7 @@ export function planOriginals(native: NativeConversation, raw: unknown, sessionI
     const messageKey = message.externalMessageId;
     if (!messageKey || !byId.has(messageKey)) return;
     const msg = byId.get(messageKey)!;
+    files.push(...generatedFiles(message, messageKey));
     const attachments = obj(msg.metadata).attachments ?? [];
     if (!Array.isArray(attachments)) { issues.push("附件列表格式异常"); continue; }
     const parts = obj(msg.content).parts;
@@ -71,12 +104,19 @@ export function planOriginals(native: NativeConversation, raw: unknown, sessionI
       ids.add(id);
       const size = a.size ?? a.size_bytes ?? a.file_size ?? imageSizes.get(id);
       if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > maxSize) {
-        issues.push(filename + (typeof size === "number" && size > maxSize ? " 超过 16 MiB" : " 缺少原件大小"));
+        issues.push(filename + (typeof size === "number" && size > maxSize ? " 超过 512 MiB" : " 缺少原件大小"));
         continue;
       }
       files.push({ id, filename, size, messageKey });
     }
-    for (const key of imageSizes.keys()) if (!ids.has(key)) issues.push("图片未对应到原始文件");
+    for (const [id, size] of imageSizes) {
+      if (ids.has(id)) continue;
+      if (typeof size !== "number" || !Number.isSafeInteger(size) || size <= 0 || size > maxSize) {
+        issues.push("图片缺少有效大小或超过 512 MiB");
+        continue;
+      }
+      files.push({ id, filename: "", size, messageKey, image: true });
+    }
   }
   if (files.length || issues.length) plans.set(native, { files, issues, read, sessionId });
 }
@@ -103,11 +143,24 @@ export async function archiveOriginals(native: NativeConversation, snapshot: Cap
       snapshot.sessionId !== plan.sessionId || snapshot.provider !== "chatgpt") return 0;
   const issues = [...plan.issues];
   let savedCount = 0;
-  for (const { id, messageKey, size, filename } of plan.files) {
+  let lastRequestAt = 0;
+  for (const { id, messageKey, size, filename, sandbox, image } of plan.files) {
+    // Keep source cleanup disabled when a video was intentionally excluded.
+    if (isVideoAttachment(filename)) { issues.push("视频不归档，已保留原会话"); continue; }
+    // Pace actual origin requests, including after a failed lookup.
+    const wait = lastRequestAt + 500 - Date.now();
+    if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+    lastRequestAt = Date.now();
     if (!active()) { issues.push("页面变化，上传中止"); break; }
     let reason = "原站未返回可用下载地址";
     try {
-      const info = obj(await plan.read(id));
+      const info = obj(await plan.read(id, sandbox ? messageKey : undefined));
+      if (info.limited === true) {
+        onLimit?.(Number(info.retryAfterMs) || 0);
+        issues.push("原站限制附件下载");
+        break;
+      }
+      if (!active()) { issues.push("页面变化，上传中止"); break; }
       if (typeof info.download_url !== "string") throw new Error();
       const url = new URL(info.download_url, location.origin);
       if (url.protocol !== "https:" || url.username || url.password ||
@@ -117,7 +170,7 @@ export async function archiveOriginals(native: NativeConversation, snapshot: Cap
       const response = await fetch(url, { credentials: "same-origin", redirect: "error",
         referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000) });
       if (response.status === 429) { onLimit?.(retryDelay(response)); issues.push("原站限制附件下载"); break; }
-      if (!response.ok || !response.body) {
+      if (response.status !== 200 || !response.body) {
         reason = "原件下载失败（HTTP " + response.status + "）";
         throw new Error();
       }
@@ -125,24 +178,60 @@ export async function archiveOriginals(native: NativeConversation, snapshot: Cap
         reason = "返回网页，无法确认 HTML 附件名称";
         if (!htmlFileResponse(response, filename)) throw new Error();
       }
-      reason = "原件长度不符";
-      const bytes = new Uint8Array(size);
+      reason = "原件为空、长度不符或超过 512 MiB";
+      const declared = response.headers.has("content-encoding") ? null : response.headers.get("content-length");
+      const expected = size ?? (declared === null ? undefined : Number(declared));
+      if ((expected !== undefined && (!Number.isSafeInteger(expected) || expected <= 0 || expected > maxSize)) ||
+          (declared !== null && Number(declared) !== expected)) {
+        await response.body.cancel();
+        throw new Error();
+      }
+      const chunks: Blob[] = [];
       let offset = 0;
       const reader = response.body.getReader();
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (offset + value.length > size || !active()) { await reader.cancel(); throw new Error(); }
-        bytes.set(value, offset);
         offset += value.length;
+        if (offset > (expected ?? maxSize) || !active()) { await reader.cancel(); throw new Error(); }
+        chunks.push(new Blob([value as Uint8Array<ArrayBuffer>]));
       }
-      if (offset !== size || !active()) throw new Error();
+      if (!offset || (expected !== undefined && offset !== expected) || !active()) throw new Error();
+      const file = new Blob(chunks);
+      const bytes = new Uint8Array(await file.slice(0, ATTACHMENT_PROBE_BYTES).arrayBuffer());
+      reason = "视频不归档，已保留原会话";
+      if (isVideoAttachment(filename, bytes, response.headers.get("content-type") ?? "")) throw new Error();
+      const ext = imageFormat(bytes);
+      reason = "未取得可识别的原件内容";
+      if (image && !ext) throw new Error();
+      if (sandbox) {
+        const suffix = /\.(png|jpe?g|webp|gif)$/i.exec(filename)?.[1]?.toLowerCase();
+        if (suffix && ext !== (suffix === "jpg" ? "jpeg" : suffix)) throw new Error();
+        if (/application\/(?:problem\+)?json/i.test(response.headers.get("content-type") ?? "") && !/\.json$/i.test(filename))
+          throw new Error();
+        if (!/\.html?$/i.test(filename) && /^\s*<(?:!doctype html|html)/i.test(new TextDecoder().decode(bytes.subarray(0, 256))))
+          throw new Error();
+      }
       reason = "服务器未返回匹配的校验回执";
-      await uploadVerified(bytes, snapshot.sessionId, revisionId, messageKey, upload, filename);
+      if (file.size <= MAX_INLINE_ATTACHMENT_BYTES) {
+        await uploadVerified(new Uint8Array(await file.arrayBuffer()), snapshot.sessionId, revisionId, messageKey, upload, filename, ext);
+      } else {
+        const digest = await browserFileDigest(file);
+        if (!active()) throw new Error();
+        const base = { sessionId: snapshot.sessionId, revisionId, messageKey, digest, size: file.size,
+          filename: filename || "inline-" + digest + "." + ext };
+        const probe = await upload({ ...base, reuse: true });
+        const saved = probe ? obj(probe) : await uploadBrowserParts(file, digest, async (part, data) => {
+          if (!active()) throw new Error();
+          return obj(await upload({ ...base, part, data }));
+        });
+        if (!saved.id || saved.revisionId !== revisionId || saved.digest !== digest ||
+          saved.messageKey !== messageKey || saved.size !== file.size || saved.filename !== base.filename) throw new Error();
+      }
       counts.set(messageKey, (counts.get(messageKey) ?? 0) + 1);
       savedCount++;
     } catch {
-      issues.push(filename + " " + reason);
+      issues.push((filename || "图片") + " " + reason);
     }
   }
   if (issues.length) {
@@ -180,7 +269,7 @@ export class InlineImages {
     const group = this.sources.get(key) ?? new Set<string>();
     if (group.has(src)) return true;
     if (this.sealed) { this.changed = true; return false; }
-    if (this.total >= 64 || src.length > maxSize * 3) { this.changed = true; return false; }
+    if (this.total >= 64 || src.length > MAX_INLINE_ATTACHMENT_BYTES * 3) { this.changed = true; return false; }
     group.add(src);
     this.sources.set(key, group);
     this.total++;
@@ -202,7 +291,7 @@ export class InlineImages {
         // A data: URL is decoded locally. No request to the conversation site.
         const response = await fetch(src.replace(/^data:image\/svg\+xml;utf8,/i, "data:image/svg+xml;charset=utf-8,"), { redirect: "error", credentials: "omit" });
         const bytes = new Uint8Array(await response.arrayBuffer());
-        if (!bytes.length || bytes.length > maxSize || !active()) throw new Error("内嵌图片大小异常或页面已变化");
+        if (!bytes.length || bytes.length > MAX_INLINE_ATTACHMENT_BYTES || !active()) throw new Error("内嵌图片大小异常或页面已变化");
         await uploadVerified(bytes, snapshot.sessionId, revisionId, key, upload, "",
           format === "svg+xml" ? "svg.txt" : format);
       }

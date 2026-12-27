@@ -278,7 +278,9 @@ export async function processArchive(
       },
     });
     for (const snapshot of parsed.snapshots) {
-      const result = await ingestCapture(snapshot, null);
+      // File imports have no paired device. Preserve the owner recorded at upload,
+      // including when the worker resumes or retries an existing job.
+      const result = await ingestCapture(snapshot, null, undefined, undefined, job.userId);
       result.unchanged ? (unchanged += 1) : (imported += 1);
       if (Date.now() - lastProgressAt >= IMPORT_PROGRESS_HEARTBEAT_MS) {
         await db

@@ -125,7 +125,7 @@ export async function* readBackupRows(source: Readable, filename: string, header
   };
   for await (const bytes of decodedBackup(source, filename)) {
     pendingBytes += bytes.length;
-    if (pendingBytes > MAX_RECORD_BYTES) throw new Error("Backup record exceeds 64 MiB");
+    if (pendingBytes > MAX_RECORD_BYTES) throw new Error("Backup record exceeds size limit");
     parser.write(bytes);
     yield* rows;
     rows = [];

@@ -46,10 +46,25 @@ try {
   await sql`insert into devices(id,name,kind,token_hash) values(${device},'Synthetic reliability device','openclaw_sync',${randomUUID()})`;
   const receipt = await ingestCapture(snapshot, device, "reliability-initial");
   const attachment = Buffer.from([0, 255, 128, 9, 10, 92, 34, 65]);
-  await sql`insert into conversation_attachments(conversation_id, message_key, filename, digest, payload)
-    values (${receipt.conversationId}, 'user-1', 'fixture.bin', encode(sha256(${attachment}::bytea), 'hex'), ${attachment})`;
+  const [blob] = await sql`insert into attachment_blobs(digest,byte_size)
+    values(encode(sha256(${attachment}::bytea), 'hex'),${attachment.length}) returning digest`;
+  await sql`insert into attachment_parts(digest,part,payload,part_hash)
+    values(${blob!.digest},0,${attachment},${blob!.digest})`;
+  await sql`insert into conversation_attachments(conversation_id, message_key, filename, digest)
+    values (${receipt.conversationId}, 'user-1', 'fixture.bin', ${blob!.digest}),
+    (${receipt.conversationId}, 'user-1', 'alias.bin', ${blob!.digest})`;
   const baseline = await sql`select id,content_integrity_hash from conversation_revisions order by id`;
   const archive = await createBackupArchive();
+  await check("deduplicated backups and legacy inline attachments restore to one content object", async () => {
+    const payload = JSON.parse(gunzipSync(archive.buffer).toString());
+    assert.equal(payload.tables.attachmentParts.length,1);
+    assert.equal(payload.tables.conversationAttachments.length,2);
+    for (const row of payload.tables.conversationAttachments) row.payload = payload.tables.attachmentParts[0].payload;
+    delete payload.tables.attachmentParts;
+    await restoreBackupArchive(archive.filename, gzipSync(JSON.stringify(payload)));
+    assert.equal((await sql`select link_count from attachment_blobs`)[0]?.link_count,2);
+    assert.equal((await sql`select * from attachment_parts`).length,1);
+  });
   await check("legacy and damaged backups cannot silently replace attachments", async () => {
     const payload = JSON.parse(gunzipSync(archive.buffer).toString());
     const [row] = payload.tables.conversationAttachments;
@@ -57,7 +72,7 @@ try {
     await assert.rejects(restoreBackupArchive(archive.filename, gzipSync(JSON.stringify(payload))), /附件/);
     delete payload.tables.conversationAttachments;
     await assert.rejects(restoreBackupArchive(archive.filename, gzipSync(JSON.stringify(payload))), /附件/);
-    assert.deepEqual((await sql`select payload from conversation_attachments`)[0]?.payload, attachment);
+    assert.deepEqual((await sql`select payload from attachment_parts`)[0]?.payload, attachment);
   });
   await check("consistent backup verifies and has no critical archive errors", async () => {
     assert.equal((await verifyBackupArchive(archive.filename, archive.buffer)).ok, true);
@@ -84,7 +99,7 @@ try {
     assert.deepEqual(await sql`select id,content_integrity_hash from conversation_revisions order by id`, baseline);
     const [found] = await sql`select count(*)::int as count from conversation_search_chunks where content ilike '%PostgreSQL%'`;
     assert.ok(found!.count > 0);
-    assert.deepEqual((await sql`select payload from conversation_attachments`)[0]?.payload, attachment);
+    assert.deepEqual((await sql`select payload from attachment_parts`)[0]?.payload, attachment);
   });
   await check("pre-commit interruption preserves original facts", async () => {
     await assert.rejects(restoreBackupArchive(archive.filename, archive.buffer, {
@@ -125,7 +140,7 @@ try {
     assert.equal(integrity.ok, true, JSON.stringify(integrity.errors));
     const [run] = await sql`select receipt from capture_runs where idempotency_key='reliability-initial' and device_id=${device}`;
     assert.equal(run?.receipt.conversationId, receipt.conversationId);
-    assert.deepEqual((await sql`select payload from conversation_attachments`)[0]?.payload, attachment);
+    assert.deepEqual((await sql`select payload from attachment_parts`)[0]?.payload, attachment);
   });
   console.log(`PASS ${checks} PostgreSQL reliability scenarios (synthetic data; injected checkpoint interruptions)`);
 } finally {

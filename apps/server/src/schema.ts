@@ -210,15 +210,27 @@ export const conversations = pgTable(
 );
 
 const binary = customType<{ data: Buffer }>({ dataType: () => "bytea" });
+export const attachmentBlobs = pgTable("attachment_blobs", {
+  digest: text("digest").primaryKey(),
+  byteSize: integer("byte_size").notNull(),
+  linkCount: integer("link_count").notNull().default(0),
+});
+export const attachmentParts = pgTable("attachment_parts", {
+  digest: text("digest").notNull().references(() => attachmentBlobs.digest, { onDelete: "cascade" }),
+  part: integer("part").notNull(),
+  payload: binary("payload").notNull(),
+  partHash: text("part_hash").notNull(),
+}, table => [primaryKey({ columns: [table.digest, table.part] })]);
 export const conversationAttachments = pgTable("conversation_attachments", {
   id: uuid("id").primaryKey().defaultRandom(),
   conversationId: uuid("conversation_id").notNull().references(() => conversations.id, { onDelete: "cascade" }),
   messageKey: text("message_key").notNull(),
   filename: text("filename").notNull(),
-  digest: text("digest").notNull(),
-  payload: binary("payload").notNull(),
+  digest: text("digest").notNull().references(() => attachmentBlobs.digest),
+  sourceModifiedAt: timestamp("source_modified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-}, table => [uniqueIndex("attachment_identity").on(table.conversationId, table.messageKey, table.filename, table.digest)]);
+}, table => [uniqueIndex("attachment_identity").on(table.conversationId, table.messageKey, table.filename, table.digest),
+  index("conversation_attachments_digest_idx").on(table.digest)]);
 
 export const conversationRevisions = pgTable(
   "conversation_revisions",

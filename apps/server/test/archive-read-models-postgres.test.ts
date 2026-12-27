@@ -131,7 +131,7 @@ describe("archive read models on PostgreSQL", { timeout: 20_000 }, () => {
       .update(schema.conversations)
       .set({ deletedAt: new Date() })
       .where(eq(schema.conversations.id, receipt.conversationId));
-    const [totals] = await db.execute(dashboardTextStatsQuery());
+    const [totals] = await db.execute(dashboardTextStatsQuery(null));
     expect(Number(totals.latest_revision_count)).toBe(0);
     await db.delete(schema.conversations).where(eq(schema.conversations.id, receipt.conversationId));
     expect(await db.select().from(schema.conversationSummaries)).toHaveLength(0);
@@ -415,7 +415,7 @@ describe("archive read models on PostgreSQL", { timeout: 20_000 }, () => {
     await db
       .insert(schema.conversationProjects)
       .values({ conversationId: receipt.conversationId, projectId: project.id, source: "manual" });
-    const [organization] = await db.execute(dashboardOrganizationQuery(new Date("2026-10-25T00:00:00Z")));
+    const [organization] = await db.execute(dashboardOrganizationQuery(new Date("2026-10-25T00:00:00Z"), null));
     expect(organization.categoryStats).toHaveLength(1);
     expect(organization.categoryStats[0]).toMatchObject({
       projectId: project.id,

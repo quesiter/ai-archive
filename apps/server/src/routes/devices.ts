@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import type { FastifyInstance } from "fastify";
 import {
   AdapterHeartbeatSchema,
+  CODEX_REVIEW_PATH, ReviewStats,
   DeviceKindSchema,
   PairingClaimSchema,
   WINDOWS_SYNC_UPDATE_PATH,
@@ -17,7 +18,7 @@ import {
   createPairingCode,
 } from "../services/auth.js";
 import { writeOperationLog } from "../services/operation-log.js";
-import { readWindowsSyncUpdate } from "../services/windows-sync-update.js";
+import { readCodexReview, readWindowsSyncUpdate } from "../services/windows-sync-update.js";
 import {
   discoverDeviceComponents,
   publicDeviceComponent,
@@ -98,6 +99,11 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       outboxCount: z.number().int().nonnegative().max(10_000_000).optional(),
       trackedFiles: z.number().int().min(0).max(10_000_000),
       skippedFiles: z.number().int().min(0).max(10_000_000),
+      codexReview: ReviewStats.optional(),
+      codexFiles: z.object({
+        checked: z.int().nonnegative(), verified: z.int().nonnegative(),
+        skipped: z.int().nonnegative(), pending: z.int().nonnegative(),
+      }).optional(),
     }).parse(request.body);
     await db.update(devices).set({
       adapterHealth: device.kind === "chrome_extension" ? input.adapters : undefined,
@@ -118,7 +124,33 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       skippedFiles: input.skippedFiles,
       lastSeenAt: new Date(),
     }).where(eq(devices.id, device.id));
+    if (device.kind === "openclaw_sync" && input.codexReview) {
+      const { processed, total, verified, skipped } = input.codexReview;
+      await writeOperationLog({
+        scope: "capture", entityType: "device", entityId: device.id, status: processed < total ? "partial" : "complete",
+        message: `Codex 历史路径：已检查 ${processed}/${total}，核验 ${verified} 件，跳过 ${skipped} 项`,
+        metadata: input.codexReview,
+      });
+    }
+    if (device.kind === "openclaw_sync" && input.codexFiles) {
+      const { checked, verified, skipped, pending } = input.codexFiles;
+      if (verified || skipped || pending || checked > 1) await writeOperationLog({
+        scope: "capture", entityType: "device", entityId: device.id, status: pending ? "partial" : "complete",
+        message: `Codex 附件：检查 ${checked} 份记录，核验 ${verified} 件，跳过 ${skipped} 项，待重试 ${pending} 件`,
+        metadata: input.codexFiles,
+      });
+    }
     return { ok: true };
+  });
+
+  app.get(CODEX_REVIEW_PATH, async (request, reply) => {
+    reply.header("Cache-Control", "private, no-store");
+    const device = await requireDevice(request, reply);
+    if (!device) return;
+    if (device.kind !== "openclaw_sync" || !device.userId) return reply.code(403).send();
+    const review = await readCodexReview(device.id);
+    if (!review) return reply.code(204).send();
+    return reply.type("application/json").send(review);
   });
 
   app.get(WINDOWS_SYNC_UPDATE_PATH, async (request, reply) => {

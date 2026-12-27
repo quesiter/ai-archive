@@ -5,7 +5,7 @@ import { sqlClient } from "../db.js";
 import { backfillArchiveReadModels } from "./archive-read-models.js";
 import { backfillMessageFingerprints } from "./message-fingerprints.js";
 import { readBackupRows, type BackupHeader } from "./backup-reader.js";
-import { masterKeyFingerprint, prepareBackupRow, quoteIdentifier, quotedTableName, sanitizeBackupRow, tableSpecs, validAttachment,
+import { attachmentVerifier, masterKeyFingerprint, prepareBackupRow, quoteIdentifier, quotedTableName, sanitizeBackupRow, tableSpecs, validAttachment,
   type BackupImportResult, type BackupPhase, type BackupRow, type BackupVerificationResult } from "./backup.js";
 import { consolidateArchiveConversations } from "./conversation-accumulation.js";
 import { normalizeProjectName } from "./projects.js";
@@ -18,17 +18,43 @@ type RestoreOptions = { restoreJobId?: string; onPhase?: (phase: BackupPhase, pr
 async function stageBackup(tx: Connection, filename: string, source: Readable) {
   await tx.unsafe("create temporary table backup_input (seq bigserial primary key, name text, bytes integer, data jsonb) on commit drop");
   const header: BackupHeader = { format: "", schemaVersion: 0, exportedAt: "", metadata: {}, counts: {} };
+  const legacy = new Set<string>();
+  let standalone = false;
+  function line(table: string, row: BackupRow) {
+    const json = JSON.stringify(row);
+    return `${table}\t${Buffer.byteLength(json)}\t${json}\n`;
+  }
   async function* records() {
     for await (const { table, row } of readBackupRows(source, filename, header)) {
-      if (table === "conversationAttachments" && !validAttachment(row)) throw new Error("会话附件内容或摘要无效");
-      const json = JSON.stringify(row);
+      if (table === "conversationAttachments" && Object.hasOwn(row, "payload")) {
+        if (!validAttachment(row)) throw new Error("会话附件内容或摘要无效");
+        const digest = String(row.digest);
+        if (!legacy.has(digest)) {
+          legacy.add(digest);
+          yield line("attachmentParts", { digest, part: 0, payload: row.payload, partHash: digest });
+        }
+        delete row.payload;
+      } else if (table === "conversationAttachments") standalone = true;
       // JSON escapes tabs, newlines and U+0001. This COPY CSV dialect can
       // carry a JSON document verbatim, including backslashes and quote marks.
-      yield `${table}\t${Buffer.byteLength(json)}\t${json}\n`;
+      yield line(table, row);
     }
   }
   const copy = await tx.unsafe("copy backup_input(name,bytes,data) from stdin with (format csv, delimiter E'\\t', quote E'\\x01')").writable();
   await pipeline(Readable.from(records()), copy);
+  if (legacy.size && (standalone || Object.hasOwn(header.counts, "attachmentParts")))
+    throw new Error("附件备份混用了不同的存储格式");
+  header.counts.attachmentParts ??= legacy.size;
+  if (header.counts.attachmentParts || header.counts.conversationAttachments) {
+    const unmatched = await tx.unsafe(`select 1 from backup_input where name in ('attachmentParts','conversationAttachments')
+      group by data->>'digest' having count(distinct name) <> 2 limit 1`);
+    if (unmatched.length) throw new Error("会话附件引用缺少对应原件或消息");
+    const verifier = attachmentVerifier();
+    const parts = tx.unsafe(`select data from backup_input where name='attachmentParts'
+      order by data->>'digest', (data->>'part')::int`).cursor(1) as AsyncIterable<Array<{data: BackupRow}>>;
+    for await (const batch of parts) for (const { data } of batch) verifier.add(data);
+    verifier.finish();
+  }
   await tx.unsafe("create index on backup_input(name, (data->>'id'))");
   await tx.unsafe("create index on backup_input(name, seq)");
   await tx.unsafe("analyze backup_input");
@@ -204,6 +230,12 @@ export async function restoreBackupStream(filename: string, source: Readable, op
         }
       }
       for (const spec of [...tableSpecs].reverse()) await tx.unsafe(`delete from ${quotedTableName(spec.table)}`);
+      await tx.unsafe("delete from attachment_upload_parts");
+      // Size is derived from validated hex bytes. Link counts are rebuilt by
+      // the normal attachment trigger, never accepted from the backup.
+      await tx.unsafe(`insert into attachment_blobs(digest,byte_size)
+        select data->>'digest',sum((length(data->>'payload')-2)/2)::int from backup_input
+        where name='attachmentParts' group by data->>'digest'`);
       const counts: Record<string, number> = {};
       for (const spec of tableSpecs) counts[spec.key] = await restoreTable(tx, spec, rules, verification.masterKeyMatches);
       // A changed physical message can also contribute to legacy delta descendants.

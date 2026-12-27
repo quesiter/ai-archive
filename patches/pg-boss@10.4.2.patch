@@ -1,0 +1,17 @@
+diff --git a/src/timekeeper.js b/src/timekeeper.js
+--- a/src/timekeeper.js
++++ b/src/timekeeper.js
+@@ -153,5 +153,5 @@
+ 
+   shouldSendIt (cron, tz) {
+-    const interval = cronParser.parseExpression(cron, { tz })
++    const interval = cronParser.CronExpressionParser.parse(cron, { tz })
+ 
+     const prevTime = interval.prev()
+@@ -172,5 +172,5 @@
+     const { tz = 'UTC' } = options
+ 
+-    cronParser.parseExpression(cron, { tz })
++    cronParser.CronExpressionParser.parse(cron, { tz })
+ 
+     Attorney.checkSendArgs([name, data, options], this.config)

@@ -55,7 +55,7 @@ function attachmentName(value: unknown): string | undefined {
 }
 
 /** Capture the transcript and attachment references, never opaque binary data
- * or internal asset URLs. This matches the archive's text-only storage model. */
+ * or internal asset URLs. Originals are verified separately after capture. */
 function messageBody(content: Record<string, unknown>, metadata: Record<string, unknown> | null) {
   const segments: CaptureMessage["segments"] = [];
   let unsupported = false;
@@ -329,13 +329,21 @@ export function createNativeConversationReader() {
       if (!parsed) throw new NativeConversationReadError("parse_rejected");
       if (options.prepareOriginals) {
         const token = session.accessToken;
-        planOriginals(parsed, data, sessionId, async id => {
-          const url = new URL(`/backend-api/files/${encodeURIComponent(id)}/download`, origin);
-          url.searchParams.set("conversation_id", sessionId);
+        planOriginals(parsed, data, sessionId, async (id, sandboxMessageKey) => {
+          const url = new URL(sandboxMessageKey
+            ? "/backend-api/conversation/" + encodeURIComponent(sessionId) + "/interpreter/download"
+            : "/backend-api/files/" + encodeURIComponent(id) + "/download", origin);
+          if (sandboxMessageKey) {
+            url.searchParams.set("message_id", sandboxMessageKey);
+            url.searchParams.set("sandbox_path", id);
+          } else url.searchParams.set("conversation_id", sessionId);
           const response = await fetch(url, { credentials: "same-origin", redirect: "error",
             headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) });
-          if (response.status === 429) report({ stage: "conversation", code: "rate_limited",
-            httpStatus: 429, retryAfterMs: retryDelay(response) });
+          if (response.status === 429) {
+            const retryAfterMs = retryDelay(response);
+            report({ stage: "conversation", code: "rate_limited", httpStatus: 429, retryAfterMs });
+            return { limited: true, retryAfterMs };
+          }
           return response.ok ? response.json() : null;
         });
       }

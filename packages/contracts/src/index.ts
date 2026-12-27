@@ -3,6 +3,19 @@ import { providers, webProviders } from "./presentation.js";
 export { providers, providerLabels, stripInternalConversationMetadata } from "./presentation.js";
 export type { RecaptureItemStatus, RecaptureItem, RecaptureJob, RecaptureTask, RecaptureNext, RecaptureReport } from "./recapture.js";
 
+export const MAX_ATTACHMENT_BYTES = 512 * 1024 * 1024;
+export const MAX_INLINE_ATTACHMENT_BYTES = 32 * 1024 * 1024;
+export const ATTACHMENT_PART_BYTES = 4 * 1024 * 1024;
+export { codexFileLink, codexFileName, codexOutputFiles, codexMessageKey, attachmentImageType, isVideoAttachment, ATTACHMENT_PROBE_BYTES } from "./codex-files.js";
+export * from "./codex-review.js";
+export const AttachmentNameSchema = z.string().min(1).max(256).regex(/^[^\\/\x00-\x1f\x7f]+$/)
+  .refine(name => !!name.trim() && !/^\.{1,2}$/.test(name));
+export const CodexAttachmentSourceSchema = z.object({
+  role: z.enum(["assistant", "user"]),
+  createdAt: z.string().datetime({ offset: true }).optional(),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type CodexAttachmentSource = z.infer<typeof CodexAttachmentSourceSchema>;
 export const ProviderSchema = z.enum(providers);
 export type Provider = z.infer<typeof ProviderSchema>;
 export const AdapterHeartbeatSchema = z.object({

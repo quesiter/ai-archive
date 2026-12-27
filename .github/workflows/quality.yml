@@ -68,3 +68,16 @@ jobs:
           # Only the isolated test inspects migration history.
           psql -X -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA drizzle TO archive_runtime; GRANT SELECT ON drizzle.__drizzle_migrations TO archive_runtime"
           DATABASE_URL="$ARCHIVE_RUNTIME_DATABASE_URL" pnpm test:reliability-postgres
+          # Use independent fixtures. Only recapture injects a test-only SQL trigger.
+          for suite in attachment recapture; do
+            export PGDATABASE="archive_${suite}_test_1"
+            createdb "$PGDATABASE"
+            export DATABASE_URL="postgres://archive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
+            export ARCHIVE_RUNTIME_DATABASE_URL="postgres://archive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
+            (cd apps/server && node dist/migrate.js)
+            if [ "$suite" = attachment ]; then
+              DATABASE_URL="$ARCHIVE_RUNTIME_DATABASE_URL" pnpm test:attachments-postgres
+            else
+              pnpm test:recapture-postgres
+            fi
+          done

@@ -9,11 +9,12 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { getTableName } from "drizzle-orm/table";
 import { getTableColumns } from "drizzle-orm/utils";
 import { z } from "zod";
-import { WorkingDirectorySchema } from "@ai-archive/contracts";
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, WorkingDirectorySchema } from "@ai-archive/contracts";
 import { config } from "../config.js";
 import { sqlClient } from "../db.js";
 import {
   analysisRuns,
+  attachmentParts,
   backgroundTasks,
   captureRuns,
   conversationAttachments,
@@ -54,7 +55,7 @@ const EXPORT_CURSOR_BATCH_SIZE = 100;
 export const MAX_BACKUP_COMPRESSED_BYTES = 512 * 1024 * 1024;
 export const MAX_BACKUP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
 export const MAX_BACKUP_ROWS_PER_TABLE = 2_000_000;
-export const MAX_RECORD_BYTES = 64 * 1024 * 1024;
+export const MAX_RECORD_BYTES = 2 * MAX_INLINE_ATTACHMENT_BYTES + 1024 * 1024;
 const BACKUP_MEMORY_RESERVE_BYTES = 32 * 1024 * 1024;
 // JSON decoding, schema validation, reference indexes and restore preparation
 // retain several object graphs. Small JSON rows cost far more than their bytes.
@@ -97,6 +98,7 @@ interface TableSpec {
 export const tableSpecs = [
   { key: "devices", table: devices },
   { key: "conversations", table: conversations },
+  { key: "attachmentParts", table: attachmentParts },
   { key: "conversationAttachments", table: conversationAttachments },
   { key: "recaptureJobs", table: recaptureJobs },
   { key: "recaptureItems", table: recaptureItems },
@@ -224,20 +226,20 @@ function selectRowsSql(table: PgTable): string {
       let source = quoteIdentifier(column.name);
       if (table === conversationRevisions && fieldName === "searchText") source = "''";
       // Use bytea's explicit hex input format regardless of the server's bytea_output.
-      if (table === conversationAttachments && fieldName === "payload") {
+      if (table === attachmentParts && fieldName === "payload") {
         source = "chr(92) || 'x' || encode(payload, 'hex')";
       }
       return `${source} as ${quoteIdentifier(fieldName)}`;
     })
     .join(", ");
-  return `select ${selectList} from ${quotedTableName(table)}`;
+  return `select ${selectList} from ${quotedTableName(table)}` + (table === attachmentParts ? " order by digest,part" : "");
 }
 
 async function* streamBackupRecords(client: Awaited<ReturnType<typeof sqlClient.reserve>>, counts: Record<string, number>) {
   yield JSON.stringify({ format: NDJSON_BACKUP_FORMAT, schemaVersion: 2, exportedAt: new Date().toISOString(),
     metadata: { appVersion: appVersion(), masterKeyFingerprint: masterKeyFingerprint(), snapshotIsolation: "repeatable read" }, counts }) + "\n";
   for (const spec of tableSpecs) {
-    const batchSize = spec.table === conversationAttachments ? 1 : EXPORT_CURSOR_BATCH_SIZE;
+    const batchSize = spec.table === attachmentParts ? 1 : EXPORT_CURSOR_BATCH_SIZE;
     const cursor = client.unsafe(selectRowsSql(spec.table)).cursor(batchSize) as AsyncIterable<BackupRow[]>;
     for await (const batch of cursor) for (const row of batch) {
       const record = JSON.stringify({ table: spec.key, row }) + "\n";
@@ -482,9 +484,40 @@ export async function verifyBackupArchive(
 export function validAttachment(row: BackupRow): boolean {
   const value = row.payload;
   if (typeof value !== "string" || !value.startsWith("\\x") ||
-      value.length < 4 || value.length > 2 + 2 * 16 * 1024 * 1024 || value.length % 2) return false;
+      value.length < 4 || value.length > 2 + 2 * MAX_INLINE_ATTACHMENT_BYTES || value.length % 2) return false;
   const bytes = Buffer.from(value.slice(2), "hex");
   return bytes.length * 2 === value.length - 2 && createHash("sha256").update(bytes).digest("hex") === row.digest;
+}
+
+// Accept the old single-payload representation or an ordered group of
+// bounded parts. Recompute the file digest as well as the part hashes.
+export function attachmentVerifier() {
+  let digest = "", index = 0, bytes = 0;
+  let hash = createHash("sha256");
+  const fail = (): never => { throw new Error("会话附件内容或摘要无效"); };
+  function finish() {
+    if (digest && (hash.digest("hex") !== digest || bytes > MAX_ATTACHMENT_BYTES ||
+      (index > 1 && bytes <= MAX_INLINE_ATTACHMENT_BYTES))) fail();
+  }
+  return {
+    finish,
+    add(row: BackupRow) {
+      if (typeof row.digest !== "string" || !/^[a-f0-9]{64}$/.test(row.digest) ||
+        !validAttachment({ digest: row.partHash, payload: row.payload })) return fail();
+      if (row.digest !== digest) {
+        finish();
+        digest = row.digest;
+        index = bytes = 0;
+        hash = createHash("sha256");
+      }
+      const data = Buffer.from((row.payload as string).slice(2), "hex");
+      if (row.part !== index || index >= 128 || bytes !== index * ATTACHMENT_PART_BYTES ||
+        (index > 0 && data.length > ATTACHMENT_PART_BYTES)) fail();
+      hash.update(data);
+      bytes += data.length;
+      index++;
+    },
+  };
 }
 
 export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVerificationResult {
@@ -494,9 +527,19 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
   const warnings = [...prepared.warnings];
   const missingTables = tableSpecs
     .map((spec) => spec.key)
-    .filter((key) => key !== "conversationAttachments" && !Object.prototype.hasOwnProperty.call(tables, key));
+    .filter((key) => !["conversationAttachments", "attachmentParts"].includes(key) && !Object.prototype.hasOwnProperty.call(tables, key));
   if (!tables.conversationAttachments) warnings.push("旧版备份未包含会话附件。");
-  if (tables.conversationAttachments?.some(row => !validAttachment(row))) errors.push("会话附件内容或摘要无效");
+  if (tables.attachmentParts) {
+    const links = new Set((tables.conversationAttachments ?? []).map(row => row.digest));
+    const parts = new Set(tables.attachmentParts.map(row => row.digest));
+    if (links.size !== parts.size || [...links].some(digest => !parts.has(digest))) errors.push("会话附件引用无效");
+    const verifier = attachmentVerifier();
+    try {
+      for (const row of [...tables.attachmentParts].sort((a,b) => String(a.digest).localeCompare(String(b.digest)) ||
+        Number(a.part) - Number(b.part))) verifier.add(row);
+      verifier.finish();
+    } catch { errors.push("会话附件内容或摘要无效"); }
+  } else if (tables.conversationAttachments?.some(row => !validAttachment(row))) errors.push("会话附件内容或摘要无效");
   if (missingTables.length) errors.push(`缺少业务表：${missingTables.join(", ")}`);
 
   const conversationIds = backupIdSet(tables, "conversations");

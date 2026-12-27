@@ -7,7 +7,7 @@ import { decideCaptureAction } from "../lib/capture-decision";
 import { fullCaptureResult, type CaptureReceipt } from "../lib/capture-result";
 import { loadedTargets, queueTarget, pauseQueue, type Outcome } from "../lib/cleanup-queue";
 import { verifyBranch, sourceDeletionBlocker, deleteArchivedSource, observeMedia, unmatchedMedia } from "../lib/source-cleanup";
-import { InlineImages, archiveOriginals, originalFailure, verifiedOriginalCounts } from "../lib/originals";
+import { InlineImages, archiveOriginals, hasOriginalPlan, originalFailure, verifiedOriginalCounts } from "../lib/originals";
 import { isSourceCleanupBuild, supportsSourceCleanup } from "../lib/edition";
 import { createNativeConversationReader, type NativeConversation } from "../lib/native-conversation";
 import type { CaptureUiState, ExtensionMessage, ExtensionSettings } from "../lib/messages";
@@ -906,8 +906,7 @@ export default defineContentScript({
         const uploadReady = receipt?.completeness === "complete" || branchVerified;
         if (branchVerified) captureState.message = "已核验当前分支 " + snapshot.messages.length + " 条，另保留历史消息 " +
           receipt!.branchProof!.inactiveCount + " 条（未核验历史分支）";
-        if (native && receipt?.revisionId && uploadReady && receipt.messageCount === snapshot.messages.length &&
-            snapshot.messages.some(m => m.segments.some(s => s.content.includes("原文件未归档")))) {
+        if (native && hasOriginalPlan(native) && receipt?.revisionId && receipt.messageCount === snapshot.messages.length) {
           await publishState({ status: "syncing", provider: snapshot.provider, sessionId: snapshot.sessionId,
             message: "正在读取、上传并核验附件原件，请保持当前页面打开。" });
           verified = await archiveOriginals(native, snapshot, receipt.revisionId, canProceed, upload =>
@@ -945,7 +944,7 @@ export default defineContentScript({
         }
         if (!cleanupHref) {
           if (verified) cleanupResult = `服务器已保存并核验 ${verified} 个原件。`;
-          if (blocker && receipt && (receipt.branchProof || inlineIssue || media || snapshot.messages.some(m => m.segments.some(s => /原图未归档|原文件未归档|sandbox:\//.test(s.content))))) {
+          if (blocker && receipt && (receipt.branchProof || failedOriginal || inlineIssue || media || snapshot.messages.some(m => m.segments.some(s => /原图未归档|原文件未归档|sandbox:\//.test(s.content))))) {
             cleanupResult = `${blocker}。已保留原对话。`;
             cleanupBlocked = true;
           }

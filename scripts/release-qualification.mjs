@@ -1,6 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { hostname, homedir, tmpdir } from "node:os";
+
+// The qualification report is distributed with the public release.
+function publicOutput(value) {
+  for (const [local, label] of [[tmpdir(), "<tmp>"], [process.cwd(), "<workspace>"], [homedir(), "<home>"], [hostname(), "<host>"]]) {
+    if (!local || local.length < 3) continue;
+    for (const variant of new Set([local, local.replaceAll("\\", "/"), JSON.stringify(local).slice(1, -1)])) {
+      value = value.replaceAll(variant, label);
+    }
+  }
+  return value;
+}
 
 const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
 if (![22, 24].includes(nodeMajor)) {
@@ -56,7 +68,7 @@ for (const check of checks) {
       passedTests: [...output.matchAll(/\bTests\s+[^\r\n]*?(\d+) passed/g)].reduce((total, match) => total + Number(match[1]), 0),
       passedFiles: [...output.matchAll(/Test Files\s+[^\r\n]*?(\d+) passed/g)].reduce((total, match) => total + Number(match[1]), 0),
     } } : {}),
-    output: output.slice(-20_000),
+    output: publicOutput(output).slice(-20_000),
   });
   console.log(`${passed ? "PASS" : "FAIL"}\t${check.label}\t${results.at(-1).durationMs}ms`);
   if (!passed && process.env.RELEASE_QUALIFICATION_CONTINUE !== "true") break;
@@ -71,7 +83,7 @@ const report = {
   scope: "automated-checks-only",
   productionReady: false,
   manualChecks: [
-    "Fresh PostgreSQL migration 0000 → 0035",
+    "Fresh PostgreSQL migration 0000 → 0046",
     "V2.2 production-shaped database migration to the current release",
     "Windows 10/11 portable package smoke",
     "macOS LaunchAgent package smoke",

@@ -28,6 +28,9 @@ import { EmptyGrokBuildTranscriptError, GROK_BUILD_ADAPTER_VERSION, parseGrokBui
 import { ANTIGRAVITY_ADAPTER_VERSION, EmptyAntigravityTranscriptError } from "./antigravity.js";
 import { antigravitySourceInfo, readAntigravityDatabase } from "./antigravity-db.js";
 import { z } from "zod";
+import { uploadAttachments } from "./attachments.js";
+import { ATTACHMENT_FORMAT_VERSION, createAttachmentUploader, sixMonthsAgo, type AttachmentProgress } from "./codex-attachments.js";
+import { createCodexReview, type ReviewCursor } from "./codex-file-review.js";
 import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
 import type {
   CaptureDeltaV1,
@@ -82,7 +85,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.8.0";
+const SYNC_AGENT_VERSION = "V2.8.5";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -111,6 +114,7 @@ const ConfigSchema = z.object({
   deviceToken: z.string().min(20),
   openClawRoot: z.string().default(join(homedir(), ".openclaw")),
   codexRoots: z.array(z.string()).default([]),
+  codexAttachments: z.boolean().default(true),
   claudeCodeRoots: z.array(z.string()).default([]),
   grokBuildRoots: z.array(z.string()).default([]),
   antigravityRoots: z.array(z.string()).default([]),
@@ -139,6 +143,8 @@ interface LocalFileState {
   sessionId?: string | undefined;
   title?: string | undefined;
   revisionId?: string | undefined;
+  conversationId?: string | undefined;
+  attachments?: AttachmentProgress | undefined;
   baselineContentHash?: string | undefined;
   completeness?: "complete" | "partial" | undefined;
   branchFingerprint?: string | undefined;
@@ -154,6 +160,7 @@ interface LocalFileState {
 }
 
 interface SyncState {
+  codexReview?: ReviewCursor;
   files: Record<string, string | LocalFileState>;
   codexHistoryLineageVersion?: number;
   workingDirectoryHistoryRoots?: string;
@@ -485,6 +492,7 @@ async function readCodexParentSessionId(path: string): Promise<string | undefine
 // Older servers return just the revision and source count. A proxy login page
 // or unrelated JSON must never advance the durable read cursor.
 const CaptureReceiptSchema = z.object({
+  conversationId: z.guid().optional(),
   revisionId: z.guid(),
   messageCount: z.number().int().nonnegative(),
   completeness: z.enum(["complete", "partial"]).optional(),
@@ -691,6 +699,8 @@ async function sendHeartbeat(input: {
   state: SyncState;
   trackedFiles: number;
   skippedFiles: number;
+  codexFiles?: AttachmentSummary | undefined;
+  codexReview?: ReviewCursor | undefined;
   lastError?: { at: string; code: string };
 }): Promise<void> {
   const response = await fetchArchive(archiveOrigins(input.config.serverUrl), "/api/v1/devices/heartbeat", {
@@ -708,6 +718,8 @@ async function sendHeartbeat(input: {
       lastErrorCode: input.lastError?.code ?? null,
       trackedFiles: input.trackedFiles,
       skippedFiles: input.skippedFiles,
+      codexFiles: input.codexFiles,
+      codexReview: input.codexReview,
     }),
   }, { replay: true, timeoutMs: 15_000 });
   if (response.status === 401) throw new AuthenticationRevoked();
@@ -737,6 +749,7 @@ function stateFromSnapshot(input: {
     ...(input.snapshot.workingDirectory ? { workingDirectory: input.snapshot.workingDirectory } : {}),
     ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
     revisionId: input.result.revisionId,
+    conversationId: input.result.conversationId,
     completeness: input.result.completeness ?? input.snapshot.completeness.status,
     ...(input.snapshot.completeness.status === "complete" && input.result.completeness === "complete" &&
         input.result.baselineContentHash && input.result.messageCount === input.snapshot.messages.length
@@ -774,6 +787,7 @@ function stateFromDelta(input: {
     ...(input.delta.workingDirectory ? { workingDirectory: input.delta.workingDirectory } : {}),
     ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
     revisionId: input.result.revisionId,
+    conversationId: input.result.conversationId ?? input.previous.conversationId,
     completeness: input.result.completeness,
     baselineContentHash: input.result.completeness === "complete" &&
       input.result.messageCount === input.delta.baseMessageCount + input.delta.appendedMessages.length
@@ -1344,15 +1358,65 @@ async function reconcileHistoryWorkingDirectories(config: SyncConfig, state: Syn
   console.log(`Working directory history: checked ${scan.files.length} files without age/size/count limits; updated ${result.updated}, unchanged ${result.unchanged}, not archived ${result.notFound}, conflicts ${scan.conflicts.length + result.rejected}.`);
 }
 
+type AttachmentSummary = { checked: number; verified: number; skipped: number; pending: number };
+
+// The transcript cursor remains authoritative. Revisit acknowledged Codex files
+// independently of the normal age/count filter, never sending old chat bodies.
+function createCodexAttachmentScan(config: SyncConfig, options: SyncRunOptions) {
+  const collect = createAttachmentUploader(config, options.delayMs);
+  const allowed = createTranscriptPathFilter(config);
+  return async (state: SyncState, paths?: Set<string>, budgetMs = Infinity) => {
+    if (!config.codexAttachments || !config.codexRoots.length) return;
+    const since = sixMonthsAgo(new Date());
+    const deadline = Date.now() + budgetMs;
+    const summary: AttachmentSummary = { checked: 0, verified: 0, skipped: 0, pending: 0 };
+    const candidates = Object.values(state.files).filter((f): f is LocalFileState =>
+      typeof f === "object" && f.source === "codex" && !f.lastSkippedReason && f.modifiedAt >= since &&
+      (!paths || paths.has(f.filePath)) && allowed("codex", f.filePath) &&
+      (f.attachments?.formatVersion !== ATTACHMENT_FORMAT_VERSION || f.attachments.offset < f.readOffset ||
+        f.attachments.pending.some(ref => !ref.retryAt || ref.retryAt <= Date.now())));
+    for (const file of candidates.sort((a, b) => b.modifiedAt - a.modifiedAt)) {
+      if (Date.now() >= deadline) break;
+      const { filePath, sessionId, revisionId, attachments } = file;
+      if (!sessionId || !revisionId || state.files[filePath] !== file) continue;
+      try {
+        const info = await lstat(filePath);
+        if (!info.isFile() || info.isSymbolicLink() || info.size < file.readOffset ||
+            (file.fileIdentity && file.fileIdentity !== fileIdentity(info)) ||
+            (file.cursorAnchor || file.fullFileHash ? !await matchesSavedCursor(filePath, file)
+              : info.size !== file.fileSize || info.mtimeMs !== file.modifiedAt)) continue;
+        const verified = attachments?.verified ?? 0, skipped = attachments?.skipped ?? 0;
+        file.attachments = await collect(filePath, { ...file, sessionId, revisionId }, attachments, since);
+        summary.checked++;
+        summary.verified += file.attachments.verified - verified;
+        summary.skipped += file.attachments.skipped - skipped;
+        summary.pending += file.attachments.pending.length;
+        await stateStore.save({ files: { [filePath]: file } });
+      } catch (error) {
+        if (error instanceof AuthenticationRevoked) throw error;
+        summary.skipped++;
+      }
+    }
+    if (summary.checked || summary.skipped) {
+      console.log(`Codex 附件：检查 ${summary.checked} 份记录，核验 ${summary.verified} 件，跳过 ${summary.skipped} 项，待重试 ${summary.pending} 件`);
+      return summary;
+    }
+    return undefined;
+  };
+}
+
 async function run(args: string[]): Promise<void> {
   const config = await loadConfig();
   const state = await stateStore.load() as SyncState;
   const options = parseSyncOptions(args);
   const submit = createCaptureUploader(config, options.delayMs);
+  const scanAttachments = createCodexAttachmentScan(config, options);
   await logVersionHandshake(config.serverUrl);
   console.log(formatLimitSummary(options));
   let stopping = false;
   const windowsUpdate = supervisedWindowsUpdate(process.argv[1]);
+  const review = windowsUpdate && config.codexAttachments && config.codexRoots.length
+    ? createCodexReview(config, process.argv[1]!, options.delayMs) : undefined;
   const lookup = createSourceLookup(config);
   const pending = new Set<string>();
   const pendingAntigravitySummaries = new Set<string>();
@@ -1418,8 +1482,22 @@ async function run(args: string[]): Promise<void> {
       const skippedFiles = Object.values(state.files).filter(
         (value) => typeof value === "object" && Boolean(value.lastSkippedReason),
       ).length;
+      const codexFiles = await scanAttachments(state, all ? undefined : new Set(paths), all ? 25_000 : 5_000);
+      let codexReview: ReviewCursor | undefined;
+      if (all && review) {
+        try {
+          codexReview = await review(state.codexReview, codexFiles?.verified ? 20_000 : 45_000);
+          if (codexReview) {
+            state.codexReview = codexReview;
+            await stateStore.save({ metadata: { codexReview } });
+          }
+        } catch (error) {
+          if (error instanceof AuthenticationRevoked) throw error;
+          console.warn("历史附件检查暂缓，将在后台重试。");
+        }
+      }
       await stateStore.compact(trackedFiles, all);
-      await sendHeartbeat({ config, state, trackedFiles, skippedFiles, ...(lastError ? { lastError } : {}) }).catch(warnRecoverableError);
+      await sendHeartbeat({ config, state, trackedFiles, skippedFiles, codexFiles, codexReview, ...(lastError ? { lastError } : {}) }).catch(warnRecoverableError);
       await writeSyncStatus(configPath, { trackedFiles, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: lastError?.code });
       if (windowsUpdate) {
         // Persist the current scan before asking the launcher to switch binaries.
@@ -1515,6 +1593,7 @@ async function rebuild(args: string[]): Promise<void> {
     if (!Object.hasOwn(state.files, path)) removed[path] = null;
   }
   if (Object.keys(removed).length) await stateStore.save({ files: removed });
+  const codexFiles = await createCodexAttachmentScan(config, options)(state);
   await stateStore.compact(Object.keys(state.files).length, true);
   const skippedFiles = Object.values(state.files).filter(
     (value) => typeof value === "object" && Boolean(value.lastSkippedReason),
@@ -1523,6 +1602,7 @@ async function rebuild(args: string[]): Promise<void> {
     config,
     state,
     trackedFiles: files.length,
+    codexFiles,
     skippedFiles,
     ...(failed ? { lastError: { at: new Date().toISOString(), code: "SYNC_FAILED" } } : {}),
   }).catch(warnRecoverableError);
@@ -1643,6 +1723,7 @@ Usage:
   ai-archive-sync pair --preserve-config --code ABCD1234
   ai-archive-sync ensure-claude-root
   ai-archive-sync status
+  ai-archive-sync upload-attachments --manifest ./manifest.json [--dry-run]
   ai-archive-sync run [--recent-days 14] [--skip-initial-scan]
   ai-archive-sync rebuild [--recent-days 14] [--max-files 500]
   ai-archive-sync rebuild --recent-days 0 --max-files 0
@@ -1690,6 +1771,10 @@ async function main(): Promise<void> {
     await pair(args);
   } else if (command === "ensure-claude-root") {
     await ensureClaudeCodeRoots();
+  } else if (command === "upload-attachments") {
+    const manifest = optionValue(args, "manifest");
+    if (!manifest) throw new Error("请用 --manifest 指定附件清单文件");
+    await uploadAttachments(manifest, args.includes("--dry-run") ? undefined : await loadConfig());
   } else if (command === "status") {
     console.log(statusPagePath(configPath));
   } else if (command === "run") {

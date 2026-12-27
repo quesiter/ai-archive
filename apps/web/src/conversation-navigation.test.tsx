@@ -90,6 +90,35 @@ it("distinguishes indeterminate, partial and completed work", () => {
   expect(measuredProgress("completed", null, null)).toBe(100);
 });
 
+it("routes Codex drive and relative links only to this message's saved files and leaves missing links inert", async () => {
+  const files = ["旧报告.md", "报告.html", "图.png", "测算.xlsx"].map((filename, i) => ({
+    id: "file-" + i, filename, digest: "a".repeat(64), size: 12, messageKey: "codex:answer",
+    previewType: i === 2 ? "image/png" : null,
+  }));
+  const content = [
+    "[旧版](outputs/旧报告.md)", "[网页](C:/Users/test/outputs/报告.html)", "![图](outputs/图.png)",
+    "[漏采](outputs/未上传.md)", "[坏链接](javascript:alert(1))", "[来源](https://example.org/info.md)",
+    ':codex-file-citation{path="F:/outputs/测算.xlsx" artifact_kind="workbook" purpose="output"}',
+  ].join("\n\n");
+  vi.stubGlobal("fetch", async (url: string) => url.endsWith("/attachments") ? Response.json(files) : Response.json({
+    conversation: { ...row, provider: "codex" }, tags: [], revisions: [],
+    messages: ["answer", "other"].map((id, ordinal) => ({ id, role: "assistant", ordinal, segments: [{ type: "text", content }] })),
+    messagePagination: { total: 2, limit: 50, offset: 0, hasMore: false },
+  }));
+  await act(async () => root.render(<MemoryRouter initialEntries={["/conversations/example"]}>
+    <Routes><Route path="/conversations/:id" element={<ConversationDetail />} /></Routes>
+  </MemoryRouter>));
+  await act(async () => { await import("react-markdown"); });
+  const body = document.querySelector("#message-0")!;
+  expect([...body.querySelectorAll(".archive-markdown a[download]")].map(a => a.getAttribute("href")))
+    .toEqual(["/api/v1/attachments/file-0", "/api/v1/attachments/file-1", "/api/v1/attachments/file-3"]);
+  expect(body.querySelector("img")?.getAttribute("src")).toBe("/api/v1/attachments/file-2?preview=1");
+  expect(body.querySelector('a[href="https://example.org/info.md"]')).toBeTruthy();
+  expect(body.textContent).toContain("原件未归档");
+  expect(document.querySelector("#message-1 a[download]")).toBeNull();
+  expect(document.querySelector('a[href*="outputs/"], a[href^="javascript:"], a[href^="C:"]')).toBeNull();
+});
+
 it("reveals the matching nested process without opening unrelated details", () => {
   const target = document.createElement("details");
   target.innerHTML = "<summary>过程</summary><details>其他</details><details><p>命中内容</p></details>";
@@ -97,4 +126,26 @@ it("reveals the matching nested process without opening unrelated details", () =
   revealMessage(target, "命中");
   expect(target.open).toBe(true);
   expect([...target.querySelectorAll("details")].map(d => d.open)).toEqual([false, true]);
+});
+
+it("opens only the matching process group from a search link and can collapse it again", async () => {
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 0; });
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("fetch", async (url: string) => {
+    if (!new URL(url, "http://localhost").pathname.endsWith("/example")) return Response.json([]);
+    return Response.json({ conversation: row, tags: [], revisions: [],
+      messages: [17, 18, 19, 20, 21].map(ordinal => ({
+        id: String(ordinal), ordinal, role: ordinal === 19 ? "user" : ordinal % 2 ? "assistant" : "tool",
+        segments: [{ type: ordinal === 19 ? "text" : "tool_status", content: "步骤" + ordinal }],
+      })),
+    });
+  });
+  await act(async () => root.render(<MemoryRouter initialEntries={["/conversations/example?q=步骤21#message-21"]}>
+    <Routes><Route path="/conversations/:id" element={<ConversationDetail />} /></Routes>
+  </MemoryRouter>));
+  const groups = [...document.querySelectorAll<HTMLDetailsElement>(".process-chain")];
+  expect(groups.map(group => group.open)).toEqual([false, true]);
+  expect(groups[1]?.querySelectorAll("summary")).toHaveLength(1);
+  await act(async () => groups[1]!.querySelector("summary")!.click());
+  expect(groups[1]?.open).toBe(false);
 });

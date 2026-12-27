@@ -773,6 +773,17 @@ label { display: flex; flex-direction: column; gap: .4rem; font-size: var(--text
 .hidden-process { opacity: .82; }
 .hidden-process summary { background: var(--soft); color: var(--muted); }
 .inline-process { margin-top: .7rem; }
+.process-chain > summary { flex-wrap: wrap; row-gap: .25rem; }
+.process-chain > .message {
+  padding: .75rem 1rem;
+  border: 0;
+  border-inline-start: 2px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
+.process-chain > .message + .message { border-top: 1px solid var(--hairline); }
+.process-chain .message-header { flex-wrap: wrap; row-gap: .25rem; }
+.process-chain .speaker-chip { min-width: 0; overflow-wrap: anywhere; }
 .export-links { display: inline-flex; align-items: center; gap: .32rem; flex-wrap: wrap; }
 .export-links > span { color: var(--muted); font-size: var(--text-caption); font-weight: 750; }
 .export-links .button-link { display: inline-flex; align-items: center; }

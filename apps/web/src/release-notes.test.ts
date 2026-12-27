@@ -39,7 +39,12 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-12-15",version:"V2.8.0",title:"归档体验、数据保护与恢复可靠性"});
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-27",version:"V2.8.5",title:"导入归属、总览统计与附件识别修复"});
+    for (const topic of ["ZIP 导入", "当前账号", "TypeScript", "V2.8.4", "SHA-256", "512 MiB"]) {
+      expect(releaseNotes[0]!.body).toContain(topic);
+    }
+    expect(releaseNotes[1]).toMatchObject({date:"2026-12-26",version:"V2.8.3",title:"Codex 文件归档与近六个月补采"});
+    expect(releaseNotes[2]).toMatchObject({date:"2026-12-23",version:"V2.8.1",title:"附件采集、补传与服务器核验"});
     const decemberEighth = releaseNotes.find(note => note.date === "2026-12-08");
     expect(decemberEighth).toMatchObject({date:"2026-12-08",version:"V2.7.1",title:"家庭多用户隔离与 MCP 接入体验"});
     for (const topic of ["只读密钥表单", "默认使用简体中文", "家庭多用户账户", "加密只读 API", "产品演进"]) expect(decemberEighth?.body).toContain(topic);

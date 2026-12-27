@@ -6,7 +6,7 @@ import { dashboardRoutes } from "../src/routes/dashboard.js";
 
 const mocks = vi.hoisted(() => ({ select: vi.fn(), execute: vi.fn(), transaction: vi.fn(), jit: vi.fn() }));
 vi.mock("../src/db.js", () => ({ db: mocks }));
-vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => true) }));
+vi.mock("../src/http.js", () => ({ requireWebUser: vi.fn(async () => ({ id: "owner" })) }));
 
 describe("dashboard lineage route", () => {
   beforeEach(() => {

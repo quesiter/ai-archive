@@ -11,6 +11,7 @@ COPY apps/server/package.json apps/server/package.json
 COPY apps/web/package.json apps/web/package.json
 COPY apps/extension apps/extension
 COPY apps/local-sync/package.json apps/local-sync/package.json
+COPY patches patches
 COPY pnpm-lock.yaml* ./
 RUN pnpm install --frozen-lockfile
 

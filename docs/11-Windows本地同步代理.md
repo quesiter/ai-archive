@@ -1,6 +1,6 @@
 # 知言归藏 Windows 本地同步代理
 
-> 更新日期：2026-12-15，发布包和同步内核 `V2.8.0`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
+> 更新日期：2026-12-27，发布包和同步内核 `V2.8.5`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 1. 首次使用
 
 1. 安装 Node.js 22 或 24 LTS，确认 `node` 在 `PATH` 中。
-2. 解压 `ai-conversation-archive-windows-sync-V2.8.0.zip` 到固定目录，例如 `C:\AIArchiveSync`。
+2. 解压 `ai-conversation-archive-windows-sync-V2.8.5.zip` 到固定目录，例如 `C:\AIArchiveSync`。
 3. 在 Web“设备”页创建“OpenClaw/Codex 同步代理”配对码。
 4. 双击 `sync-local-windows.bat`，输入配对码。
 5. 默认先执行近期安全重建，再安装并启动当前用户的隐藏计划任务。
@@ -161,7 +161,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 - 网络/5xx：代理从5秒指数退避，最高15分钟、最多6次；429遵循`Retry-After`；其他验证类4xx不无限重试。
 - Web设备状态长期不更新：检查heartbeat请求；正常时会回传V2.4.2、Windows、最近扫描/成功同步/错误和跟踪/跳过文件数。
 
-发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.8.0.zip`，并复用同一core脚本。
+发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.8.5.zip`，并复用同一core脚本。
 
 ## Grok Build CLI 与 Desktop 采集
 
@@ -184,3 +184,23 @@ V2.5.8 增加 `antigravity` 来源。已配对的同步代理启动时自动探�
 采集用户与助手文本、可见思考、工具状态/有限摘要和可见系统消息，保留会话标题、消息时间、父会话和单一可确认工作目录。图片、附件、上下文引用及未知记录不推测正文，并标记部分归档；旧版 `.pb` 文件暂不支持。不会采集凭据文件、模型配置、二进制媒体、签名、原始思考或隐藏上下文。文件大小与消息数仍受安全扫描参数约束，数据库连同 WAL 的读取上限为 200 MiB。
 
 Antigravity 采集需要 **Node.js 22.13+ 或 24 LTS**（内置 SQLite）以及 **V2.5.8 服务端**；应先更新归档服务，再重启本机采集器。其他来源沿用原有读取方式。
+
+## Codex 文件和图片
+
+首次运行新版时，代理会复查过去六个月内本机已同步且仍可读取的 Codex 会话。检查从最近的会话开始，不受日常 14 天和文件数量限制。后续只读新记录，并有限次重试未完成的附件。补采不需要重置正文进度。使用 `--skip-initial-scan` 时只处理之后发生变化的会话。
+
+代理从助手正文中的 Markdown 链接、图片引用和用户明确附带的文件头读取工作目录内的文件。用户明确附带的 Codex 剪贴板图片还可按唯一文件名从本机临时目录取回。支持 Markdown、HTML、图片、Office、PDF、CSV、JSON、日志、补丁、脚本、压缩包、安装包、音频、字幕和模型图纸等格式。支持标记为输出的文件引用和属于同一会话的 Codex 可视化目录。按文件名和常见容器文件头排除视频，不展开压缩包。消息本身含有的 PNG、JPEG、GIF、WebP、AVIF、BMP 图片也会上传。文件最多 512 MiB，超过 32 MiB 时每片 4 MiB。内嵌图片上限 32 MiB。升级后自动补查最近六个月新增格式。服务器按 SHA-256 复用内容，文件内容不做文本脱敏。不会递归查找目录、下载外网资源、追踪链接文件或采集工具截图。缺失、越界、过大或未能对应消息的原件会跳过。
+
+如需关闭自动附件采集，在本机配对配置 JSON 中设置 `"codexAttachments": false` 并重启代理。已保存的文件可以在消息下或“会话附件”里下载。服务器“日志”中可查看批次核验、跳过和待重试数量。
+
+### 根据已归藏的路径补采
+
+当本地会话记录已清理时，Windows 签名更新端可以用本机 Codex 线程索引核对历史路径。只处理操作员签署、绑定本设备、在有效期内的清单。按原会话目录检查，跳过目录外文件、链接、失效引用和未能确认的会话。不会搜索其他磁盘或按名称猜测文件。保存的是采集时可读的文件，晚于原消息的修改时间会在附件区标明。
+
+操作员从受权账号近六个月的 Codex 原设备消息只读导出 JSONL，每行含 device、sessionId、revisionId、conversationId、message、role、created、fingerprint、text，分别使用原设备、会话、修订和消息标识及来源时间。经核对后运行 `pnpm --filter @ai-archive/local-sync exec tsx ../../scripts/prepare-codex-review.mts <输入> <输出目录> <设备UUID...>`。未配置签名私钥时仅预检。配置发布签名私钥环境变量后生成每台设备独立的两天有效清单，只含关联标识、时间、摘要与明确路径。放入只读映射的 `WINDOWS_SYNC_UPDATE_DIR`，检查设备日志中的“Codex 历史路径”。完成后清理导出和清单。关闭附件采集同时关闭历史路径复查。
+
+## 按清单补传 ChatGPT 附件
+
+运行 `ai-archive-sync upload-attachments --manifest ./manifest.json --dry-run` 只在本地核对文件。使用已配对的设备去掉 `--dry-run` 后会逐个补传，收到服务器校验回执才计入成功。遇到失败停止，可重新运行并复用已成功的文件。
+
+清单为 JSON 数组，每项包含 id（ChatGPT 会话 UUID）、conversationId（归藏会话 UUID）、filename、path（清单所在目录内的相对路径）、bytes、sha256（小写十六进制），有确切消息标识时可附 messageKey。单件最大 512 MiB，视频不归档。未列入清单的文件不会上传。

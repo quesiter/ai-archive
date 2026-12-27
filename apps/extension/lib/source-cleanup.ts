@@ -187,7 +187,7 @@ export function sourceDeletionBlocker(snapshot: CaptureSnapshotV1, receipt?: Cap
   if (!verified && contains(/原文件未归档/)) return "原文件未归档，无法获取或校验全部原件";
   if (snapshot.provider === "chatgpt" && snapshot.messages.some(message => message.role === "assistant" &&
       message.segments.some(segment => segment.type !== "code" && /sandbox:\//i.test(segment.content))))
-    return "回答含生成文件，归档仅保存了链接，无法核验文件原件";
+    return "回答含生成文件，请在会话附件中核对原件，暂不自动删除";
   if (snapshot.messages.some(m => m.segments.some(s =>
     s.content.includes("请在原会话查看") && s.content !== "[图片附件：原图未归档，请在原会话查看]")))
     return "部分内容无法解析，请在原对话中核对";

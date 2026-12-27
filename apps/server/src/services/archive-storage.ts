@@ -12,7 +12,7 @@ export async function databaseBreakdown() {
         case when n.nspname = 'archive_semantic' or c.relname in (
           'conversation_search_chunks', 'conversation_search_documents', 'conversation_search_term_buckets'
         ) then 'search'
-        when c.relname in ('conversation_revisions','conversation_attachments','messages','message_segments',
+        when c.relname in ('conversation_revisions','conversation_attachments','attachment_blobs','attachment_parts','attachment_upload_parts','messages','message_segments',
           'conversation_revision_observations','conversation_revision_presentation') then 'revisions'
         when c.relname in ('capture_runs','operation_logs') then 'logs' end as category
       from pg_class c join pg_namespace n on n.oid=c.relnamespace

@@ -274,7 +274,7 @@ export default function App() {
               {paused && <p className="muted">请在扩展设置中恢复本站采集。</p>}
               {!isSourceCleanupBuild && <div className="actions"><button type="button" disabled={captureDisabled} onClick={() => void manualCapture()}>{tab.scanning ? "正在采集…" : "完整采集到服务器（保留原对话）"}</button></div>}
               {supportsSourceCleanup(tab.provider ?? "") && tab.sessionId && tab.provider && tab.tabId !== undefined && <>
-                <p className="muted">{tab.provider === "chatgpt" ? "只核验当前分支和附件（单件 16 MiB）。删除会同时移除原站历史分支，未归档内容可能丢失。" : "当前站点仅归档消息，检测到附件时保留原对话。"}仅在完整核验后执行删除。</p>
+                <p className="muted">{tab.provider === "chatgpt" ? "只核验当前分支和附件（单件最多 512 MiB，视频除外）。删除会同时移除原站历史分支，未归档内容可能丢失。" : "当前站点仅归档消息，检测到附件时保留原对话。"}仅在完整核验后执行删除。</p>
                 <div className="actions"><CleanupAction disabled={captureDisabled || !tab.pageUrl}
                     targets={tab.pageUrl ? [{ title: tab.title || tab.sessionId, url: tab.pageUrl }] : []}
                     onConfirm={() => void manualCaptureAndDelete()}>完整采集并永久删除原对话</CleanupAction></div>
