@@ -11,6 +11,14 @@ import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
 import * as schema from "../src/schema.js";
 
 const state = vi.hoisted(() => ({ database: undefined as any }));
+const classifyModel = vi.hoisted(() => vi.fn());
+const reportQueue = vi.hoisted(() => ({ enqueueAnalysis: vi.fn(), enqueueReportEmail: vi.fn() }));
+vi.mock("../src/services/queue.js", async original => ({
+  ...await original<typeof import("../src/services/queue.js")>(), ...reportQueue,
+}));
+vi.mock("../src/services/llm.js", async original => ({
+  ...await original<typeof import("../src/services/llm.js")>(), completeStructured: classifyModel,
+}));
 vi.mock("../src/db.js", () => ({ db: new Proxy({}, { get: (_target, key) => {
   const value = state.database[key];
   return typeof value === "function" ? value.bind(state.database) : value;
@@ -21,6 +29,8 @@ vi.mock("../src/http.js", async original => ({ ...await original<typeof import("
 import { ingestCapture, writeAccumulatedRevision } from "../src/services/capture.js";
 import { backfillArchiveReadModels, buildArchiveReadModel } from "../src/services/archive-read-models.js";
 import { loadAnalysisMaterials } from "../src/services/analysis-materials.js";
+import { analysisWindow, classifyConversation, loadWindowMaterials, runAnalysis } from "../src/services/analysis.js";
+import { queueReportRegeneration } from "../src/services/report-regeneration.js";
 import { sourceReviewBodyHash } from "../src/services/source-review.js";
 import { dashboardOrganizationQuery, dashboardTextStatsQuery } from "../src/routes/dashboard.js";
 import { conversationRoutes } from "../src/routes/conversations.js";
@@ -58,6 +68,119 @@ beforeAll(async () => {
 afterAll(async () => { await pg.close(); });
 
 describe("archive read models on PostgreSQL", { timeout: 20_000 }, () => {
+  it("creates automatic projects and tags for the conversation owner even when names and sessions coincide", async () => {
+    const db = state.database;
+    const a = randomUUID(), b = randomUUID(), session = randomUUID();
+    await db.insert(schema.users).values([a,b].map(id => ({
+      id, username: id, passwordHash: "test", totpSecretEncrypted: "test",
+    })));
+    const title = "NovaCapture 会话归档";
+    classifyModel.mockResolvedValue({ project: { projectId: null, suggestedProjectName: title,
+      confidence: 0.99, rationale: "正在实现 NovaCapture 归档" }, tags: [{name:"浏览器采集",confidence:0.96}] });
+    try {
+      const input = snapshot(session, 2);
+      input.title = "NovaCapture 浏览器采集";
+      input.messages[0]!.segments = [{type:"text",content:"NovaCapture 会话归档支持浏览器采集和服务端保存。"}];
+      const results = [];
+      for (const owner of [a,b]) {
+        const capture = await ingestCapture(input, null, randomUUID(), undefined, owner);
+        const result = await classifyConversation(capture.conversationId, "full");
+        expect(result).toMatchObject({reason:"new", tagCount:1});
+        const [row] = await db.execute(sql`select p.user_id as project_owner,t.user_id as tag_owner,t.id as tag_id
+          from conversation_projects cp join projects p on p.id=cp.project_id
+          join conversation_tags ct using(conversation_id) join tags t on t.id=ct.tag_id
+          where cp.conversation_id=${capture.conversationId}`);
+        expect(row).toMatchObject({project_owner:owner,tag_owner:owner});
+        results.push({ ...row, ...capture, ...result });
+      }
+      expect(results[0]!.tag_id).not.toBe(results[1]!.tag_id);
+      expect(results[0]!.projectId).not.toBe(results[1]!.projectId);
+      const prompt = JSON.parse(classifyModel.mock.calls.at(-1)![0].user);
+      expect(prompt.projects).toEqual([]);
+      expect(prompt.existingTags).toEqual([]);
+      const periods = await loadWindowMaterials(new Date("2026-10-30"),new Date("2099-11-03"),b);
+      expect(periods.map(row=>row.conversationId)).toEqual([results[1]!.conversationId]);
+      expect(periods[0]).toMatchObject({projectName:title,tags:["浏览器采集"]});
+    } finally {
+      classifyModel.mockReset();
+      await db.delete(schema.users).where(inArray(schema.users.id, [a,b]));
+    }
+  });
+
+  it("repairs auto tags by owner without moving manual links or losing an existing tag", async () => {
+    const db = state.database;
+    const owners = [randomUUID(),randomUUID()];
+    const [a,b] = [randomUUID(),randomUUID()] as const;
+    const single = randomUUID(), shared = randomUUID(), manual = randomUUID();
+    await db.insert(schema.users).values(owners.map(id => ({
+      id, username:id, passwordHash:"test", totpSecretEncrypted:"test",
+    })));
+    const migration = await readFile(new URL("../migrations/0047_auto_tag_owners.sql",import.meta.url),"utf8");
+    try {
+      await db.insert(schema.conversations).values([a,b].map((id,i) => ({
+        id,userId:owners[i],provider:"chatgpt",externalSessionId:randomUUID(),
+      })));
+      await db.insert(schema.tags).values([
+        {id:single,name:"Single",normalizedName:"single"},
+        {id:shared,name:"Shared",normalizedName:"shared"},
+        {id:manual,userId:owners[0],name:"Shared",normalizedName:"shared"},
+      ]);
+      await db.insert(schema.conversationTags).values([
+        {conversationId:a,tagId:single,source:"auto"},
+        {conversationId:a,tagId:shared,source:"auto"},
+        {conversationId:b,tagId:shared,source:"auto",confidence:0.9},
+        {conversationId:a,tagId:manual,source:"manual",lockedByUser:true},
+      ]);
+      await pg.exec(migration);
+      const links = () => db.execute(sql`select t.id,t.user_id,ct.source,ct.locked_by_user,ct.confidence
+        from conversation_tags ct join tags t on t.id=ct.tag_id
+        where ct.conversation_id in (${a},${b}) order by t.id`);
+      const first = await links();
+      expect(first).toHaveLength(3);
+      expect(first).toEqual(expect.arrayContaining([
+        expect.objectContaining({id:single,user_id:owners[0],source:"auto"}),
+        expect.objectContaining({id:manual,user_id:owners[0],source:"manual",locked_by_user:true}),
+        expect.objectContaining({user_id:owners[1],source:"auto",confidence:0.9}),
+      ]));
+      await pg.exec(migration);
+      expect(await links()).toEqual(first);
+    } finally {
+      await db.delete(schema.users).where(inArray(schema.users.id,owners));
+      await db.delete(schema.tags).where(eq(schema.tags.id,shared));
+    }
+  });
+
+  it("keeps scheduled, manual and regeneration jobs separate in the same report period", async () => {
+    const db = state.database;
+    const admin = randomUUID(), member = randomUUID();
+    await db.insert(schema.users).values([admin,member].map(id => ({
+      id, username:id, role:id===admin?"admin":"member", passwordHash:"test", totpSecretEncrypted:"test",
+    })));
+    const now = new Date("2026-11-02T02:00:00Z");
+    const window = analysisWindow("weekly",now);
+    reportQueue.enqueueReportEmail.mockResolvedValue("mock-email");
+    reportQueue.enqueueAnalysis.mockResolvedValue("mock-job");
+    try {
+      const [run] = await db.insert(schema.analysisRuns).values({ userId:member,kind:"weekly",...window,
+        status:"queued",stats:{ generationId:randomUUID(),sendEmail:false },
+      }).returning();
+      const scheduled = await runAnalysis("weekly",now);
+      expect(await runAnalysis("weekly",now)).toEqual(scheduled);
+      const manual = await runAnalysis("weekly",now,{runId:run.id});
+      expect(scheduled).toMatchObject({conversations:0});
+      expect(manual).toMatchObject({conversations:0});
+      expect(manual).not.toEqual(scheduled);
+      const rows = await db.select().from(schema.reports).where(inArray(schema.reports.userId,[admin,member]));
+      expect(rows).toHaveLength(2);
+      for (const r of rows) expect(r.id).toBe(((r.userId===admin?scheduled:manual) as {reportId:string}).reportId);
+      const current = await queueReportRegeneration(rows.find((r:{userId:string})=>r.userId===member).id);
+      expect(current?.run).toMatchObject({id:run.id,userId:member});
+      expect(reportQueue.enqueueReportEmail).toHaveBeenCalledOnce();
+    } finally {
+      await db.delete(schema.users).where(inArray(schema.users.id,[admin,member]));
+    }
+  });
+
   it("counts unrevoked devices and visible main conversations for each account", async () => {
     const db = state.database;
     const adminId = randomUUID();

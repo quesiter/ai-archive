@@ -24,6 +24,7 @@ import {
   projects,
   reports,
   tags,
+  users,
 } from "../schema.js";
 import { loadAnalysisMaterials } from "./analysis-materials.js";
 import {
@@ -73,6 +74,7 @@ const RawOrganizationResponseSchema = z
 
 interface ConversationMaterial {
   conversationId: string;
+  userId: string | null;
   revisionId: string;
   title: string;
   provider: string;
@@ -610,10 +612,12 @@ async function organizeConversation(
     db
       .select({ id: projects.id, name: projects.name, description: projects.description })
       .from(projects)
-      .where(eq(projects.archived, false)),
+      .where(and(eq(projects.archived, false),
+        material.userId ? eq(projects.userId, material.userId) : isNull(projects.userId))),
     db
       .select({ id: tags.id, name: tags.name })
       .from(tags)
+      .where(material.userId ? eq(tags.userId, material.userId) : isNull(tags.userId))
       .orderBy(desc(tags.updatedAt))
       .limit(300),
     db
@@ -672,6 +676,7 @@ async function organizeConversation(
         .where(
           and(
             inArray(conversationProjects.projectId, projectIds),
+            material.userId ? eq(conversations.userId, material.userId) : isNull(conversations.userId),
             isNull(conversations.deletedAt),
           ),
         )
@@ -811,12 +816,13 @@ async function organizeConversation(
     const [created] = await db
       .insert(projects)
       .values({
+        userId: material.userId,
         name: normalizedProject.name,
         normalizedName: normalizedProject.normalizedName,
         description: parsed.rationale,
       })
       .onConflictDoUpdate({
-        target: projects.normalizedName,
+        target: [projects.userId, projects.normalizedName],
         set: { updatedAt: new Date() },
         setWhere: eq(projects.archived, false),
       })
@@ -850,6 +856,7 @@ async function organizeConversation(
   const assignedTags = await persistAutoTags(
     material.conversationId,
     parseTagSuggestions(response, availableTags),
+    material.userId,
   );
   return {
     projectId,
@@ -1141,17 +1148,25 @@ export function enforceWeeklyReportPeriod(
   };
 }
 
-export async function loadWindowMaterials(windowStart: Date, windowEnd: Date) {
+export async function loadWindowMaterials(windowStart: Date, windowEnd: Date, userId: string | null = null) {
   const active = await db.execute<{ id: string; at: string }>(sql`
-    select c.id,max(history.at) as at from conversations c join (
-      select provider,external_session_id,max(captured_at) as at from capture_runs where status in ('complete','partial')
-        and captured_at>=${windowStart.toISOString()} and captured_at<${windowEnd.toISOString()} group by provider,external_session_id
-      union all select c.provider,c.external_session_id,max(r.captured_at) from conversation_revisions r join conversations c on c.id=r.conversation_id
+    with owned as materialized (
+      select id,provider,external_session_id,user_id from conversations
+      where user_id is not distinct from ${userId}::uuid and deleted_at is null
+    ), receipts as materialized (
+      select c.id,cr.captured_at from owned c join capture_runs cr
+        on cr.provider=c.provider and cr.external_session_id=c.external_session_id
+      where cr.status in ('complete','partial') and (cr.receipt->>'conversationId'=c.id::text
+        or (cr.receipt->>'conversationId' is null and (c.user_id is null and cr.device_id is null
+          or exists(select 1 from devices d where d.id=cr.device_id and d.user_id is not distinct from c.user_id))))
+    )
+    select history.id,max(history.at) as at from (
+      select id,captured_at as at from receipts
+        where captured_at>=${windowStart.toISOString()} and captured_at<${windowEnd.toISOString()}
+      union all select c.id,r.captured_at from conversation_revisions r join owned c on c.id=r.conversation_id
         where r.completeness='complete' and r.captured_at>=${windowStart.toISOString()} and r.captured_at<${windowEnd.toISOString()}
-        and not exists(select 1 from capture_runs cr where cr.provider=c.provider and cr.external_session_id=c.external_session_id
-          and cr.status in ('complete','partial')) group by c.provider,c.external_session_id
-    ) history on c.provider=history.provider and c.external_session_id=history.external_session_id
-    where c.deleted_at is null group by c.id order by max(history.at) desc,c.id`);
+        and not exists(select 1 from receipts cr where cr.id=c.id)
+    ) history group by history.id order by max(history.at) desc,history.id`);
   const output = [];
   for (let start = 0; start < active.length; start += 64) {
     const page = active.slice(start, start + 64);
@@ -1181,6 +1196,7 @@ export async function loadWindowMaterials(windowStart: Date, windowEnd: Date) {
 }
 
 async function upsertReport(
+  userId: string | null,
   kind: "weekly" | "monthly",
   windowStart: Date,
   windowEnd: Date,
@@ -1194,6 +1210,7 @@ async function upsertReport(
   const [created] = await executor
     .insert(reports)
     .values({
+      userId,
       kind,
       periodStart: windowStart,
       periodEnd: windowEnd,
@@ -1202,7 +1219,7 @@ async function upsertReport(
       bodyMarkdown: value.bodyMarkdown,
     })
     .onConflictDoUpdate({
-      target: [reports.kind, reports.periodStart, reports.periodEnd],
+      target: [reports.userId, reports.kind, reports.periodStart, reports.periodEnd],
       set: {
         title,
         summary: value.summary,
@@ -1242,6 +1259,7 @@ export function reportSystemPrompt(
 }
 
 async function createReport(
+  userId: string | null,
   kind: "weekly" | "monthly",
   windowStart: Date,
   windowEnd: Date,
@@ -1262,6 +1280,7 @@ async function createReport(
         .from(reports)
         .where(
           and(
+            userId ? eq(reports.userId, userId) : isNull(reports.userId),
             eq(reports.kind, "weekly"),
             gte(reports.periodStart, windowStart),
             lt(reports.periodEnd, windowEnd),
@@ -1376,9 +1395,20 @@ export async function runAnalysis(
   // A queued/deferred historical report always keeps its stored window, even
   // when the retry executes in a later calendar week or month.
   const { windowStart, windowEnd } = requestedRun ?? analysisWindow(kind, now);
+  // The installation has a single scheduled mail destination. Only a timer
+  // job uses the primary administrator. Manual runs always keep their owner.
+  let userId = requestedRun?.userId ?? null;
+  if (!requestedRun) {
+    const [admin] = await db.select({ id: users.id }).from(users)
+      .where(and(eq(users.role, "admin"), isNull(users.disabledAt)))
+      .orderBy(asc(users.createdAt), asc(users.id)).limit(1);
+    if (!admin) throw new Error("No active administrator for scheduled report");
+    userId = admin.id;
+  }
   let [run] = requestedRun ? [requestedRun] : await db
     .insert(analysisRuns)
     .values({
+      userId,
       kind,
       status: "queued",
       windowStart,
@@ -1387,7 +1417,7 @@ export async function runAnalysis(
       updatedAt: new Date(),
     })
     .onConflictDoNothing({
-      target: [analysisRuns.kind, analysisRuns.windowStart, analysisRuns.windowEnd],
+      target: [analysisRuns.userId, analysisRuns.kind, analysisRuns.windowStart, analysisRuns.windowEnd],
     })
     .returning();
   if (!run) {
@@ -1396,6 +1426,7 @@ export async function runAnalysis(
       .from(analysisRuns)
       .where(
         and(
+          userId ? eq(analysisRuns.userId, userId) : isNull(analysisRuns.userId),
           eq(analysisRuns.kind, kind),
           eq(analysisRuns.windowStart, windowStart),
           eq(analysisRuns.windowEnd, windowEnd),
@@ -1454,7 +1485,7 @@ export async function runAnalysis(
       entityId: run.id,
       metadata: { kind, generationId, windowStart, windowEnd, regeneratingReportId: runStats.regeneratingReportId },
     });
-    const materials = await loadWindowMaterials(windowStart, windowEnd);
+    const materials = await loadWindowMaterials(windowStart, windowEnd, userId);
     if (runStats.regeneratingReportId && !materials.length) {
       throw new Error("原报告周期没有可用会话材料，已保留原报告");
     }
@@ -1468,7 +1499,7 @@ export async function runAnalysis(
       projectCount,
       tagCount,
     });
-    const content = await createReport(kind, windowStart, windowEnd, materials, async (diagnostic) => {
+    const content = await createReport(userId, kind, windowStart, windowEnd, materials, async (diagnostic) => {
       const saved = await prepareReportDiagnostic(diagnostic);
       const previous = Array.isArray(runStats.responseDiagnostics) ? runStats.responseDiagnostics : [];
       await persistStats({ responseDiagnostics: [...previous, saved].slice(-MAX_REPORT_DIAGNOSTICS) });
@@ -1484,6 +1515,7 @@ export async function runAnalysis(
       // Match regeneration's report -> run lock order to avoid a deadlock
       // when a duplicate HTTP request arrives while this result commits.
       await tx.select({ id: reports.id }).from(reports).where(and(
+        userId ? eq(reports.userId, userId) : isNull(reports.userId),
         eq(reports.kind, kind), eq(reports.periodStart, windowStart), eq(reports.periodEnd, windowEnd),
       )).for("update");
       const [current] = await tx.select({ id: analysisRuns.id }).from(analysisRuns).where(and(
@@ -1491,7 +1523,7 @@ export async function runAnalysis(
         sql`${analysisRuns.stats}->>'generationId' = ${generationId}`,
       )).for("update");
       if (!current) throw new Error("Report generation was superseded");
-      const saved = await upsertReport(kind, windowStart, windowEnd, content, tx);
+      const saved = await upsertReport(userId, kind, windowStart, windowEnd, content, tx);
       await tx.update(analysisRuns).set({
         status: "completed", completedAt: new Date(), updatedAt: new Date(),
         stats: { ...runStats, stage: "completed", reportId: saved.id, bodyChars: saved.bodyMarkdown.length },

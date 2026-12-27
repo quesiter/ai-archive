@@ -96,6 +96,7 @@ export function classificationLineageAncestryQuery(conversationId: string) {
     from ancestry
     left join conversation_projects assignment on assignment.conversation_id = ancestry.id
     left join projects project on project.id = assignment.project_id and not project.archived
+      and project.user_id is not distinct from ancestry.user_id
     order by ancestry.depth
   `;
 }

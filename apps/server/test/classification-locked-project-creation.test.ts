@@ -14,7 +14,7 @@ vi.mock("../src/db.js", async () => {
   return { db: {
     execute: async () => {
       const {revision,messages} = await mocks.archive();
-      return [{conversationId:"00000000-0000-4000-8000-000000000010",revisionId:revision.id,
+      return [{conversationId:"00000000-0000-4000-8000-000000000010",userId:"owner",revisionId:revision.id,
         title:revision.capturedTitle,provider:"codex",capturedAt:revision.capturedAt,archiveUpdatedAt:revision.capturedAt,
         samples:messages.map((m:{ordinal:number;role:string;segments:{content:string}[]})=>({ordinal:m.ordinal,role:m.role,content:m.segments[0]!.content}))}];
     },
@@ -94,7 +94,7 @@ describe("classification with a manually locked project", () => {
       reason: "locked", confidence: 1, usedAi: true, tagCount: 1,
     });
     expect(mocks.inserts.some((write) => write.table === projects || write.table === conversationProjects)).toBe(false);
-    expect(mocks.persistTags).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000010", [{ name: "浏览器采集", confidence: 0.96 }]);
+    expect(mocks.persistTags).toHaveBeenCalledWith("00000000-0000-4000-8000-000000000010", [{ name: "浏览器采集", confidence: 0.96 }], "owner");
   });
 
   it("preserves a manually locked unclassified conversation without creating a project", async () => {

@@ -1,6 +1,6 @@
 # 知言归藏 macOS 本地同步代理
 
-> 同步日期：2026-12-27。当前代理版本 `V2.8.5`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。支持 Codex 文件、图片和来源工作目录采集，支持历史附件补采。
+> 同步日期：2026-12-27。当前代理版本 `V2.8.6`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。支持 Codex 文件、图片和来源工作目录采集，支持历史附件补采。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -11,7 +11,7 @@
 ## 1. 首次使用
 
 1. 在 Web“设备”页生成“OpenClaw/Codex 同步代理”配对码。
-2. 把 `ai-conversation-archive-macos-sync-V2.8.5.tar.gz` 复制到 Mac 并解压。
+2. 把 `ai-conversation-archive-macos-sync-V2.8.6.tar.gz` 复制到 Mac 并解压。
 3. 保持 `AI-Archive-Sync.command` 与 `openclaw-sync.cjs` 在同一目录。
 4. 双击 `AI-Archive-Sync.command`，输入配对码。
 5. 配对成功后输入 `Y` 安装当前用户 LaunchAgent。

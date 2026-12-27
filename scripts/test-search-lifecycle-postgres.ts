@@ -41,6 +41,10 @@ async function main() {
     assert.deepEqual(counts, [300, 300]);
     assert.equal(await rebuildConversationSearchChunks(first.id), 300);
     await completeBackgroundTask(first.id, {message:"Rebuild verified"});
+    assert.equal(await rebuildConversationSearchChunks(first.id), 300);
+    const [finished] = await sql`select status,processed_count,stats->>'chunkCount' as chunks
+      from background_tasks where id=${first.id}`;
+    assert.deepEqual([finished!.status,finished!.processed_count,finished!.chunks],["completed",1,"300"]);
     console.log("PASS concurrent requests reuse one job and concurrent workers resume its committed cursor");
     const [tuple] = await sql`select ctid::text as tuple from conversation_search_term_buckets where conversation_id=${receipt.conversationId} and terms @> array['历史']`;
     const appended: CaptureSnapshotV1 = {...source,capturedAt:"2026-11-01T01:00:00Z",messages:[...source.messages,

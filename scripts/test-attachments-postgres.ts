@@ -4,6 +4,8 @@ import { buildApp } from "../apps/server/src/app.js";
 import { closeDatabase, sqlClient as sql } from "../apps/server/src/db.js";
 import { claimPairingCode, createPairingCode, createUserAccount } from "../apps/server/src/services/auth.js";
 import { ingestCapture } from "../apps/server/src/services/capture.js";
+import { runAnalysis } from "../apps/server/src/services/analysis.js";
+import { persistAutoTags } from "../apps/server/src/services/tags.js";
 import { stopBoss } from "../apps/server/src/services/queue.js";
 import { config } from "../apps/server/src/config.js";
 import { MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, ATTACHMENT_PART_BYTES } from "@ai-archive/contracts";
@@ -201,6 +203,18 @@ async function test() {
     assert.equal((await sql`select 1 from attachment_parts where digest in (${big.digest},${local.digest})`).length, 0);
     console.log("PASS Codex history association, ownership, manual linking, deduplication and download-only HTML");
     console.log("PASS content sharing, cross-account isolation, video exclusion, chunk assembly, streaming and last-link deletion");
+    const [tag] = await persistAutoTags(conversationId, [{ name: "File review", confidence: 0.95 }], owner.id);
+    assert.equal(tag?.userId, owner.id);
+    // No conversations exist in this period. No external model or mail is needed.
+    for (const account of [owner, other]) {
+      const [run] = await sql`insert into analysis_runs(user_id,kind,window_start,window_end,status,stats)
+        values(${account.id},'weekly','2020-01-06','2020-01-13','queued','{"sendEmail":false,"generationId":"test"}') returning id`;
+      const result = await runAnalysis("weekly",new Date(),{ runId: run!.id });
+      assert.ok("reportId" in result);
+      const [report] = await sql`select user_id from reports where id=${result.reportId}`;
+      assert.equal(report?.user_id, account.id);
+    }
+    console.log("PASS automatically created tag and same-period reports for two accounts");
   } finally { await app.close(); }
 }
 test().catch(error => { console.error(error); process.exitCode = 1; })

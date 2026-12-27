@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { analysisRuns, reports } from "../schema.js";
 import { safeStoredError, writeOperationLog } from "./operation-log.js";
@@ -13,6 +13,7 @@ export async function queueReportRegeneration(reportId: string) {
     const [report] = await tx.select().from(reports).where(eq(reports.id, reportId)).for("update");
     if (!report) return null;
     const [existing] = await tx.select().from(analysisRuns).where(and(
+      report.userId ? eq(analysisRuns.userId, report.userId) : isNull(analysisRuns.userId),
       eq(analysisRuns.kind, report.kind),
       eq(analysisRuns.windowStart, report.periodStart),
       eq(analysisRuns.windowEnd, report.periodEnd),
@@ -38,7 +39,7 @@ export async function queueReportRegeneration(reportId: string) {
     const values = { status: "queued" as const, error: null, completedAt: null, stats, updatedAt: new Date() };
     const [run] = existing
       ? await tx.update(analysisRuns).set(values).where(eq(analysisRuns.id, existing.id)).returning()
-      : await tx.insert(analysisRuns).values({ ...values, kind: report.kind, windowStart: report.periodStart, windowEnd: report.periodEnd }).returning();
+      : await tx.insert(analysisRuns).values({ ...values, userId: report.userId, kind: report.kind, windowStart: report.periodStart, windowEnd: report.periodEnd }).returning();
     if (!run) throw new Error("Failed to queue report regeneration");
     return { run, alreadyActive: false };
   });

@@ -79,7 +79,7 @@ export function normalizeTagSuggestions(
     .slice(0, Math.max(0, limit));
 }
 
-export async function getOrCreateTag(nameInput: string, userId?: string | null) {
+export async function getOrCreateTag(nameInput: string, userId: string | null) {
   const normalized = normalizeTagName(nameInput);
   if (!isReusableTagName(normalized.name)) {
     throw Object.assign(new Error("Tag name must be concise and reusable"), {
@@ -114,6 +114,7 @@ export async function getOrCreateTag(nameInput: string, userId?: string | null) 
 export async function persistAutoTags(
   conversationId: string,
   suggestions: readonly TagSuggestion[],
+  userId: string | null,
 ): Promise<Array<typeof tags.$inferSelect & { confidence: number }>> {
   const normalized = normalizeTagSuggestions(suggestions);
   const existingLinks = await db
@@ -127,7 +128,7 @@ export async function persistAutoTags(
   );
   const resolved = await Promise.all(
     normalized.map(async (suggestion) => ({
-      tag: await getOrCreateTag(suggestion.name),
+      tag: await getOrCreateTag(suggestion.name, userId),
       confidence: suggestion.confidence,
     })),
   );
@@ -148,6 +149,8 @@ export async function persistAutoTags(
         .where(
           and(
             eq(conversationTags.conversationId, conversationId),
+            eq(conversationTags.source, "auto"),
+            eq(conversationTags.lockedByUser, false),
             inArray(conversationTags.tagId, removable),
           ),
         );
@@ -166,6 +169,7 @@ export async function persistAutoTags(
         })
         .onConflictDoUpdate({
           target: [conversationTags.conversationId, conversationTags.tagId],
+          setWhere: and(eq(conversationTags.lockedByUser, false), eq(conversationTags.source, "auto"))!,
           set: {
             confidence: item.confidence,
             source: "auto",

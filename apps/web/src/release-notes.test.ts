@@ -39,8 +39,8 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-12-27",version:"V2.8.5",title:"导入归属、总览统计与附件识别修复"});
-    for (const topic of ["ZIP 导入", "当前账号", "TypeScript", "V2.8.4", "SHA-256", "512 MiB"]) {
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-27",version:"V2.8.6",title:"自动分类、标签归属与报告修复"});
+    for (const topic of ["自动标签", "同名项目", "定时报告", "V2.8.5", "ZIP 导入", "当前账号", "TypeScript", "V2.8.4", "SHA-256", "512 MiB"]) {
       expect(releaseNotes[0]!.body).toContain(topic);
     }
     expect(releaseNotes[1]).toMatchObject({date:"2026-12-26",version:"V2.8.3",title:"Codex 文件归档与近六个月补采"});

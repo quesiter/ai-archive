@@ -120,6 +120,9 @@ async function rebuildConversation(
 /** Checkpoint the cursor with the replacement rows so a restarted worker resumes safely. */
 export async function rebuildConversationSearchChunks(taskId?: string): Promise<number> {
   const [task] = taskId ? await db.select().from(backgroundTasks).where(eq(backgroundTasks.id, taskId)) : [];
+  // A second worker may arrive after the first has already published the
+  // result. Return its committed count without reopening a completed task.
+  if (task?.status === "completed") return Number(task.stats.chunkCount ?? 0);
   if (taskId && (!task || !["queued", "running"].includes(task.status))) return 0;
   let cursor = typeof task?.stats.cursor === "string" ? task.stats.cursor : null;
   let total = Number(task?.stats.chunkCount ?? 0);
@@ -160,6 +163,7 @@ export async function rebuildConversationSearchChunks(taskId?: string): Promise<
           .from(backgroundTasks)
           .where(eq(backgroundTasks.id, taskId))
           .for("update");
+        if (checkpoint?.status === "completed") return { completed: Number(checkpoint.stats.chunkCount ?? 0) };
         if (!checkpoint || !["queued", "running"].includes(checkpoint.status)) return null;
         const chunkCount = Number(checkpoint.stats.chunkCount ?? 0);
         if (typeof checkpoint.stats.cursor === "string" && checkpoint.stats.cursor >= conversation.id)
@@ -177,6 +181,7 @@ export async function rebuildConversationSearchChunks(taskId?: string): Promise<
         return count;
       });
       if (next === null) return total;
+      if (typeof next === "object") return next.completed;
       total = next;
       cursor = conversation.id;
     }

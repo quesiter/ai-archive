@@ -3,6 +3,7 @@ import { db } from "../db.js";
 
 type MaterialRow = {
   conversationId: string;
+  userId: string | null;
   revisionId: string;
   provider: string;
   title: string;
@@ -35,10 +36,12 @@ export async function loadAnalysisMaterials(
     else k.content end`
     : sql`k.content`;
   const rows = await db.execute<MaterialRow>(sql`with recursive selected as materialized (
-    select c.id,c.provider,c.external_session_id,c.parent_external_session_id,s.revision_id,r.captured_at,
+    select c.id,c.user_id,c.provider,c.external_session_id,c.parent_external_session_id,s.revision_id,r.captured_at,
       coalesce(case when r.metadata_captured then r.captured_title else c.title end,c.provider||':'||c.external_session_id) title,
       greatest(r.captured_at,(select max(cr.created_at) from capture_runs cr
         where cr.provider=c.provider and cr.external_session_id=c.external_session_id and cr.status in ('complete','partial')
+        and (cr.receipt->>'conversationId'=c.id::text or (cr.receipt->>'conversationId' is null
+          and (c.user_id is null and cr.device_id is null or exists(select 1 from devices d where d.id=cr.device_id and d.user_id is not distinct from c.user_id))))
         and coalesce(cr.receipt->>'unchanged','false')<>'true')) archive_updated_at
     from conversations c join conversation_summaries s on s.conversation_id=c.id join conversation_revisions r on r.id=s.revision_id
     where c.id=any(${sql.param(ids)}::uuid[]) and c.deleted_at is null
@@ -82,10 +85,11 @@ export async function loadAnalysisMaterials(
   ), body as (
     select cid,ordinal,role,string_agg(content,E'\n' order by pos) as content from excerpts group by cid,ordinal,role
   )
-  select s.id as "conversationId",s.revision_id as "revisionId",s.provider,s.title,
+  select s.id as "conversationId",s.user_id as "userId",s.revision_id as "revisionId",s.provider,s.title,
     s.parent_external_session_id as "parentExternalSessionId",s.captured_at as "capturedAt",s.archive_updated_at as "archiveUpdatedAt",
-    a.project_id as "projectId",coalesce(p.name,'未归类') as "projectName",
-    array(select t.name from conversation_tags ct join tags t on t.id=ct.tag_id where ct.conversation_id=s.id order by t.name) as tags,
+    p.id as "projectId",coalesce(p.name,'未归类') as "projectName",
+    array(select t.name from conversation_tags ct join tags t on t.id=ct.tag_id
+      where ct.conversation_id=s.id and t.user_id is not distinct from s.user_id order by t.name) as tags,
     ${
       forClassification
         ? sql`array(select left(string_agg(part.body,E'\n' order by part.pos),2000)
@@ -99,7 +103,8 @@ export async function loadAnalysisMaterials(
     } as "recentRequests",
     coalesce((select jsonb_agg(jsonb_build_object('role',b.role,'ordinal',b.ordinal,'content',b.content)
       order by b.ordinal) from body b where b.cid=s.id),'[]'::jsonb) as samples
-  from selected s left join conversation_projects a on a.conversation_id=s.id left join projects p on p.id=a.project_id`);
+  from selected s left join conversation_projects a on a.conversation_id=s.id
+  left join projects p on p.id=a.project_id and p.user_id is not distinct from s.user_id`);
   return rows.map(({ samples, capturedAt, archiveUpdatedAt, ...meta }) => ({
     ...meta,
     observedAt,
