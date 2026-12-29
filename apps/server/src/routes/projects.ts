@@ -531,8 +531,13 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       const [owned] = await db.select({ id: projects.id }).from(projects)
         .where(and(eq(projects.id, params.id), eq(projects.userId, user.id))).limit(1);
       if (!owned) return reply.code(404).send({ error: "Project not found" });
-      const context = await generateProjectContext(params.id, { ai: false });
+      const ro = request.readOnlyAccess;
+      const readOnlyLinks = new Set<string>();
+      const context = await generateProjectContext(params.id, ro
+        ? { ai: false, readOnlyLinks, allowedProjectIds: ro.allowedProjectIds }
+        : { ai: false });
       if (!context) return reply.code(404).send({ error: "Project not found" });
+      if (ro) ro.projectContextLinks = readOnlyLinks;
       return {
         projectId: params.id,
         projectName: context.projectName,

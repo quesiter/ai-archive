@@ -330,9 +330,30 @@ export async function redactForStorage(input: string, customRules?: readonly Com
   return redactSensitiveTextForStorage(input, customRules ?? await loadEnabledCustomRedactionRules());
 }
 
-export async function redactForCloud(input: string, customRules?: readonly CompiledCustomRedactionRule[]): Promise<RedactionResult> {
+function redactCloudPrivacy(text: string, links?: ReadonlySet<string>): RedactionResult {
+  if (!links?.size) return applyPatterns(text, cloudPrivacyPatterns);
+  // Exempt only the exact relative targets emitted for this response. A UUID
+  // in a title or pasted URL gets no blanket exception. Security and custom
+  // rules still see the entire document, including links, across boundaries.
+  const parts = text.split(/(?<=\]\()(\/conversations\/[0-9a-f-]{36}(?:#message-\d+)?)(?=\))/g);
+  let replacements = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    if (i % 2 === 1 && links.has(part)) continue;
+    const result = applyPatterns(part, cloudPrivacyPatterns);
+    parts[i] = result.text;
+    replacements += result.replacements;
+  }
+  return { text: parts.join(""), replacements };
+}
+
+export async function redactForCloud(
+  input: string,
+  customRules?: readonly CompiledCustomRedactionRule[],
+  projectContextLinks?: ReadonlySet<string>,
+): Promise<RedactionResult> {
   const secure = redactSensitiveTextForStorage(input);
-  const privateText = applyPatterns(secure.text, cloudPrivacyPatterns);
+  const privateText = redactCloudPrivacy(secure.text, projectContextLinks);
   const custom = applyCustomRules(
     privateText.text,
     customRules ?? await loadEnabledCustomRedactionRules(),

@@ -22,6 +22,7 @@ export interface ReadOnlyAccessContext {
   signingSecret: string | null;
   encryptionEnabled: boolean;
   allowedProjectIds: string[] | null;
+  projectContextLinks?: Set<string>;
 }
 
 const TIMESTAMP_WINDOW_MS = 60_000;
@@ -292,6 +293,7 @@ export async function authenticateReadOnlyAccessRequest(
 
 const CLOUD_REDACT_TEXT_KEYS = new Set([
   "title",
+  "projectName",
   "capturedTitle",
   "excerpt",
   "passage",
@@ -308,6 +310,7 @@ const CLOUD_REDACT_TEXT_KEYS = new Set([
 async function redactObjectFields(
   value: unknown,
   rules: CompiledCustomRedactionRule[],
+  projectContextLinks?: ReadonlySet<string>,
 ): Promise<unknown> {
   if (Array.isArray(value)) {
     return Promise.all(value.map((item) => redactObjectFields(item, rules)));
@@ -316,7 +319,7 @@ async function redactObjectFields(
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       if (typeof v === "string" && CLOUD_REDACT_TEXT_KEYS.has(k)) {
-        out[k] = (await redactForCloud(v, rules)).text;
+        out[k] = (await redactForCloud(v, rules, k === "markdown" ? projectContextLinks : undefined)).text;
       } else {
         out[k] = await redactObjectFields(v, rules);
       }
@@ -326,7 +329,9 @@ async function redactObjectFields(
   return value;
 }
 
-export async function redactReadOnlyResponseForCloud(payload: unknown): Promise<unknown> {
+export async function redactReadOnlyResponseForCloud(
+  payload: unknown, projectContextLinks?: ReadonlySet<string>,
+): Promise<unknown> {
   const rules = await loadEnabledCustomRedactionRules();
-  return redactObjectFields(payload, rules);
+  return redactObjectFields(payload, rules, projectContextLinks);
 }

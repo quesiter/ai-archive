@@ -39,8 +39,8 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-12-29",version:"V2.8.7",title:"项目说明核对与决策追溯"});
-    for (const topic of ["最近确认日期", "用户原话", "当日暂缓", "明确终止", "0048"]) {
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-29",version:"V2.8.8",title:"来源链接与子会话分组"});
+    for (const topic of ["相对链接", "银行卡号", "根会话", "V2.8.7", "最近确认日期", "用户原话", "当日暂缓", "明确终止", "0048"]) {
       expect(releaseNotes[0]!.body).toContain(topic);
     }
     expect(releaseNotes[1]).toMatchObject({date:"2026-12-27",version:"V2.8.6",title:"自动分类、标签归属与报告修复"});

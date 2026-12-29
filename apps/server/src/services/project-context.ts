@@ -56,13 +56,6 @@ function markdownLabel(value: string): string {
   return value.replace(/[\r\n]+/g, " ").replace(/([\\[\]])/g, "\\$1").trim();
 }
 
-function conversationHref(conversationId: string): string {
-  return new URL(
-    `/conversations/${conversationId}`,
-    config.APP_ORIGIN,
-  ).toString();
-}
-
 function dateKey(value: Date): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: config.TZ,
@@ -74,8 +67,19 @@ function dateKey(value: Date): string {
 
 export async function generateProjectContext(
   projectId: string,
-  options: { ai: boolean },
+  options: {
+    ai: boolean;
+    readOnlyLinks?: Set<string>;
+    allowedProjectIds?: readonly string[] | null;
+  },
 ): Promise<{ projectName: string; markdown: string } | null> {
+  function conversationHref(id: string, anchor = "") {
+    const path = `/conversations/${id}${anchor}`;
+    if (!options.readOnlyLinks) return new URL(path, config.APP_ORIGIN).toString();
+    // Only paths generated from visible records may survive cloud masking.
+    options.readOnlyLinks.add(path);
+    return path;
+  }
   const [project] = await db
     .select()
     .from(projects)
@@ -96,6 +100,9 @@ export async function generateProjectContext(
     .where(
       and(
         projectConversationFilter(projectId),
+        // A child can put its main conversation in this project's rollup.
+        // A scoped token may only open directly authorized conversations.
+        options.allowedProjectIds ? inArray(conversationProjects.projectId, [...options.allowedProjectIds]) : undefined,
         project.userId ? eq(conversations.userId, project.userId) : isNull(conversations.userId),
         isNull(conversations.deletedAt),
       ),
@@ -243,7 +250,7 @@ export async function generateProjectContext(
       ...items.map(item => {
         const anchor = item.evidenceMessageOrdinal == null ? "" : `#message-${item.evidenceMessageOrdinal}`;
         const evidence = item.evidenceConversationId
-          ? ` · [${anchor ? "用户原话" : "来源会话"}](${conversationHref(item.evidenceConversationId)}${anchor})`
+          ? ` · [${anchor ? "用户原话" : "来源会话"}](${conversationHref(item.evidenceConversationId, anchor)})`
           : "";
         const date = item.confirmedAt ? ` · ${dateKey(item.confirmedAt)}` : "";
         return `- **${markdownLabel(item.title)}** · ${markdownLabel(item.summary)}${date}${evidence}`;

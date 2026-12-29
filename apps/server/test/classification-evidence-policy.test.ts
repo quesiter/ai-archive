@@ -260,6 +260,26 @@ describe("classification evidence policy", () => {
     expect(mocks.complete.mock.calls[0]![0].system).toContain("不要求整树同项目");
   });
 
+  it.each(["parent", "root"])("rejects a copied %s quote as the only evidence for a split", async (source) => {
+    mocks.parentSessionId = "parent-session";
+    const ancestor = (role: string) => ({
+      conversationId: role, title: "Ancestor", project: null, assignmentLockedByUser: false,
+      userRequests: role === source ? ["请检查 CLOUDLEDGER 资产收发的 入库流程与人员归还。"] : [],
+      latestAssistantExcerpt: null,
+    });
+    mocks.lineage.mockResolvedValue({ evidenceOnly: true, parent: ancestor("parent"), root: ancestor("root"),
+      rootIsParent: false, rootResolution: "complete", candidateProjectIds: [ids.other] });
+    expect(await classify()).toMatchObject({ projectId: null, reason: "missing_independent_task_evidence" });
+    expect(mocks.writes.some(entry => entry.table === projects)).toBe(false);
+  });
+
+  it("accepts a new independent request alongside an inherited quote", () => {
+    const old = "整理旧的设备入库流程";
+    const fresh = "请单独实现新产品的收款模块";
+    expect(hasIndependentSubtaskEvidence(`“${old}”和“${fresh}”`, old + "\n" + fresh, [old])).toBe(true);
+    expect(hasIndependentSubtaskEvidence(`“${old}”`, old + "\n" + fresh, [old])).toBe(false);
+  });
+
   it("does not divert a child away from ancestor projects without independent task rationale", async () => {
     mocks.parentSessionId = "parent-session";
     mocks.lineage.mockResolvedValue({ evidenceOnly: true, root: null, rootIsParent: true, rootResolution: "complete", candidateProjectIds: [ids.other],

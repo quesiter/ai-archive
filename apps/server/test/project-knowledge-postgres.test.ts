@@ -11,6 +11,8 @@ import * as schema from "../src/schema.js";
 import { archiveSearchRoutes } from "../src/routes/search.js";
 import { projectRoutes } from "../src/routes/projects.js";
 import { ingestCapture } from "../src/services/capture.js";
+import { redactReadOnlyResponseForCloud } from "../src/services/access-tokens.js";
+import { compileCustomRedactionRules, redactForCloud } from "../src/services/redaction.js";
 import { generateProjectContext, reviewProjectDescription } from "../src/services/project-context.js";
 import { mergeProjectIntoProject } from "../src/services/project-merge.js";
 import {
@@ -220,6 +222,49 @@ describe("decision history in a real archive", { timeout: 20_000 }, () => {
     const output = await generateProjectContext(p.id, { ai: false });
     expect(output?.markdown.split(description)).toHaveLength(2);
     expect(output?.markdown).toContain("最近确认：未记录");
+  });
+
+  it("protects numeric IDs only inside generated read-only source links", async () => {
+    const id = "abcdef12-3456-4789-8123-456789abcdef";
+    const path = `/conversations/${id}`;
+    const anchor = `${path}#message-19`;
+    const links = new Set([path, anchor]);
+    const forged = path.replace("abcdef12", "aaaaaa12");
+    const markdown = `[来源](${path}) [原话](${anchor}) [伪造](${forged}) ${id} 6222021234567890123 13812345678 demo.example`;
+    const masked = await redactReadOnlyResponseForCloud({
+      markdown, content: `[正文](${path})`, projectName: "demo.example",
+    }, links) as Record<string, string>;
+    expect(masked.markdown).toContain(`[来源](${path}) [原话](${anchor})`);
+    expect(masked.markdown!.split(id)).toHaveLength(3);
+    expect(masked.markdown).not.toContain(forged);
+    expect(masked.markdown).toMatch(/\[CARD_NUMBER\]\s*\[PHONE\] \[DOMAIN\]$/);
+    expect(masked.markdown).not.toMatch(/6222021234567890123|13812345678|demo\.example/);
+    expect(masked.content).not.toContain(id);
+    expect(masked.projectName).toBe("[DOMAIN]");
+    expect((await redactForCloud(markdown, [])).text).not.toContain(id);
+    const rules = compileCustomRedactionRules([{ pattern: "abcdef12", replacement: "[CUSTOM]" }]);
+    expect((await redactForCloud(markdown, rules, links)).text).toContain("/conversations/[CUSTOM]");
+  });
+
+  it("keeps the web export absolute and scopes relative links to accessible conversations", async () => {
+    const p = await project();
+    const root = await capture(p, [start]);
+    await extractProjectKnowledge(p.id);
+    const web = await generateProjectContext(p.id, { ai: false });
+    expect(web?.markdown).toMatch(/\]\(https?:\/\/[^/]+\/conversations\//);
+    const readOnlyLinks = new Set<string>();
+    const relative = await generateProjectContext(p.id, { ai: false, readOnlyLinks, allowedProjectIds: [p.id] });
+    const path = `/conversations/${root.conversationId}`;
+    expect(readOnlyLinks).toEqual(new Set([path, path + "#message-0"]));
+    expect(relative?.markdown).toContain(`[用户原话](${path}#message-0)`);
+    const other = randomUUID();
+    await database.insert(schema.projects).values({ id: other, userId: p.owner, name: "另一个项目", normalizedName: "另一个项目" });
+    await capture({ ...p, id: other, session: randomUUID() }, ["独立子任务"], p.session);
+    const scoped = new Set<string>();
+    const child = await generateProjectContext(other, { ai: false, readOnlyLinks: scoped, allowedProjectIds: [other] });
+    expect(scoped.size).toBe(0);
+    expect(child?.markdown).not.toContain(root.conversationId);
+    expect((await generateProjectContext(other, { ai: false }))?.markdown).toContain(root.conversationId);
   });
 
   it("keeps the original confirmation across renaming and guards the public active query", async () => {

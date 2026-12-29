@@ -166,7 +166,7 @@ export async function buildApp(): Promise<FastifyInstance> {
     if (!contentType.includes("application/json") || typeof payload !== "string") return unavailable();
     try {
       const parsed = JSON.parse(payload) as unknown;
-      const redacted = await redactReadOnlyResponseForCloud(parsed);
+      const redacted = await redactReadOnlyResponseForCloud(parsed, ro.projectContextLinks);
       const acceptEnc = request.headers["x-archive-accept-enc"];
       const wantsEncryption =
         ro.encryptionEnabled ||
