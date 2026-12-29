@@ -149,13 +149,14 @@ describe("project merge", () => {
     expect(mocks.lockQueries.flatMap((query) => dialect.sqlToQuery(query).params)).toEqual(
       [sourceProject.id, targetProject.id, secondSource.id].map((id) => `project:${id}`),
     );
-    for (const filter of mocks.mutationFilters.slice(0, 3)) {
+    for (const filter of mocks.mutationFilters.slice(0, 4)) {
       expect(dialect.sqlToQuery(filter).params).toEqual([secondSource.id, sourceProject.id]);
     }
     expect(mocks.updateValues[0]).toMatchObject({ projectId: targetProject.id, suggestedName: null });
     expect(mocks.updateValues[0]).not.toHaveProperty("lockedByUser");
     expect(mocks.updateValues[0]).not.toHaveProperty("confidence");
-    expect(mocks.operations).toEqual(["update", "update", "delete", "rename"]);
+    expect(mocks.updateValues[2]).toEqual({ projectId: targetProject.id });
+    expect(mocks.operations).toEqual(["update", "update", "update", "delete", "rename"]);
   });
 
   it.each([{ sourceProjectIds: [] }, { sourceProjectIds: [sourceProject.id, targetProject.id] }])("rejects invalid sources before opening a transaction: $sourceProjectIds", async ({ sourceProjectIds }) => {

@@ -30,12 +30,13 @@ import {
   type ConversationExportFormat,
 } from "../services/conversation-export.js";
 import { mergeProjectIntoProject, mergeProjectsIntoProject } from "../services/project-merge.js";
-import { generateProjectContext } from "../services/project-context.js";
+import { generateProjectContext, reviewProjectDescription } from "../services/project-context.js";
 import {
   createProjectKnowledge,
   deleteProjectKnowledge,
   extractProjectKnowledge,
-  listProjectKnowledge,
+  knowledgeEmptyReason,
+  projectKnowledgeView,
   updateProjectKnowledge,
 } from "../services/project-knowledge.js";
 import { conversationChildCount } from "../services/conversation-lineage.js";
@@ -142,6 +143,8 @@ export function buildProjectListQuery(input: {
       name: projects.name,
       normalizedName: projects.normalizedName,
       description: projects.description,
+      descriptionSource: projects.descriptionSource,
+      descriptionConfirmedAt: projects.descriptionConfirmedAt,
       archived: projects.archived,
       updatedAt: projects.updatedAt,
       createdAt: projects.createdAt,
@@ -390,7 +393,9 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
     try {
       [project] = await db
         .insert(projects)
-        .values({ ...input, userId: user.id, normalizedName: normalized.normalizedName })
+        .values({ ...input, userId: user.id, normalizedName: normalized.normalizedName,
+          ...(input.description.trim() ? { descriptionSource: "manual" as const, descriptionConfirmedAt: new Date() } : {}),
+        })
         .returning();
     } catch (error) {
       if (isUniqueViolation(error)) throw projectConflictError();
@@ -410,9 +415,31 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
         .extend({
           // PATCH omissions must not apply the create-time default in Zod 4.
           description: ProjectDescriptionSchema.optional(),
+          confirmDescription: z.literal(true).optional(),
           archived: z.boolean().optional(),
         })
         .parse(request.body);
+      if (input.confirmDescription) {
+        if (!input.description?.trim() || input.name !== undefined || input.archived !== undefined) {
+          return reply.code(400).send({ error: "请单独确认现有的非空项目说明。" });
+        }
+        // Confirm only the exact text the user read, without resubmitting it,
+        // bumping project activity or triggering a reclassification.
+        const [confirmed] = await db.update(projects)
+          .set({ descriptionSource: "manual", descriptionConfirmedAt: new Date() })
+          .where(and(eq(projects.id, params.id), eq(projects.userId, user.id), eq(projects.description, input.description)))
+          .returning();
+        if (!confirmed) return reply.code(409).send({ error: "说明已变化，请刷新后重新核对。" });
+        return confirmed;
+      }
+      const provenance = input.description === undefined ? {} : !input.description.trim()
+        ? { descriptionSource: null, descriptionConfirmedAt: null }
+        : {
+            descriptionSource: sql`case when ${projects.description} is distinct from ${input.description}
+              then 'manual' else ${projects.descriptionSource} end`,
+            descriptionConfirmedAt: sql`case when ${projects.description} is distinct from ${input.description}
+              then now() else ${projects.descriptionConfirmedAt} end`,
+          };
       const values = input.name
         ? {
             ...input,
@@ -425,7 +452,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       try {
         [project] = await db
           .update(projects)
-          .set(values)
+          .set({ ...values, ...provenance })
           .where(and(eq(projects.id, params.id), userId ? eq(projects.userId, userId) : undefined))
           .returning();
       } catch (error) {
@@ -782,16 +809,32 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
       const user = await requireWebUser(request, reply);
       if (!user) return;
       const { id } = z.object({ id: z.guid() }).parse(request.params);
-      const [owned] = await db.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
+      const [owned] = await db.select().from(projects).where(and(eq(projects.id, id), eq(projects.userId, user.id))).limit(1);
       if (!owned) return reply.code(404).send({ error: "Project not found" });
       const query = z
         .object({
           kind: z.enum(["decision", "pitfall", "open_question", "prompt_template"]).optional(),
           status: z.enum(["active", "superseded", "resolved"]).optional(),
+          includeOtherDecisions: z.literal("1").optional(),
         })
         .parse(request.query);
-      const items = await listProjectKnowledge(id, query);
-      return { items };
+      const [view, recent] = await Promise.all([
+        projectKnowledgeView(id, query),
+        db.select({ title: conversations.title, workingDirectory: conversations.workingDirectory })
+          .from(conversationProjects).innerJoin(conversations, eq(conversations.id, conversationProjects.conversationId))
+          .where(and(eq(conversationProjects.projectId, id), eq(conversations.userId, user.id),
+            eq(conversations.isMain, true), isNull(conversations.deletedAt)))
+          .orderBy(desc(conversations.updatedAt)).limit(10),
+      ]);
+      return {
+        items: view.items,
+        ...(query.includeOtherDecisions ? { otherDecisions: view.otherDecisions } : {}),
+        extractionStatus: owned.knowledgeExtractionStatus, attemptedAt: owned.knowledgeAttemptedAt,
+        descriptionReview: reviewProjectDescription(owned, recent),
+        emptyReason: view.items.length ? null : view.otherDecisions.length ? "当前没有可列为有效决定的条目。"
+          : query.status === "active" && !query.kind
+            ? knowledgeEmptyReason(owned.knowledgeExtractionStatus) : "没有符合筛选条件的记录。",
+      };
     },
   );
 
@@ -810,7 +853,7 @@ export async function projectRoutes(app: FastifyInstance): Promise<void> {
           summary: z.string().trim().min(1).max(4000),
           status: z.enum(["active", "superseded", "resolved"]).optional(),
           evidenceConversationId: z.guid().nullable().optional(),
-          evidenceMessageId: z.string().max(256).nullable().optional(),
+          evidenceMessageId: z.guid().nullable().optional(),
           locked: z.boolean().optional(),
         })
         .parse(request.body);

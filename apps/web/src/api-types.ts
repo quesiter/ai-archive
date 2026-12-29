@@ -4,7 +4,10 @@ import type { ChildConversation, RelatedConversation } from "./conversation-line
 
 export interface PaginationData { total: number; limit: number; offset: number; hasMore: boolean }
 export interface PageEnvelope<T> { items: T[]; pagination: PaginationData }
-export interface ProjectOption { id: string; name: string; description?: string | null; archived: boolean; conversationCount?: number }
+export interface ProjectOption {
+  id: string; name: string; description?: string | null; archived: boolean; conversationCount?: number;
+  descriptionSource?: string | null; descriptionConfirmedAt?: string | null;
+}
 export interface Tag { id: string; name: string; source?: string; confidence?: number | null; lockedByUser?: boolean; conversationCount?: number }
 export interface ProviderCount { provider: Provider; count: number }
 export interface SavedSearch { id: string; name: string; query: Record<string, string | number> }

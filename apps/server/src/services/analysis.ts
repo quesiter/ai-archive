@@ -610,7 +610,9 @@ async function organizeConversation(
       .where(eq(conversationProjects.conversationId, material.conversationId))
       .limit(1),
     db
-      .select({ id: projects.id, name: projects.name, description: projects.description })
+      .select({ id: projects.id, name: projects.name,
+        description: sql<string>`case when ${projects.descriptionSource} = 'manual'
+          and ${projects.descriptionConfirmedAt} is not null then ${projects.description} else '' end` })
       .from(projects)
       .where(and(eq(projects.archived, false),
         material.userId ? eq(projects.userId, material.userId) : isNull(projects.userId))),
@@ -819,7 +821,9 @@ async function organizeConversation(
         userId: material.userId,
         name: normalizedProject.name,
         normalizedName: normalizedProject.normalizedName,
-        description: parsed.rationale,
+        // A classification explanation describes a single assignment. It is
+        // not an authoritative description of the project.
+        description: "",
       })
       .onConflictDoUpdate({
         target: [projects.userId, projects.normalizedName],

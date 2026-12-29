@@ -29,6 +29,7 @@ import {
   messageSegments,
   messages,
   operationLogs,
+  projectKnowledgeItems,
   projects,
   redactionRules,
   reports,
@@ -108,6 +109,7 @@ export const tableSpecs = [
   { key: "captureRuns", table: captureRuns },
   { key: "projects", table: projects },
   { key: "conversationProjects", table: conversationProjects },
+  { key: "projectKnowledgeItems", table: projectKnowledgeItems },
   { key: "tags", table: tags },
   { key: "conversationTags", table: conversationTags },
   { key: "analysisRuns", table: analysisRuns },
@@ -269,6 +271,7 @@ function sanitizeBackupValue(
 const redactedTextFields: Record<string, string[]> = {
   conversations: ["title"], conversationRevisions: ["completenessReason", "capturedTitle"], messageSegments: ["content"],
   captureRuns: ["error"], projects: ["name", "description"], conversationProjects: ["suggestedName"],
+  projectKnowledgeItems: ["title", "summary"],
   tags: ["name", "normalizedName"], analysisRuns: ["error"], backgroundTasks: ["message", "error"],
   reports: ["title", "summary", "bodyMarkdown", "emailError"], savedSearches: ["name", "normalizedName"],
   importJobs: ["error"], operationLogs: ["message"],
@@ -527,7 +530,7 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
   const warnings = [...prepared.warnings];
   const missingTables = tableSpecs
     .map((spec) => spec.key)
-    .filter((key) => !["conversationAttachments", "attachmentParts"].includes(key) && !Object.prototype.hasOwnProperty.call(tables, key));
+    .filter((key) => !["conversationAttachments", "attachmentParts", "projectKnowledgeItems"].includes(key) && !Object.prototype.hasOwnProperty.call(tables, key));
   if (!tables.conversationAttachments) warnings.push("旧版备份未包含会话附件。");
   if (tables.attachmentParts) {
     const links = new Set((tables.conversationAttachments ?? []).map(row => row.digest));
@@ -580,6 +583,8 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
   checkReference("recaptureItems", "conversationId", conversationIds, true);
   checkReference("conversationProjects", "conversationId", conversationIds);
   checkReference("conversationProjects", "projectId", projectIds, true);
+  checkReference("projectKnowledgeItems", "projectId", projectIds);
+  checkReference("projectKnowledgeItems", "evidenceConversationId", conversationIds, true);
   checkReference("conversationTags", "conversationId", conversationIds);
   checkReference("conversationTags", "tagId", tagIds);
   checkReference("reports", "projectId", projectIds, true);
@@ -619,6 +624,9 @@ export function verifyParsedBackupArchive(backup: ParsedBackupArchive): BackupVe
 }
 
 export function prepareBackupRow(key: string, row: BackupRow): BackupRow {
+  if (key === "projects" && !Object.hasOwn(row, "knowledgeExtractionStatus")) {
+    return { ...row, knowledgeExtractionStatus: null };
+  }
   if (key === "recaptureJobs") return { ...row,
     ...(row.status === "running" ? { status: "paused", message: "备份已恢复，请手动继续补采" } : {}), lastRunnerSeenAt: null };
   if (key === "recaptureItems") return { ...row, ...(row.status === "running" ? { status: "pending", startedAt: null } : {}),
@@ -670,7 +678,7 @@ export function prepareRestoredBackupTables(input: BackupTables): {
       suffix += 1;
     }
     usedProjectNames.add(normalized.normalizedName);
-    return { ...row, name: normalized.name, normalizedName: normalized.normalizedName };
+    return { ...prepareBackupRow("projects", row), name: normalized.name, normalizedName: normalized.normalizedName };
   });
   const obsoleteBackgroundTaskCount = (tables.backgroundTasks ?? []).filter(
     (row) => row.kind === "knowledge_rebuild",

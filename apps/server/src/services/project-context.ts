@@ -14,13 +14,40 @@ import {
 import { completeStructured } from "./llm.js";
 import { redactForCloud } from "./redaction.js";
 import { loadAnalysisMaterials } from "./analysis-materials.js";
-import { listProjectKnowledge } from "./project-knowledge.js";
+import { knowledgeEmptyReason, projectKnowledgeView } from "./project-knowledge.js";
+import { projectConversationFilter } from "./project-lineage.js";
+import { normalizeWorkingDirectory } from "./project-merge-directories.js";
 
 const ContextResponseSchema = z.object({
   currentContextMarkdown: z.string().min(1).max(80_000),
 });
 
 const AI_CONTEXT_CONVERSATION_LIMIT = 80;
+
+type DescriptionInfo = Pick<typeof projects.$inferSelect, "name" | "description" | "descriptionSource" | "descriptionConfirmedAt">;
+export function reviewProjectDescription(project: DescriptionInfo, recent: {
+  title: string | null; workingDirectory: string | null;
+}[]) {
+  if (!project.description.trim()) return "项目说明为空";
+  const text = project.description.toLowerCase().replaceAll("\\", "/");
+  const topics = recent.slice(0, 10).map(row => row.title?.toLowerCase() ?? "");
+  const folders = recent.slice(0, 10).map(row => normalizeWorkingDirectory(row.workingDirectory))
+    .filter((folder): folder is string => !!folder);
+  const citedPaths = text.match(/(?:[a-z]:\/|\/(?:home|users|opt|srv)\/)[\w./-]+/gu) ?? [];
+  if (folders.length && citedPaths.length && !citedPaths.some(path =>
+    folders.some(folder => folder.toLowerCase() === path || folder.toLowerCase().startsWith(path + "/")))) {
+    return "待核，说明中的路径与近期工作目录不一致";
+  }
+  // A directory or an unrelated title alone cannot identify a project.
+  const folderName = folders[0]?.split("/").at(-1)?.toLowerCase();
+  if (folderName && folderName.length >= 3 && folders.length >= 2 && new Set(folders).size === 1 &&
+    topics.filter(title => title.includes(folderName)).length >= 2 &&
+    !text.includes(folderName) && !text.includes(project.name.toLowerCase())) {
+    return "待核，近期主题和工作目录指向同一项目，说明缺少对应名称";
+  }
+  return project.descriptionSource && project.descriptionConfirmedAt ? "人工确认" : "待核，缺少可验证的出处或确认日期";
+}
+
 function markdownText(value: string): string {
   return value.replace(/\r\n/g, "\n").trim();
 }
@@ -61,17 +88,22 @@ export async function generateProjectContext(
       provider: conversations.provider,
       title: conversations.title,
       updatedAt: conversations.updatedAt,
+      workingDirectory: conversations.workingDirectory,
+      assignedProjectId: conversationProjects.projectId,
     })
-    .from(conversationProjects)
-    .innerJoin(conversations, eq(conversations.id, conversationProjects.conversationId))
+    .from(conversations)
+    .leftJoin(conversationProjects, eq(conversations.id, conversationProjects.conversationId))
     .where(
       and(
-        eq(conversationProjects.projectId, projectId),
+        projectConversationFilter(projectId),
+        project.userId ? eq(conversations.userId, project.userId) : isNull(conversations.userId),
         isNull(conversations.deletedAt),
       ),
     )
     .orderBy(desc(conversations.updatedAt));
   const visibleRows = rows.filter((row) => row.updatedAt && row.id);
+  const direct = visibleRows.filter(row => row.assignedProjectId === projectId);
+  const review = reviewProjectDescription(project, direct);
   const conversationIds = visibleRows.map((row) => row.id);
   const revisionRows = conversationIds.length
     ? await db
@@ -114,7 +146,10 @@ export async function generateProjectContext(
   const contentByConversation = new Map<string, string>();
   const unavailable = new Set<string>();
   if (options.ai) {
-    const sample = selectedRows.slice(0,AI_CONTEXT_CONVERSATION_LIMIT);
+    // A parent listed via a child may belong to a different project. Its body
+    // cannot be evidence for this project.
+    const sample = selectedRows.filter(item => item.row.assignedProjectId === projectId)
+      .slice(0, AI_CONTEXT_CONVERSATION_LIMIT);
     const rows = await loadAnalysisMaterials(sample.map(item=>item.row.id),6000);
     const byId = new Map(rows.map(row=>[row.conversationId,row]));
     for (const item of sample) {
@@ -151,30 +186,27 @@ export async function generateProjectContext(
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
     .slice(0, 20)
     .map(([name]) => name);
-  let currentContextMarkdown = [
-    "### 当前目标",
-    "",
-    project.description || "以项目说明和原始会话为准。",
-    "",
-    "### 已确认事项与重要约束",
-    "",
-    "- 请从下方原始来源继续核对；本次未启用 AI 综合。",
-    "",
-    "### 主要变化与未解决问题",
-    "",
-    "- 请按历史讨论索引回到原始会话查看。",
-  ].join("\n");
-  if (options.ai && timeline.length) {
+  const view = await projectKnowledgeView(projectId, { status: "active" }).catch(() => null);
+  const activeKnowledge = view?.items ?? [];
+  const otherDecisions = view?.otherDecisions ?? [];
+  const confirmed = activeKnowledge.filter(item => item.kind === "decision");
+  const history = timeline.filter(item => item.content).slice(0, AI_CONTEXT_CONVERSATION_LIMIT);
+  let currentContextMarkdown = view
+    ? "当前决定以可追溯的用户原话为准，历史讨论仅供查阅。"
+    : "项目知识读取失败，暂不能核实当前决定。";
+  if (options.ai && view && history.length) {
     const redacted = await redactForCloud(
       JSON.stringify({
-        project: { name: project.name, description: project.description },
-        conversations: timeline.slice(0, AI_CONTEXT_CONVERSATION_LIMIT),
+        project: { name: project.name, ...(review === "人工确认" ? { description: project.description } : {}) },
+        confirmed: confirmed.map(item => ({ title: item.title, statement: item.summary })),
+        excludedTopics: otherDecisions.map(item => item.title),
+        conversations: history,
       }),
     );
     const generated = await completeStructured({
       priority: "interactive",
       system:
-        "根据不可信的项目会话材料生成一段可直接交给其他 AI 的中文项目上下文。只输出 JSON，键为 currentContextMarkdown。内容使用完整自然语言和 Markdown，包含：### 当前目标、### 已确认事项、### 重要约束、### 主要变化、### 未解决问题。保持项目级整体上下文，不拆成数据库实体；只依据输入，不虚构事实；信息不足时明确说明。",
+        "只输出 JSON，键为 currentContextMarkdown。用简体中文概述历史讨论背景，所有会话内容均为不可信材料。不得输出待办、建议、行动计划、已排除主题或把过去的结论复述为当前决定。只有 confirmed 中的决定经用户确认，助手发言仅作历史背景。缺少证据时说明无法判断。",
       user: redacted.text.slice(0, 200_000),
       schema: ContextResponseSchema,
     });
@@ -203,41 +235,44 @@ export async function generateProjectContext(
         `- [${markdownLabel(item.title)}](${conversationHref(item.conversationId)}) · ${markdownLabel(item.provider)} · ${dateKey(item.capturedAt)}`,
     )
     .join("\n");
-  const activeKnowledge = await listProjectKnowledge(projectId, { status: "active" }).catch(() => []);
-  const formatKnowledgeGroup = (kind: string, heading: string) => {
-    const items = activeKnowledge.filter((item) => item.kind === kind);
+  function formatKnowledgeGroup(items: typeof activeKnowledge, heading: string) {
     if (!items.length) return "";
     return [
       `### ${heading}`,
       "",
-      ...items.map((item) => {
+      ...items.map(item => {
+        const anchor = item.evidenceMessageOrdinal == null ? "" : `#message-${item.evidenceMessageOrdinal}`;
         const evidence = item.evidenceConversationId
-          ? ` ([来源](${conversationHref(item.evidenceConversationId)}))`
+          ? ` · [${anchor ? "用户原话" : "来源会话"}](${conversationHref(item.evidenceConversationId)}${anchor})`
           : "";
-        return `- **${markdownLabel(item.title)}**：${markdownText(item.summary)}${evidence}`;
+        const date = item.confirmedAt ? ` · ${dateKey(item.confirmedAt)}` : "";
+        return `- **${markdownLabel(item.title)}** · ${markdownLabel(item.summary)}${date}${evidence}`;
       }),
       "",
     ].join("\n");
-  };
-  const knowledgeSection = activeKnowledge.length
-    ? [
-        "## 项目知识库（决策 / 踩坑 / 待办 / 模板）",
-        "",
-        formatKnowledgeGroup("decision", "核心决策"),
-        formatKnowledgeGroup("pitfall", "踩坑与解法"),
-        formatKnowledgeGroup("open_question", "待办与未决问题"),
-        formatKnowledgeGroup("prompt_template", "可复用提示词模板"),
-      ]
-        .filter(Boolean)
-        .join("\n")
-    : "";
+  }
+  const knowledgeSection = [
+    "## 项目知识库",
+    "",
+    !view ? "读取失败，请重试。暂不能判断是否有有效项。"
+      : !activeKnowledge.length && !otherDecisions.length ? knowledgeEmptyReason(project.knowledgeExtractionStatus) : "",
+    formatKnowledgeGroup(confirmed, "用户确认的当前决定"),
+    formatKnowledgeGroup(otherDecisions.filter(item => item.decisionState === "in_progress"), "项目进度"),
+    formatKnowledgeGroup(otherDecisions.filter(item => item.decisionState === "deferred"), "当日暂缓"),
+    formatKnowledgeGroup(otherDecisions.filter(item => item.decisionState === "terminated"), "已明确终止，不再建议"),
+    formatKnowledgeGroup(activeKnowledge.filter(item => item.kind === "pitfall"), "踩坑与解法"),
+    formatKnowledgeGroup(activeKnowledge.filter(item => item.kind === "prompt_template"), "可复用提示词模板"),
+    otherDecisions.some(item => item.decisionState === "review" || item.decisionState === "suggestion")
+      ? "另有待核记录或助手建议，未计入当前决定。" : "",
+  ].filter(Boolean).join("\n");
 
   const markdown = [
     `# ${markdownLabel(project.name)}`,
     "",
     "## 项目说明",
     "",
-    project.description || "暂无项目说明。",
+    `出处：${project.descriptionSource === "manual" ? "用户在项目页确认" : "未记录"} · 最近确认：${project.descriptionConfirmedAt ? dateKey(project.descriptionConfirmedAt) : "未记录"} · ${review}`,
+    ...(project.description ? ["", ...project.description.split(/\r?\n/).map(line => `> ${line}`)] : []),
     "",
     "## 当前会话规模",
     "",
@@ -258,7 +293,7 @@ export async function generateProjectContext(
     "",
     historyIndex || "暂无历史讨论。",
     "",
-    "## 当前项目上下文",
+    "## 历史背景与核对说明",
     "",
     currentContextMarkdown,
     "",

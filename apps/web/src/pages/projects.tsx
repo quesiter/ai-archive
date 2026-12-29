@@ -72,19 +72,49 @@ interface ProjectKnowledgeItem {
   source: "auto" | "manual";
   evidenceConversationId: string | null;
   evidenceTitle?: string | null;
+  evidenceMessageOrdinal?: number | null;
+  evidenceMismatch?: boolean;
+  confirmedAt?: string | null;
+  decisionState?: "confirmed" | "in_progress" | "deferred" | "terminated" | "suggestion" | "review" | null;
+  effective?: boolean;
   updatedAt: string;
 }
+
+interface KnowledgeView {
+  items: ProjectKnowledgeItem[];
+  otherDecisions?: ProjectKnowledgeItem[];
+  descriptionReview?: string;
+  emptyReason?: string;
+  extractionStatus?: string | null;
+}
+
+function projectDate(value: string) {
+  return new Date(value).toLocaleDateString("zh-CN", { timeZone: instanceTimeZone });
+}
+
+function DescriptionSource({ project }: { project: ProjectOption }) {
+  if (!project.description?.trim()) return null;
+  return <small>
+    {project.descriptionSource === "manual" ? "用户在项目页确认" : "出处未记录 · 待核"}
+    {" · 最近确认 "}{project.descriptionConfirmedAt ? projectDate(project.descriptionConfirmedAt) : "未记录"}
+  </small>;
+}
+
+const DECISION_LABELS = {
+  confirmed: "用户确认", in_progress: "项目进度", deferred: "当日暂缓",
+  terminated: "明确终止", suggestion: "助手建议", review: "待核",
+};
 
 const KNOWLEDGE_KIND_LABELS: Record<ProjectKnowledgeItem["kind"], string> = {
   decision: "决策",
   pitfall: "踩坑",
-  open_question: "待办",
+  open_question: "未决问题",
   prompt_template: "模板",
 };
 
 const KNOWLEDGE_STATUS_LABELS: Record<ProjectKnowledgeItem["status"], string> = {
   active: "生效中",
-  superseded: "已更新",
+  superseded: "已被替代",
   resolved: "已解决",
 };
 
@@ -104,17 +134,19 @@ function ProjectKnowledgeAndAsk({
   const [askResult, setAskResult] = useState<{
     answer: string;
     answered: boolean;
-    sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string }>;
+    sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string; messageOrdinal?: number | null }>;
   } | null>(null);
 
+  const isDecisionView = Object.hasOwn(DECISION_LABELS, statusFilter);
+  const queryStatus = isDecisionView ? "active" : statusFilter;
   const knowledgeState = useLoad(
     () =>
       active
-        ? api<{ items: ProjectKnowledgeItem[] }>(
-            `/api/v1/projects/${projectId}/knowledge${statusFilter ? `?status=${statusFilter}` : ""}`,
+        ? api<KnowledgeView>(
+            `/api/v1/projects/${projectId}/knowledge?includeOtherDecisions=1${queryStatus ? `&status=${queryStatus}` : ""}`,
           )
-        : Promise.resolve(null as { items: ProjectKnowledgeItem[] } | null),
-    [active, projectId, statusFilter],
+        : Promise.resolve(null),
+    [active, projectId, queryStatus],
   );
 
   if (!active) return null;
@@ -138,7 +170,8 @@ function ProjectKnowledgeAndAsk({
 
   async function addManual(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
     setNotice("");
     try {
       await api(`/api/v1/projects/${projectId}/knowledge`, {
@@ -149,7 +182,7 @@ function ProjectKnowledgeAndAsk({
           summary: String(form.get("summary") ?? "").trim(),
         }),
       });
-      event.currentTarget.reset();
+      formElement.reset();
       setShowAdd(false);
       knowledgeState.reload();
     } catch (err) {
@@ -178,7 +211,7 @@ function ProjectKnowledgeAndAsk({
       const res = await api<{
         answer: string;
         answered: boolean;
-        sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string }>;
+        sources: Array<{ conversationId: string; title: string; provider: string; excerpt: string; messageOrdinal?: number | null }>;
       }>("/api/v1/search/ask", {
         method: "POST",
         ...jsonBody({ question: question.trim(), projectId }),
@@ -191,7 +224,11 @@ function ProjectKnowledgeAndAsk({
     }
   }
 
-  const items = knowledgeState.data?.items ?? [];
+  const view = knowledgeState.data;
+  const otherDecisions = view?.otherDecisions ?? [];
+  const items = isDecisionView
+    ? otherDecisions.filter(item => item.decisionState === statusFilter)
+    : view?.items ?? [];
 
   return (
     <div className="project-timeline" style={{ marginTop: 12 }}>
@@ -216,7 +253,7 @@ function ProjectKnowledgeAndAsk({
           {askResult.sources.length > 0 && (
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8, fontSize: 12 }}>
               {askResult.sources.map((src, i) => (
-                <Link key={`${src.conversationId}-${i}`} to={conversationArchiveHref(src.conversationId)}>
+                <Link key={`${src.conversationId}-${i}`} to={conversationArchiveHref(src.conversationId, src)}>
                   [{i + 1}] {src.title || src.provider}
                 </Link>
               ))}
@@ -226,19 +263,21 @@ function ProjectKnowledgeAndAsk({
       )}
 
       <div className="section-title-row" style={{ marginTop: 10 }}>
-        <strong>项目知识库（决策 / 踩坑 / 待办 / 模板）</strong>
+        <strong>项目知识库</strong>
         <div className="button-group">
           <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="active">生效中</option>
+            <option value="active">当前有效</option>
+            {Object.entries(DECISION_LABELS).filter(([key]) => key !== "confirmed").map(([key, label]) =>
+              <option key={key} value={key}>{label}</option>)}
             <option value="resolved">已解决</option>
-            <option value="superseded">已更新</option>
+            <option value="superseded">已被替代</option>
             <option value="">全部状态</option>
           </select>
           <button className="secondary small" type="button" onClick={() => setShowAdd((v) => !v)}>
             {showAdd ? "收起新增" : "手动新增"}
           </button>
           <button className="small" type="button" disabled={extracting} onClick={() => void runExtract()}>
-            {extracting ? "提炼中…" : "AI 增量提炼"}
+            {extracting ? "提炼中…" : "提炼用户决定"}
           </button>
         </div>
       </div>
@@ -249,7 +288,7 @@ function ProjectKnowledgeAndAsk({
             <select name="kind" defaultValue="decision">
               <option value="decision">决策</option>
               <option value="pitfall">踩坑</option>
-              <option value="open_question">待办</option>
+              <option value="open_question">未决问题</option>
               <option value="prompt_template">模板</option>
             </select>
             <input name="title" required placeholder="简短标题" style={{ flex: 1 }} />
@@ -258,7 +297,23 @@ function ProjectKnowledgeAndAsk({
           <button className="small" type="submit">保存条目</button>
         </form>
       )}
-      {knowledgeState.loading ? (
+      {!knowledgeState.error && view?.descriptionReview && <p className="muted">说明核对 · {view.descriptionReview}</p>}
+      {!knowledgeState.error && view?.extractionStatus === "failed" && items.length > 0 &&
+        <p role="alert">上次提炼失败，以下为此前保存的记录。</p>}
+      {!knowledgeState.error && statusFilter === "active" && otherDecisions.length > 0 &&
+        <div className="button-group">
+          {Object.entries(DECISION_LABELS).map(([key, label]) => {
+            const count = otherDecisions.filter(item => item.decisionState === key).length;
+            return count ? <button key={key} type="button" className="secondary small"
+              onClick={() => setStatusFilter(key)}>{label} · {count}</button> : null;
+          })}
+        </div>}
+      {knowledgeState.error ? (
+        <div role="alert">
+          <ErrorBanner message={`项目知识读取失败，暂不能判断当前状态。\n${knowledgeState.error}`} />
+          <button type="button" onClick={knowledgeState.reload}>重新读取</button>
+        </div>
+      ) : knowledgeState.loading ? (
         <Loading label="加载项目知识库…" />
       ) : items.length ? (
         <div className="run-list">
@@ -270,13 +325,17 @@ function ProjectKnowledgeAndAsk({
                 </strong>
                 <span>{item.summary}</span>
                 <small>
-                  {KNOWLEDGE_STATUS_LABELS[item.status]} · {item.source === "manual" ? "人工" : "AI"}
+                  {item.status === "active" && item.effective === false ? "有效期外" :
+                    item.status === "active" && item.decisionState ? DECISION_LABELS[item.decisionState] : KNOWLEDGE_STATUS_LABELS[item.status]}
+                  {" · "}{item.source === "manual" ? "人工记录" : "自动提炼"}
+                  {item.confirmedAt && ` · 最近确认 ${projectDate(item.confirmedAt)}`}
+                  {item.evidenceMismatch && " · 来源已变化，待核"}
                   {item.locked ? " · 已锁定" : ""}
                   {item.evidenceConversationId && (
                     <>
                       {" · "}
-                      <Link to={conversationArchiveHref(item.evidenceConversationId)}>
-                        来源：{item.evidenceTitle || "查看会话"}
+                      <Link to={conversationArchiveHref(item.evidenceConversationId, { messageOrdinal: item.evidenceMessageOrdinal ?? null })}>
+                        {item.evidenceMessageOrdinal != null ? "查看原话" : "来源会话"} · {item.evidenceTitle || "未命名会话"}
                       </Link>
                     </>
                   )}
@@ -290,11 +349,11 @@ function ProjectKnowledgeAndAsk({
                   <button className="secondary small" type="button" onClick={() => void patchItem(item.id, { status: "resolved" })}>
                     标为已解决
                   </button>
-                ) : (
+                ) : item.status === "resolved" && item.decisionState !== "deferred" ? (
                   <button className="secondary small" type="button" onClick={() => void patchItem(item.id, { status: "active" })}>
                     恢复生效
                   </button>
-                )}
+                ) : null}
                 <button className="danger small" type="button" onClick={() => void removeItem(item.id)}>
                   删除
                 </button>
@@ -303,7 +362,9 @@ function ProjectKnowledgeAndAsk({
           ))}
         </div>
       ) : (
-        <p className="muted">暂无该状态下的知识条目，可点击“AI 增量提炼”或“手动新增”。</p>
+        <p className="muted">{isDecisionView ? "没有符合筛选条件的记录。" :
+          otherDecisions.length ? "没有可列为当前决定的条目，其他记录可按上方状态查看。" :
+          view?.emptyReason ?? "暂无记录，提炼状态未知。"}</p>
       )}
     </div>
   );
@@ -543,6 +604,20 @@ export function Projects() {
       await api(`/api/v1/projects/${project.id}`, {
         method: "PATCH",
         ...jsonBody({ name: name.trim(), description: description.trim() }),
+      });
+      reloadProjectsData();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
+  }
+
+  async function confirmDescription(project: ProjectOption) {
+    if (!project.description?.trim() ||
+      !await dialogs.confirm(`确认“${project.name}”的以下说明仍然有效？\n\n${project.description}`)) return;
+    try {
+      await api(`/api/v1/projects/${project.id}`, {
+        method: "PATCH",
+        ...jsonBody({ confirmDescription: true, description: project.description }),
       });
       reloadProjectsData();
     } catch (reason) {
@@ -813,6 +888,7 @@ export function Projects() {
                     <div className="project-group-title">
                       <strong>{project.name}</strong>
                       <p className="line-clamp-2">{project.description || "暂无描述"}</p>
+                      <DescriptionSource project={project} />
                     </div>
                     <div className="project-group-counts">
                       <span>{conversationCount} 会话</span>
@@ -833,6 +909,9 @@ export function Projects() {
                       onClick={() => void downloadProjectContext(project, false)}
                     >{contextBusy && !contextDownload.ai ? "正在生成历史索引…" : "仅历史索引"}</button>
                     <button className="secondary small" onClick={() => void editProject(project)}>编辑</button>
+                    {project.description?.trim() && (
+                      <button className="secondary small" onClick={() => void confirmDescription(project)}>确认说明</button>
+                    )}
                     <button className="danger small" onClick={() => void setProjectArchived(project, true)}>归档</button>
                   </div>
                   {Array.isArray(project.commonTags) && project.commonTags.length > 0 && (
@@ -876,6 +955,7 @@ export function Projects() {
                     projectId={projectId}
                   />
                   <ProjectKnowledgeAndAsk
+                    key={project.descriptionConfirmedAt ?? "unconfirmed"}
                     active={expandedProjectIds.has(projectId)}
                     projectId={projectId}
                   />
@@ -896,7 +976,7 @@ export function Projects() {
                 <div className="empty-project-list">
                   {emptyProjectGroups.map((project) => (
                     <div className="empty-project-item" key={project.id}>
-                      <span>{project.name}</span>
+                      <span>{project.name}{project.description?.trim() && <><br />{project.description}<br /><DescriptionSource project={project} /></>}</span>
                       <div className="button-group">
                         <ExportLinks path={`/api/v1/projects/${project.id}/export`} />
                         <button className="secondary small" onClick={() => void editProject(project)}>编辑</button>
@@ -941,6 +1021,7 @@ export function Projects() {
                     <div className="project-group-title">
                       <strong>{project.name}</strong>
                       <p>{project.description || "暂无描述"}</p>
+                      <DescriptionSource project={project} />
                     </div>
                     <div className="project-group-counts">
                       <span>{project.conversationCount ?? conversations.length} 会话</span>

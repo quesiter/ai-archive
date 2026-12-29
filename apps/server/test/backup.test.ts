@@ -156,6 +156,18 @@ describe("backup archive parsing", () => {
     expect(prepared.warnings.join(" ")).toMatch(/未导入/);
   });
 
+  it("preserves current decision history and locks separately from obsolete knowledge tables", async () => {
+    const history = [{ projectId: "p", id: "old", status: "superseded", supersededById: "new" },
+      { projectId: "p", id: "new", decisionState: "terminated", evidenceMessageId: "m", locked: true }];
+    const archive = { ...backupEnvelope(), tables: {
+      projects: [{ id: "p", name: "旧项目" }], projectKnowledgeItems: history,
+    } };
+    const parsed = await parseBackupArchive("backup.json", Buffer.from(JSON.stringify(archive)));
+    const { tables } = prepareRestoredBackupTables(parsed.tables);
+    expect(tables.projectKnowledgeItems).toEqual(history);
+    expect(tables.projects?.[0]?.knowledgeExtractionStatus).toBeNull();
+  });
+
   it("redacts archived message secrets before backup rows are restored", () => {
     const sanitized = sanitizeRestoredBackupTables({
       redactionRules: [],

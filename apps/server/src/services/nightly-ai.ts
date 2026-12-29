@@ -5,7 +5,7 @@ import {
   getBackgroundTask,
   getLatestBackgroundTask,
 } from "./background-tasks.js";
-import { eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { projects } from "../schema.js";
 import { extractProjectKnowledge } from "./project-knowledge.js";
@@ -96,9 +96,14 @@ export async function runNightlyAiMaintenance(
       .select({ id: projects.id })
       .from(projects)
       .where(eq(projects.archived, false))
+      .orderBy(sql`${projects.knowledgeAttemptedAt} asc nulls first`, asc(projects.id))
       .limit(10);
     for (const p of activeProjects) {
-      await extractProjectKnowledge(p.id).catch(() => { /* non-fatal */ });
+      const result = await extractProjectKnowledge(p.id)
+        .catch(() => ({ notice: "项目知识读取或保存失败，未完成提炼。" }));
+      if (result.notice) await writeOperationLog({
+        scope: "analysis", level: "warning", message: result.notice, entityType: "project", entityId: p.id,
+      });
     }
   }
   await writeOperationLog({

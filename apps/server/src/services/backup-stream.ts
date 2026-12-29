@@ -68,6 +68,7 @@ const references: Array<[string, string, string, boolean?]> = [
   ["captureRuns","deviceId","devices",true], ["recaptureJobs","deviceId","devices"], ["recaptureItems","jobId","recaptureJobs"],
   ["recaptureItems","conversationId","conversations",true], ["conversationProjects","conversationId","conversations"],
   ["conversationProjects","projectId","projects",true], ["conversationTags","conversationId","conversations"],
+  ["projectKnowledgeItems","projectId","projects"], ["projectKnowledgeItems","evidenceConversationId","conversations",true],
   ["conversationTags","tagId","tags"], ["reports","projectId","projects",true],
 ];
 
@@ -77,6 +78,13 @@ async function verifyStage(tx: Connection, header: BackupHeader): Promise<Backup
   const optionalV1 = new Set(["recaptureJobs", "recaptureItems", "projects", "conversationRevisions", "captureRuns", "backgroundTasks"]);
   const counts = Object.fromEntries(tableSpecs.map(({key}) => [key, header.counts[key] ?? 0]));
   for (const {key} of tableSpecs) {
+    if (key === "projectKnowledgeItems" && !Object.hasOwn(header.counts, key)) {
+      warnings.push("旧版备份未包含项目决策历史。");
+      if ((await tx.unsafe("select 1 from project_knowledge_items limit 1")).length) {
+        errors.push("当前归档有项目知识，缺少决策历史的备份只能在隔离库恢复。");
+      }
+      continue;
+    }
     if (key === "conversationAttachments" && !Object.hasOwn(header.counts, key)) {
       warnings.push("旧版备份未包含会话附件。");
       if ((await tx.unsafe("select 1 from conversation_attachments limit 1")).length) {

@@ -524,6 +524,11 @@ export const projects = pgTable(
     name: text("name").notNull(),
     normalizedName: text("normalized_name").notNull(),
     description: text("description").notNull().default(""),
+    descriptionSource: text("description_source").$type<"manual">(),
+    descriptionConfirmedAt: timestamp("description_confirmed_at", { withTimezone: true }),
+    knowledgeExtractionStatus: text("knowledge_extraction_status")
+      .$type<"never" | "skipped" | "completed" | "failed">().default("never"),
+    knowledgeAttemptedAt: timestamp("knowledge_attempted_at", { withTimezone: true }),
     archived: boolean("archived").notNull().default(false),
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .notNull()
@@ -840,6 +845,7 @@ export type ProjectKnowledgeKind =
   | "open_question"
   | "prompt_template";
 export type ProjectKnowledgeStatus = "active" | "superseded" | "resolved";
+export type DecisionState = "confirmed" | "deferred" | "terminated" | "in_progress";
 
 export const projectKnowledgeItems = pgTable(
   "project_knowledge_items",
@@ -856,6 +862,8 @@ export const projectKnowledgeItems = pgTable(
       .notNull()
       .default("active"),
     supersededById: uuid("superseded_by_id"),
+    decisionState: text("decision_state").$type<DecisionState>(),
+    suspendsId: uuid("suspends_id"),
     evidenceConversationId: uuid("evidence_conversation_id").references(
       () => conversations.id,
       { onDelete: "set null" },

@@ -101,7 +101,7 @@ describe("project context uses the current archive", () => {
   function prepareRows() {
     mocks.rows.push(
       [{ id: "project", name: "Project", description: "Description" }],
-      [conversation],
+      [{ ...conversation, assignedProjectId: "project" }],
       [{ ...revision, id: "legacy-complete", isAccumulated: false, completeness: "complete", capturedTitle: "Obsolete title" }, { ...revision, capturedAt: receiptAt, capturedTitle: "Initial canonical metadata" }],
       [],
     );

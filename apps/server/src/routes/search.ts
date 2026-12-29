@@ -1,8 +1,12 @@
 import type { FastifyInstance } from "fastify";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
+import { db } from "../db.js";
+import { projects } from "../schema.js";
 import { requireWebUser } from "../http.js";
 import { completeStructured } from "../services/llm.js";
 import { searchMessages } from "../services/message-search.js";
+import { knowledgeEmptyReason, projectKnowledgeView } from "../services/project-knowledge.js";
 import { loadEnabledCustomRedactionRules, redactForCloud } from "../services/redaction.js";
 
 const Query = z.object({
@@ -35,6 +39,25 @@ export async function archiveSearchRoutes(app: FastifyInstance) {
       question: z.string().trim().min(1).max(500),
       projectId: z.guid().optional(),
     }).parse(request.body);
+    // Current decisions have their own evidence. Searching the entire history
+    // by similarity can return a superseded answer even after a correction.
+    if (projectId && /(?:当前|现在|目前|最新|仍然?有效|已确认).{0,12}(?:决定|决策|建议|推荐|结论)/u.test(question) &&
+        !/历史|曾经|以前|当时|演变|被替代|为什么/u.test(question)) {
+      const [owned] = await db.select({ status: projects.knowledgeExtractionStatus }).from(projects)
+        .where(and(eq(projects.id, projectId), eq(projects.userId, user.id))).limit(1);
+      if (!owned) return reply.code(404).send({ error: "Project not found" });
+      const { items, otherDecisions } = await projectKnowledgeView(projectId, { kind: "decision", status: "active" });
+      const named = [...items, ...otherDecisions].some(item => question.includes(item.title));
+      const matches = items.filter(item => !named || question.includes(item.title)).slice(0, 8);
+      const sources = matches.map(item => ({
+        conversationId: item.evidenceConversationId, messageOrdinal: item.evidenceMessageOrdinal,
+        messageId: item.evidenceMessageId, title: item.evidenceTitle, provider: item.evidenceProvider,
+        excerpt: item.summary, role: "user", source: "transcript",
+      }));
+      const empty = otherDecisions.length ? "没有符合条件的当前决定。" : knowledgeEmptyReason(owned.status);
+      return { answered: !!matches.length, sources, retrieval: { mode: "project_decisions" },
+        answer: matches.length ? matches.map((item, i) => `${item.title} · ${item.summary} [${i + 1}]`).join("\n") : empty };
+    }
     const { items, retrieval } = await searchMessages({ q: question, projectId, userId: user.id, mode: "hybrid", limit: 8, offset: 0 }, true);
     const sources = items.map(({ passage: _passage, ...hit }) => hit);
     if (!sources.length) return { answer: "归档中没有找到相关消息。", sources, retrieval, answered: false };

@@ -91,7 +91,8 @@ export function classificationLineageAncestryQuery(conversationId: string) {
           and parent.deleted_at is null
       ) as "hasActiveParent",
       project.id as "projectId", left(project.name, 160) as "projectName",
-      left(project.description, 300) as "projectDescription",
+      case when project.description_source = 'manual' and project.description_confirmed_at is not null
+        then left(project.description, 300) else '' end as "projectDescription",
       assignment.locked_by_user as "lockedByUser"
     from ancestry
     left join conversation_projects assignment on assignment.conversation_id = ancestry.id

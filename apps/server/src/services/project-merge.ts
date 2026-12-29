@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import {
   conversationProjects,
+  projectKnowledgeItems,
   projects,
   reports,
 } from "../schema.js";
@@ -104,6 +105,11 @@ export async function mergeProjectsIntoProject(input: {
       .set({ projectId: target.id })
       .where(inArray(reports.projectId, sourceProjectIds))
       .returning({ id: reports.id });
+    // The source FK cascades on delete. Move the entire chain, including locked
+    // and historical rows, without changing its timestamps or evidence.
+    await tx.update(projectKnowledgeItems)
+      .set({ projectId: target.id })
+      .where(inArray(projectKnowledgeItems.projectId, sourceProjectIds));
     // Delete sources before renaming so the surviving project can reuse a source name.
     await tx.delete(projects).where(inArray(projects.id, sourceProjectIds));
     try {
