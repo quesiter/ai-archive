@@ -83,7 +83,7 @@ const report = {
   scope: "automated-checks-only",
   productionReady: false,
   manualChecks: [
-    "Fresh PostgreSQL migration 0000 → 0048",
+    "Fresh PostgreSQL migration 0000 → 0049",
     "V2.2 production-shaped database migration to the current release",
     "Windows 10/11 portable package smoke",
     "macOS LaunchAgent package smoke",

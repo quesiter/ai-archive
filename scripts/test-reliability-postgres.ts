@@ -142,6 +142,50 @@ try {
     assert.equal(run?.receipt.conversationId, receipt.conversationId);
     assert.deepEqual((await sql`select payload from attachment_parts`)[0]?.payload, attachment);
   });
+  await check("a simultaneous capture and reassignment keep exactly one current project rollup", async () => {
+    const id = randomUUID(), otherId = randomUUID(), first = randomUUID(), second = randomUUID();
+    await sql`insert into conversations (id,provider,external_session_id) values (${id},'codex',${id}),(${otherId},'codex',${otherId})`;
+    await sql`insert into projects (id,name,normalized_name) values
+      (${first},${first},${first}),(${second},${second},${second})`;
+    await sql`insert into conversation_projects(conversation_id,project_id) values (${id},${first}),(${otherId},${first})`;
+    const editor = await sql.reserve();
+    try {
+      const session = await editor`select pg_backend_pid() as pid`;
+      const pid = session[0]!.pid;
+      let change: Promise<unknown> | undefined;
+      try {
+        await sql.begin(async capture => {
+          await capture`update conversations set updated_at=updated_at+interval '1 second' where id=${id}`;
+          await editor`set lock_timeout='5s'`;
+          await editor`update conversation_projects set project_id=${second} where conversation_id=${otherId}`;
+          // Start the other transaction before committing the refresh. Check
+          // that it actually waited on us instead of relying on a fixed delay.
+          change = editor`update conversation_projects set project_id=${second},locked_by_user=true
+            where conversation_id=${id}`.execute();
+          for (let i = 0; i < 100; i++) {
+            const [row] = await capture`select pg_backend_pid()=any(pg_blocking_pids(${pid})) as blocked`;
+            if (row?.blocked) return;
+            await new Promise(resolve => setTimeout(resolve, 20));
+          }
+          assert.fail("concurrent reassignment never waited for the capture");
+        });
+      } finally {
+        await change;
+      }
+      const rows = await sql`select r.project_id, r.conversation_id, cp.locked_by_user
+        from project_conversation_rollups r join conversation_projects cp on cp.conversation_id=r.source_conversation_id
+        where r.source_conversation_id=${id}`;
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.project_id, second);
+      assert.equal(rows[0]?.conversation_id, id);
+      assert.equal(rows[0]?.locked_by_user, true);
+    } finally {
+      await editor`reset lock_timeout`;
+      editor.release();
+      await sql`delete from conversations where id in (${id},${otherId})`;
+      await sql`delete from projects where id in (${first},${second})`;
+    }
+  });
   console.log(`PASS ${checks} PostgreSQL reliability scenarios (synthetic data; injected checkpoint interruptions)`);
 } finally {
   await stopBoss();
