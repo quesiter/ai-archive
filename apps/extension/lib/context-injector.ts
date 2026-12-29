@@ -1,4 +1,4 @@
-import type { Provider } from "@ai-archive/contracts";
+import type { Provider } from "@chatarchive/contracts";
 
 const PROVIDER_INPUT_SELECTORS: Partial<Record<Provider, string[]>> = {
   chatgpt: ["#prompt-textarea", "textarea[data-id]", "div[contenteditable='true']"],

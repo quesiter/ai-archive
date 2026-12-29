@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { windowsSyncSignedMetadata } from "@ai-archive/contracts";
+import { windowsSyncSignedMetadata } from "@chatarchive/contracts";
 import { describe, expect, it } from "vitest";
 import { verifyWindowsSyncUpdate } from "../src/windows-sync-update.js";
 

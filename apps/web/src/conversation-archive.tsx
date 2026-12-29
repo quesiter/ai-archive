@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 
 const archiveReasonLabels: Record<string, string> = {
   accumulated_content_requires_review: "累计采集内容存在差异或顺序疑点，请结合原会话核对。",

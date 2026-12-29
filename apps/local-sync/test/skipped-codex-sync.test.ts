@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 const execFileAsync = promisify(execFile);
 const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-const cliPath = process.env.AI_ARCHIVE_TEST_BUNDLE ??
+const cliPath = process.env.CHATARCHIVE_TEST_BUNDLE ??
   fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const directories: string[] = [];
 const servers: Server[] = [];
@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 async function fixture(captureStatus = 200) {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-skipped-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-skipped-test-"));
   directories.push(directory);
   const root = join(directory, "codex");
   const path = join(root, "sessions", "without-user.jsonl").replace(/\\/g, "/");
@@ -37,7 +37,7 @@ async function fixture(captureStatus = 200) {
     { type: "response_item", payload: { type: "compaction", content: "Summary" } },
   ].map((record) => JSON.stringify(record)).join("\n") + "\n";
   await writeFile(path, content);
-  const statePath = join(directory, "openclaw-sync-state.json");
+  const statePath = join(directory, "local-sync-state.json");
   await writeFile(statePath, JSON.stringify({ files: {}, codexHistoryLineageVersion: 1 }));
   const heartbeats: Array<Record<string, unknown>> = [];
   const captures: Array<{ messages: unknown[] }> = [];
@@ -71,7 +71,7 @@ async function fixture(captureStatus = 200) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test server port");
-  const configPath = join(directory, "openclaw-sync.json");
+  const configPath = join(directory, "local-sync.json");
   await writeFile(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${address.port}`,
     deviceId: "22222222-2222-4222-8222-222222222222",
@@ -93,7 +93,7 @@ async function fixture(captureStatus = 200) {
       "--import", loader, cliPath, "rebuild", "--recent-days", "0", "--max-files", "0", ...args, "--delay-ms", "0",
     ], {
       cwd: directory,
-      env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
+      env: { ...process.env, CHATARCHIVE_SYNC_CONFIG: configPath, CHATARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
       timeout: 20_000,
     }),
   };

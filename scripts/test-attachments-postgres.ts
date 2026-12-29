@@ -8,22 +8,22 @@ import { runAnalysis } from "../apps/server/src/services/analysis.js";
 import { persistAutoTags } from "../apps/server/src/services/tags.js";
 import { stopBoss } from "../apps/server/src/services/queue.js";
 import { config } from "../apps/server/src/config.js";
-import { MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, ATTACHMENT_PART_BYTES } from "@ai-archive/contracts";
+import { MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, ATTACHMENT_PART_BYTES } from "@chatarchive/contracts";
 
 async function test() {
   const target = new URL(config.DATABASE_URL);
   assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
-  assert.match(target.pathname, /^\/archive_attachment_test_[0-9]+$/);
+  assert.match(target.pathname, /^\/chatarchive_attachment_test_[0-9]+$/);
   const hash = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
   async function account() {
     const { user } = await createUserAccount({ username: randomUUID(), role: "member", password: randomUUID() });
     const token = randomUUID();
     await sql`insert into web_sessions(token_hash,user_id,expires_at) values(${hash(token)},${user.id},now()+interval '15 minutes')`;
-    const device = async (kind: "openclaw_sync" | "chrome_extension") => {
+    const device = async (kind: "local_sync" | "chrome_extension") => {
       const { code } = await createPairingCode({ name: "Test", userId: user.id, kind });
       return claimPairingCode({ code, kind });
     };
-    return { id: user.id, cookie: "archive_session=" + token, sync: await device("openclaw_sync"), chrome: await device("chrome_extension") };
+    return { id: user.id, cookie: "chatarchive_session=" + token, sync: await device("local_sync"), chrome: await device("chrome_extension") };
   }
   const owner = await account(), other = await account();
   const sessionId = randomUUID(), messageKey = randomUUID();

@@ -1,7 +1,7 @@
 import { and, count, desc, eq, gte, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
-import { providerLabels, type Provider } from "@ai-archive/contracts";
+import { providerLabels, type Provider } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import { requireWebUser } from "../http.js";
 import {

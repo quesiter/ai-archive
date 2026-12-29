@@ -12,6 +12,10 @@ for (const name of ["server", "web", "extension", "local-sync"]) {
   if (actual !== version) errors.push(`${name}: ${actual} != ${version}`);
 }
 if (JSON.parse(read("packages/contracts/package.json")).version !== version) errors.push("contracts version differs");
+for (const path of ["apps/desktop/Cargo.toml", "apps/desktop/Cargo.lock"]) {
+  const desktop = /^name = "chatarchive-desktop"\r?\nversion = "([^"]+)"/m.exec(read(path));
+  if (desktop?.[1] !== version) errors.push(`${path}: desktop version differs`);
+}
 for (const [file, constant] of [
   ["apps/server/src/version.ts", "APP_VERSION"],
   ["apps/web/src/shared-ui.tsx", "WEB_VERSION"],

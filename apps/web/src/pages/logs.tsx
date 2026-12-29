@@ -2,8 +2,8 @@ import type { LogEntry, Device, ProviderCount } from "../api-types.js";
 import { FormEvent, useEffect, useState } from "react";
 import { setVisibleInterval } from "../visible-poll";
 import { useSearchParams } from "react-router-dom";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api } from "../api.js";
 import { PageEnvelope, useLoad, Loading, ErrorBanner, Pagination, PageHeader, statusLabel, statusClass, formatTaskTime, formatCount, providerCountsFromRows, providerLabelWithCount, shortValue } from "../shared-ui.js";
 
@@ -270,7 +270,7 @@ export function Logs() {
                   </span>
                   <span className="log-device-cell" title={deviceName}>
                     <strong>{deviceName}</strong>
-                    {deviceKind && <small>{deviceKind === "chrome_extension" ? "Chrome 扩展" : deviceKind === "openclaw_sync" ? "同步代理" : deviceKind}</small>}
+                    {deviceKind && <small>{deviceKind === "chrome_extension" ? "Chrome 扩展" : deviceKind === "local_sync" ? "同步代理" : deviceKind}</small>}
                   </span>
                   <span>
                     {item.status ? (

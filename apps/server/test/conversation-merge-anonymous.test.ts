@@ -1,4 +1,4 @@
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { describe, expect, it } from "vitest";
 import { mergeConversationMessages } from "../src/services/conversation-merge.js";
 

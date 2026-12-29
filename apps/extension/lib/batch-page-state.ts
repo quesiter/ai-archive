@@ -1,7 +1,7 @@
 import type { NativeConversationReadDiagnostic } from "./native-conversation";
 
 export interface BatchPageIssue { outcome: "skipped" | "attention"; message: string }
-const CONVERSATION_CONTENT = '[data-message-author-role], [data-message-id], [data-testid^="conversation-turn"], [id^="conversation-turn-"], [data-chatgpt-selection-message-id], [data-chatgpt-search-unit-key], [data-content-search-unit-key], #ai-archive-indicator';
+const CONVERSATION_CONTENT = '[data-message-author-role], [data-message-id], [data-testid^="conversation-turn"], [id^="conversation-turn-"], [data-chatgpt-selection-message-id], [data-chatgpt-search-unit-key], [data-content-search-unit-key], #chatarchive-floating-indicator';
 
 function visibleSourceUi(element: Element, document: Document): boolean {
   // Do not use box dimensions: display:contents and test DOMs can have no box.

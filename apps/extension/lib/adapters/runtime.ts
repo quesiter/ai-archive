@@ -1,7 +1,7 @@
 import type {
   MessageRole,
   MessageSegment,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { adapterDefinitions } from "./definitions";
 import type {
   AdapterDefinition,
@@ -32,7 +32,7 @@ function uniqueTopLevel(elements: HTMLElement[]): HTMLElement[] {
 }
 
 function canReadMessage(element: HTMLElement, definition: AdapterDefinition): boolean {
-  return !element.closest("#ai-archive-floating-indicator") &&
+  return !element.closest("#chatarchive-floating-indicator") &&
     !element.closest('textarea, [contenteditable="true"], [role="textbox"], [data-composer-body]') &&
     !(definition.provider === "chatgpt" &&
       /^conversation-turn-\d+$/.test(element.getAttribute("data-testid") ?? element.id) &&

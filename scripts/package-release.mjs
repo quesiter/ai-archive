@@ -16,10 +16,10 @@ for (const script of ["release:qualify", "package:chrome", "package:windows-sync
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
 const names = [
-  `ai-archiveextension-${version}-chrome.zip`,
-  `ai-conversation-archive-windows-sync-${version}.zip`,
-  `ai-conversation-archive-macos-sync-${version}.tar.gz`,
-  `ai-conversation-archive-nas-${version}-clean-install.tar.gz`,
+  `chatarchive-extension-${version}-chrome.zip`,
+  `chatarchive-windows-sync-${version}.zip`,
+  `chatarchive-macos-sync-${version}.tar.gz`,
+  `chatarchive-nas-${version}-clean-install.tar.gz`,
   reportName,
 ];
 const checksums = names.map((name) => {

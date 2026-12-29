@@ -28,7 +28,7 @@ const login = await request("/auth/login", "POST", {
   totpCode: new TOTP({ secret: Secret.fromBase32(bootstrap.secret) }).generate(),
 });
 await ok(login);
-cookie = login.headers.get("set-cookie").match(/archive_session=[^;]+/)[0];
+cookie = login.headers.get("set-cookie").match(/chatarchive_session=[^;]+/)[0];
 
 const createProject = (name) => request("/projects", "POST", { name }).then(ok);
 const sourceA = await createProject("Batch Search 100%_A");
@@ -116,7 +116,7 @@ async function nativeCapture(sessionId, projectId, workingDirectory) {
 await nativeCapture("directory-source", directorySource.id, "F:\\AI_IDE\\Remote_codex");
 await nativeCapture("directory-target-one", directoryTarget.id, "f:/ai_ide/remote_codex/");
 await nativeCapture("directory-target-two", directoryTarget.id);
-await nativeCapture("directory-other", directoryOther.id, "F:\\AI_IDE\\chrome_ai");
+await nativeCapture("directory-other", directoryOther.id, "F:\\AI_IDE\\ChatArchive");
 const historyPayload = { directories: [
   { provider: "codex", sessionId: "directory-target-two", workingDirectory: "F:\\AI_IDE\\Remote_codex" },
   { provider: "codex", sessionId: "not-archived", workingDirectory: "F:\\AI_IDE\\Remote_codex" },
@@ -128,7 +128,7 @@ const repeatedBackfill = await ok(await request("/captures/working-directories",
 assert.equal(repeatedBackfill.updated, 0);
 assert.equal(repeatedBackfill.unchanged, 1);
 const conflict = await ok(await request("/captures/working-directories", "POST", { directories: [
-  { provider: "codex", sessionId: "directory-target-two", workingDirectory: "F:\\AI_IDE\\chrome_ai" },
+  { provider: "codex", sessionId: "directory-target-two", workingDirectory: "F:\\AI_IDE\\ChatArchive" },
 ] }, directoryHeaders));
 assert.equal(conflict.rejected, 1);
 const directoryOptions = await ok(await request("/projects/options"));

@@ -1,4 +1,4 @@
-// pnpm --filter @ai-archive/server exec tsx benchmarks/archive-list.ts
+// pnpm --filter @chatarchive/server exec tsx benchmarks/archive-list.ts
 // Synthetic, in-memory PostgreSQL only. Exercise the real page query without loading a user's archive.
 import assert from "node:assert/strict";
 import { PGlite } from "@electric-sql/pglite";

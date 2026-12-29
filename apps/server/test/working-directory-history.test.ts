@@ -17,10 +17,10 @@ describe("working directory metadata backfill", () => {
   beforeEach(() => vi.clearAllMocks());
   it("only fills an existing archive's missing directory and leaves its other facts untouched", async () => {
     const { tx, set } = database([[{ id: "conversation-id", workingDirectory: null }]]);
-    expect(await backfillHistoryWorkingDirectories({ directories: [{ provider: "codex", sessionId: "thread", workingDirectory: "F:\\AI_IDE\\chrome_ai" }] }, "source-device"))
+    expect(await backfillHistoryWorkingDirectories({ directories: [{ provider: "codex", sessionId: "thread", workingDirectory: "F:\\AI_IDE\\ChatArchive" }] }, "source-device"))
       .toEqual({ updated: 1, unchanged: 0, notFound: 0, rejected: 0 });
     expect(tx.update).toHaveBeenCalledTimes(1);
-    expect(set).toHaveBeenCalledWith({ workingDirectory: "F:\\AI_IDE\\chrome_ai" });
+    expect(set).toHaveBeenCalledWith({ workingDirectory: "F:\\AI_IDE\\ChatArchive" });
   });
   it("reports identical, missing and conflicting archived sources without overwriting a known directory", async () => {
     const { tx } = database([[{ id: "one", workingDirectory: "/repo/app" }], [], [{ id: "two", workingDirectory: "/repo/other" }]]);

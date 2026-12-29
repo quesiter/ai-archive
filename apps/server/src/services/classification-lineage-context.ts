@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { stripInternalConversationMetadata } from "@ai-archive/contracts";
+import { stripInternalConversationMetadata } from "@chatarchive/contracts";
 import { db } from "../db.js";
 
 const MAX_ANCESTRY_DEPTH = 32;

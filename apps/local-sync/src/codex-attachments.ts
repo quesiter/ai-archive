@@ -8,7 +8,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import {
   AttachmentNameSchema, attachmentImageType, codexFileLink, codexFileName, codexOutputFiles, MAX_ATTACHMENT_BYTES,
   MAX_INLINE_ATTACHMENT_BYTES, type CodexAttachmentSource,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { AttachmentHttpError, bodyDigest, readLocalBody, uploadAttachment } from "./attachments.js";
 import { captureMessageFingerprint, codexMessageFromPayload, isCodexImage } from "./parser.js";
 import { AuthenticationRevoked } from "./sync-auth.js";

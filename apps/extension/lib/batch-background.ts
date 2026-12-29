@@ -1,4 +1,4 @@
-import type { RecaptureNext } from "@ai-archive/contracts";
+import type { RecaptureNext } from "@chatarchive/contracts";
 import { BatchRecaptureHttpError, createBatchRunner, type BatchRunnerState, type BatchSafetyState } from "./batch-capture";
 import { archiveRequest, isPackagedServer } from "./packaged-origin";
 

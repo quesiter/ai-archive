@@ -5,7 +5,7 @@ umask 077
 verify=0
 if [ "${1:-}" = --verify ]; then verify=1; shift; fi
 if [ "$#" -ne 1 ]; then
-  echo "Usage: $0 [--verify] /path/to/trusted-archive.dump" >&2
+  echo "Usage: $0 [--verify] /path/to/trusted-chatarchive.dump" >&2
   exit 2
 fi
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
@@ -39,8 +39,8 @@ fi
 
 # Only restore dumps from a trusted source. A temporary database is not a security sandbox.
 suffix=$(date +%Y%m%d%H%M%S)_$$
-stage=archive_verify_$suffix
-previous=archive_previous_$suffix
+stage=chatarchive_verify_$suffix
+previous=chatarchive_previous_$suffix
 owned=0
 stopped=0
 cleanup() {
@@ -62,13 +62,13 @@ pg pg_restore -U "$user" -d "$stage" --exit-on-error --no-owner --no-privileges 
 compose run --rm --no-deps -T -e "STAGE_DB=$stage" -e "REBUILD=$rebuild" migrate node -e '
   const { execFileSync } = require("node:child_process");
   const url = new URL(process.env.DATABASE_URL);
-  if (!/^archive_verify_[0-9]+_[0-9]+$/.test(process.env.STAGE_DB)) process.exit(2);
+  if (!/^chatarchive_verify_[0-9]+_[0-9]+$/.test(process.env.STAGE_DB)) process.exit(2);
   url.pathname = "/" + process.env.STAGE_DB;
   process.env.DATABASE_URL = url.href;
-  if (process.env.ARCHIVE_RUNTIME_DATABASE_URL) {
-    const runtime = new URL(process.env.ARCHIVE_RUNTIME_DATABASE_URL);
+  if (process.env.CHATARCHIVE_RUNTIME_DATABASE_URL) {
+    const runtime = new URL(process.env.CHATARCHIVE_RUNTIME_DATABASE_URL);
     runtime.pathname = url.pathname;
-    process.env.ARCHIVE_RUNTIME_DATABASE_URL = runtime.href;
+    process.env.CHATARCHIVE_RUNTIME_DATABASE_URL = runtime.href;
   }
   const run = name => execFileSync(process.execPath, ["dist/" + name + ".js"], { stdio: "inherit" });
   run("migrate");

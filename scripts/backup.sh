@@ -5,7 +5,7 @@ umask 077
 ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 COMPOSE_FILE=${COMPOSE_FILE:-"$ROOT_DIR/deploy/docker-compose.yml"}
 ENV_FILE=${ENV_FILE:-"$ROOT_DIR/deploy/.env"}
-BACKUP_ROOT=${BACKUP_ROOT:-"/volume1/backup/ai-conversation-archive"}
+BACKUP_ROOT=${BACKUP_ROOT:-"/volume1/backup/chatarchive"}
 DAY=$(date +%u)
 MONTH_DAY=$(date +%d)
 mode=${BACKUP_MODE:-full}
@@ -47,10 +47,10 @@ if command -v flock >/dev/null 2>&1; then
 fi
 STAMP=$(date +%Y-%m-%d_%H%M%S)
 
-name="archive_$STAMP.dump"
+name="chatarchive_$STAMP.dump"
 set --
 if [ "$mode" = facts ]; then
-  name="archive_${STAMP}-facts.dump"
+  name="chatarchive_${STAMP}-facts.dump"
   set -- --exclude-table-data=public.conversation_search_chunks \
     --exclude-table-data=public.conversation_search_documents \
     --exclude-table-data=public.conversation_search_terms \
@@ -59,16 +59,16 @@ if [ "$mode" = facts ]; then
 fi
 LATEST="$destination_root/$period/$name"
 [ ! -e "$LATEST" ] || { echo "Backup already exists: $LATEST" >&2; exit 1; }
-partial=$(mktemp "$destination_root/$period/.archive-XXXXXX")
+partial=$(mktemp "$destination_root/$period/.chatarchive-XXXXXX")
 archive_partial=
 trap 'rm -f "$partial"; if [ -n "$archive_partial" ]; then rm -f "$archive_partial"; fi' EXIT
 pg() { docker_cli compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" exec -T postgres "$@"; }
 database=$(pg printenv POSTGRES_DB </dev/null)
-backup_login=$(awk '/^[[:space:]]*(export[[:space:]]+)?ARCHIVE_BACKUP_USER([[:space:]]|=|$)/ {sub(/\r$/, ""); print}' "$ENV_FILE")
+backup_login=$(awk '/^[[:space:]]*(export[[:space:]]+)?CHATARCHIVE_BACKUP_USER([[:space:]]|=|$)/ {sub(/\r$/, ""); print}' "$ENV_FILE")
 case "$backup_login" in
-  ARCHIVE_BACKUP_USER=archive_backup) user=archive_backup ;;
+  CHATARCHIVE_BACKUP_USER=chatarchive_backup) user=chatarchive_backup ;;
   '') user=$(pg printenv POSTGRES_USER </dev/null) ;;
-  *) echo "Invalid ARCHIVE_BACKUP_USER" >&2; exit 1 ;;
+  *) echo "Invalid CHATARCHIVE_BACKUP_USER" >&2; exit 1 ;;
 esac
 [ -n "$database" ] && [ -n "$user" ] || { echo "Database configuration unavailable" >&2; exit 1; }
 pg pg_dump -U "$user" -d "$database" --role=pg_read_all_data --no-password \
@@ -87,7 +87,7 @@ archive_full() {
   mkdir -p "$1"
   if [ -e "$1/$name" ]; then cmp -s "$partial" "$1/$name"; return; fi
   if ! ln "$partial" "$1/$name" 2>/dev/null; then
-    archive_partial=$(mktemp "$1/.archive-XXXXXX")
+    archive_partial=$(mktemp "$1/.chatarchive-XXXXXX")
     cp "$partial" "$archive_partial"
     cmp -s "$partial" "$archive_partial" || return 1
     mv "$archive_partial" "$1/$name"
@@ -96,7 +96,7 @@ archive_full() {
 }
 
 prune_count() {
-  find "$1" -type f -name 'archive_*.dump' | sort -r | awk -v keep="$2" 'NR > keep' |
+  find "$1" -type f -name 'chatarchive_*.dump' | sort -r | awk -v keep="$2" 'NR > keep' |
     while IFS= read -r old_backup; do rm -f "$old_backup"; done
 }
 

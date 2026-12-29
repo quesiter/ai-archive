@@ -49,7 +49,7 @@ importers:
 
   apps/extension:
     dependencies:
-      '@ai-archive/contracts':
+      '@chatarchive/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       react:
@@ -89,7 +89,7 @@ importers:
 
   apps/local-sync:
     dependencies:
-      '@ai-archive/contracts':
+      '@chatarchive/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       chokidar:
@@ -123,7 +123,7 @@ importers:
 
   apps/server:
     dependencies:
-      '@ai-archive/contracts':
+      '@chatarchive/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       '@fastify/cookie':
@@ -226,7 +226,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@ai-archive/contracts':
+      '@chatarchive/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       lucide-react:

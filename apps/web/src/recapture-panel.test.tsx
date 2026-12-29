@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RecaptureJob } from "@ai-archive/contracts";
+import type { RecaptureJob } from "@chatarchive/contracts";
 import { api, ApiError } from "./api.js";
 import { createRecaptureController, RecaptureView, recaptureRequestError } from "./recapture-panel.js";
 

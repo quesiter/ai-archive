@@ -40,11 +40,11 @@ afterAll(async () => {
 describe("backup archive parsing", () => {
   it("preserves valid native source directories and drops invalid or redacted directory identities", () => {
     const result = sanitizeRestoredBackupTables({ conversations: [
-      { id: "valid", workingDirectory: "F:\\AI_IDE\\chrome_ai" },
+      { id: "valid", workingDirectory: "F:\\AI_IDE\\ChatArchive" },
       { id: "invalid", workingDirectory: "relative/repo" },
       { id: "private", workingDirectory: "/private/secret-repo" },
     ], redactionRules: [{ pattern: "secret-repo", replacement: "[REDACTED]", enabled: true }] });
-    expect(result.conversations?.map((row) => row.workingDirectory)).toEqual(["F:\\AI_IDE\\chrome_ai", null, null]);
+    expect(result.conversations?.map((row) => row.workingDirectory)).toEqual(["F:\\AI_IDE\\ChatArchive", null, null]);
   });
   it("restores batch queues paused and invalidates in-flight browser leases", () => {
     const restored = prepareRestoredBackupTables({ recaptureJobs: [{ id: "j", status: "running" }, { id: "done", status: "completed" }],
@@ -96,7 +96,7 @@ describe("backup archive parsing", () => {
       await gzipAsync(Buffer.from(JSON.stringify(envelope))),
     );
 
-    expect(parsed.format).toBe(BACKUP_FORMAT);
+    expect(parsed.format).toBe("chatarchive.backup.v1");
     expect(parsed.tables.settings).toHaveLength(1);
   });
 
@@ -113,7 +113,7 @@ describe("backup archive parsing", () => {
   it("rejects archives with an unknown format", async () => {
     const invalid = {
       ...backupEnvelope(),
-      format: "not-ai-conversation-archive",
+      format: "not-chatarchive",
     };
 
     await expect(

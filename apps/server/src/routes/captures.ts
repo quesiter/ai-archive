@@ -7,7 +7,7 @@ import {
   ingestCapture,
   recordCaptureFailure,
 } from "../services/capture.js";
-import { CaptureTriggerReasonSchema, ProviderSchema } from "@ai-archive/contracts";
+import { CaptureTriggerReasonSchema, ProviderSchema } from "@chatarchive/contracts";
 import { writeOperationLog } from "../services/operation-log.js";
 import { enqueueConversationClassification } from "../services/queue.js";
 import { getBooleanSetting } from "../services/settings.js";

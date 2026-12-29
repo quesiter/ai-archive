@@ -8,7 +8,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import Fastify from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import * as schema from "../src/schema.js";
 import { archiveSearchRoutes } from "../src/routes/search.js";
 import { ingestCapture, writeAccumulatedRevision } from "../src/services/capture.js";

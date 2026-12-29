@@ -21,7 +21,7 @@ describe("multi-project merge review groups", () => {
   it("rejects conflicting directory pairs supplied by AI and never joins them through an unknown bridge", () => {
     const a = { ...project("a"), workingDirectories: ["F:\\AI_IDE\\Remote_codex"] };
     const b = project("b");
-    const c = { ...project("c"), workingDirectories: ["F:\\AI_IDE\\chrome_ai"] };
+    const c = { ...project("c"), workingDirectories: ["F:\\AI_IDE\\ChatArchive"] };
     const groups = groupProjectMergeCandidates(clique([a, b, c]).map((edge) => ({ ...edge, source: "ai" })));
     expect(groups.map((group) => group.projects.map((item) => item.id))).toEqual([["a", "b"], ["b", "c"]]);
   });

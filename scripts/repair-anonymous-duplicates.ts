@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { eq, sql } from "drizzle-orm";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { db, closeDatabase } from "../apps/server/src/db.js";
 import { conversations, conversationRevisions, messages as messageRows } from "../apps/server/src/schema.js";
 import { loadCaptureRevisionMessages } from "../apps/server/src/services/revision-storage.js";

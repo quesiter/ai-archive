@@ -34,9 +34,9 @@ function pendingReportBrowser() {
   const state: BatchRunnerState = { task: { jobId: "job", itemId: "item", sessionId: "session-123",
     leaseToken: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "Source", url: "https://chatgpt.com/c/session-123", startedAt: new Date().toISOString() },
     tabId: 7, result: { captureId: "pending-receipt" } };
-  const stored: Record<string, unknown> = { deviceToken: "synthetic-device-token", serverUrl: "https://archive.example", batchRunner: state };
+  const stored: Record<string, unknown> = { deviceToken: "synthetic-device-token", serverUrl: "https://chatarchive.example.com", batchRunner: state };
   const close = vi.fn(async () => {});
-  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
+  vi.stubGlobal("__CHATARCHIVE_SERVER_ORIGIN__", "https://chatarchive.example.com");
   vi.stubGlobal("browser", {
     alarms: { get: vi.fn(async () => ({ name: "batch-recapture" })), create: vi.fn(), onAlarm: { addListener: vi.fn() } },
     permissions: { contains: vi.fn(async () => true) },

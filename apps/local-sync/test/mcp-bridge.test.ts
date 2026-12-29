@@ -14,14 +14,14 @@ import { connectLocalAiClients, runQueryCommand } from "../src/ai-connect.js";
 
 describe("local-sync MCP bridge", () => {
   it("accepts the credential flags shown in the web connection commands", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "archive-mcp-cli-"));
+    const tempDir = mkdtempSync(join(tmpdir(), "chatarchive-mcp-cli-"));
     const configPath = join(tempDir, "mcp-bridge.json");
-    const flags = ["--server", "https://archive.example.com", "--key-id", "ak_test", "--secret", "sec_test"];
+    const flags = ["--server", "https://chatarchive.example.com", "--key-id", "ak_test", "--secret", "sec_test"];
     const run = (command: string, ...args: string[]) => execFileSync(
       process.execPath,
       ["--import", "tsx", "src/index.ts", command, ...flags, ...args],
       // A cold TypeScript loader on a busy Windows runner can take several seconds.
-      { encoding: "utf8", env: { ...process.env, AI_ARCHIVE_MCP_CONFIG: configPath }, timeout: 15_000 },
+      { encoding: "utf8", env: { ...process.env, CHATARCHIVE_MCP_CONFIG: configPath }, timeout: 15_000 },
     );
 
     try {
@@ -29,7 +29,7 @@ describe("local-sync MCP bridge", () => {
       expect(existsSync(configPath)).toBe(false);
       expect(run("mcp-init", "--no-encrypt")).toContain("响应加密已关闭");
       expect(JSON.parse(readFileSync(configPath, "utf8"))).toMatchObject({
-        serverUrl: "https://archive.example.com",
+        serverUrl: "https://chatarchive.example.com",
         keyId: "ak_test",
         signingSecret: "sec_test",
         encryptResponse: false,
@@ -41,19 +41,19 @@ describe("local-sync MCP bridge", () => {
 
   it("builds HMAC headers and decrypts AES-256-GCM envelopes", () => {
     const cfg = {
-      serverUrl: "https://archive.example.com",
+      serverUrl: "https://chatarchive.example.com",
       keyId: "ak_test123",
       signingSecret: "sec_test_secret_123456",
       encryptResponse: true,
     };
     const headers = buildSignedHeaders(cfg, "GET", "/api/v1/projects", "");
-    expect(headers["X-Archive-Key-Id"]).toBe("ak_test123");
-    expect(headers["X-Archive-Signature"]).toMatch(/^[a-f0-9]{64}$/);
-    expect(headers["X-Archive-Accept-Enc"]).toBe("aes-256-gcm-v1");
+    expect(headers["X-ChatArchive-Key-Id"]).toBe("ak_test123");
+    expect(headers["X-ChatArchive-Signature"]).toMatch(/^[a-f0-9]{64}$/);
+    expect(headers["X-ChatArchive-Accept-Enc"]).toBe("aes-256-gcm-v1");
 
     const encrypted = encryptMcpPayloadForTest(cfg.signingSecret, { items: [{ id: "p1" }] });
     expect(decryptMcpPayload(cfg.signingSecret, encrypted)).toEqual({ items: [{ id: "p1" }] });
-    expect(() => normalizeMcpServerUrl("http://archive.example.com")).toThrow();
+    expect(() => normalizeMcpServerUrl("http://chatarchive.example.com")).toThrow();
     expect(normalizeMcpServerUrl("http://127.0.0.1:8080")).toBe("http://127.0.0.1:8080");
   });
 
@@ -72,7 +72,7 @@ describe("local-sync MCP bridge", () => {
       { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } },
       fetchMock as never,
     );
-    expect((initResp?.result as { serverInfo: { name: string } }).serverInfo.name).toBe("zhiyan-archive-mcp");
+    expect((initResp?.result as { serverInfo: { name: string } }).serverInfo.name).toBe("chatarchive-mcp");
     expect(initResp?.result).toMatchObject({
       instructions: expect.stringMatching(/默认使用简体中文.*用户明确指定其他语言/),
     });
@@ -96,8 +96,8 @@ describe("local-sync MCP bridge", () => {
     expect((callResp?.result as { isError?: boolean }).isError).toBeUndefined();
   });
 
-  it("installs zhiyan-archive SKILL.md and merges MCP configs idempotently", async () => {
-    const tempHome = mkdtempSync(join(tmpdir(), "zhiyan-connect-"));
+  it("installs chatarchive SKILL.md and merges MCP configs idempotently", async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "chatarchive-connect-"));
     try {
       mkdirSync(join(tempHome, ".claude", "skills"), { recursive: true });
       mkdirSync(join(tempHome, ".cursor"), { recursive: true });
@@ -109,12 +109,12 @@ describe("local-sync MCP bridge", () => {
       writeFileSync(join(tempHome, ".codex", "config.toml"), 'model = "gpt-5"\n');
 
       const opts = {
-        serverUrl: "https://archive.example.com",
+        serverUrl: "https://chatarchive.example.com",
         keyId: "ak_123",
         signingSecret: "sec_456",
         homeDir: tempHome,
-        mcpConfigPath: join(tempHome, ".config", "ai-archive", "mcp-bridge.json"),
-        command: "ai-archive-sync",
+        mcpConfigPath: join(tempHome, ".config", "chatarchive", "mcp-bridge.json"),
+        command: "chatarchive-sync",
         commandArgs: [] as string[],
       };
 
@@ -123,10 +123,10 @@ describe("local-sync MCP bridge", () => {
       expect(res1.mcpConfigured).toHaveLength(3);
 
       const skillText = readFileSync(
-        join(tempHome, ".claude", "skills", "zhiyan-archive", "SKILL.md"),
+        join(tempHome, ".claude", "skills", "chatarchive", "SKILL.md"),
         "utf8",
       );
-      expect(skillText).toContain("name: zhiyan-archive");
+      expect(skillText).toContain("name: chatarchive");
       expect(skillText).toContain("query search");
       expect(skillText).toMatch(/默认使用简体中文.*用户明确指定其他语言/);
 
@@ -134,15 +134,15 @@ describe("local-sync MCP bridge", () => {
         mcpServers: Record<string, { command: string; args: string[] }>;
       };
       expect(cursorJson.mcpServers.existing).toEqual({ command: "foo", args: [] });
-      expect(cursorJson.mcpServers["zhiyan-archive"]).toEqual({
-        command: "ai-archive-sync",
+      expect(cursorJson.mcpServers["chatarchive"]).toEqual({
+        command: "chatarchive-sync",
         args: ["mcp"],
       });
 
       // Run a second time to verify TOML idempotency
       await connectLocalAiClients(opts);
       const codexToml = readFileSync(join(tempHome, ".codex", "config.toml"), "utf8");
-      expect(codexToml.match(/\[mcp_servers\.zhiyan-archive\]/g)).toHaveLength(1);
+      expect(codexToml.match(/\[mcp_servers\.chatarchive\]/g)).toHaveLength(1);
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }

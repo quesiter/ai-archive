@@ -10,7 +10,7 @@ import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, fetchArchive } from "@chatarchive/contracts";
 
 export const McpBridgeConfigSchema = z.object({
   serverUrl: z.string().url(),
@@ -24,8 +24,8 @@ export type McpBridgeConfig = z.infer<typeof McpBridgeConfigSchema>;
 
 export function defaultMcpBridgeConfigPath(): string {
   return (
-    process.env.AI_ARCHIVE_MCP_CONFIG ??
-    join(homedir(), ".config", "ai-archive", "mcp-bridge.json")
+    process.env.CHATARCHIVE_MCP_CONFIG ??
+    join(homedir(), ".config", "chatarchive", "mcp-bridge.json")
   );
 }
 
@@ -37,9 +37,9 @@ export function normalizeMcpServerUrl(raw: string): string {
     url.hostname === "::1" ||
     url.hostname === "[::1]";
   if (url.protocol !== "https:" && !(url.protocol === "http:" && isLocalhost)) {
-    throw new Error("Remote archive server must use HTTPS (HTTP is only allowed for localhost).");
+    throw new Error("Remote ChatArchive server must use HTTPS (HTTP is only allowed for localhost).");
   }
-  return archiveServerOrigin(url);
+  return url.origin;
 }
 
 export async function loadMcpBridgeConfig(
@@ -78,7 +78,7 @@ function derivePayloadKey(secret: string): Buffer {
     hkdfSync(
       "sha256",
       Buffer.from(secret, "utf8"),
-      Buffer.from("zhiyan-mcp-payload-v1", "utf8"),
+      Buffer.from("chatarchive-mcp-payload-v1", "utf8"),
       Buffer.from("aes-256-gcm", "utf8"),
       32,
     ),
@@ -137,17 +137,17 @@ export function buildSignedHeaders(
     const signature = createHmac("sha256", cfg.signingSecret)
       .update(canonical, "utf8")
       .digest("hex");
-    headers["X-Archive-Key-Id"] = cfg.keyId;
-    headers["X-Archive-Timestamp"] = timestamp;
-    headers["X-Archive-Nonce"] = nonce;
-    headers["X-Archive-Signature"] = signature;
+    headers["X-ChatArchive-Key-Id"] = cfg.keyId;
+    headers["X-ChatArchive-Timestamp"] = timestamp;
+    headers["X-ChatArchive-Nonce"] = nonce;
+    headers["X-ChatArchive-Signature"] = signature;
   } else if (cfg.token) {
     headers.Authorization = `Bearer ${cfg.token}`;
   } else {
     throw new Error("MCP bridge config must provide either keyId+signingSecret or token.");
   }
   if (cfg.encryptResponse && cfg.signingSecret) {
-    headers["X-Archive-Accept-Enc"] = "aes-256-gcm-v1";
+    headers["X-ChatArchive-Accept-Enc"] = "aes-256-gcm-v1";
   }
   return headers;
 }
@@ -182,10 +182,10 @@ export async function signedArchiveFetch<T = unknown>(
     } catch {
       /* raw text */
     }
-    throw new Error(`Archive API ${response.status}: ${detail}`);
+    throw new Error(`ChatArchive API ${response.status}: ${detail}`);
   }
   const parsed = JSON.parse(text) as unknown;
-  const encHeader = response.headers.get("x-archive-enc");
+  const encHeader = response.headers.get("x-chatarchive-enc");
   if (encHeader === "aes-256-gcm-v1") {
     if (!cfg.signingSecret) {
       throw new Error("Received encrypted archive response without signingSecret.");

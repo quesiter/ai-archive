@@ -23,4 +23,4 @@ Dockerfile text eol=lf
 
 .gitignore export-ignore
 .gitattributes export-ignore
-release/ai-conversation-archive-nas-*-clean-install.tar.gz export-ignore
+release/*-nas-*-clean-install.tar.gz export-ignore

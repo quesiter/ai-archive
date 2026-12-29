@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, fetchArchive } from "@chatarchive/contracts";
 import { basename, posix, win32 } from "node:path";
 import { createInterface } from "node:readline";
 import { createGunzip } from "node:zlib";

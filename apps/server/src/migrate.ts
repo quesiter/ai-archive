@@ -10,7 +10,7 @@ import { prepareRuntimeGrants, validateRuntimeUrl } from "./services/runtime-gra
 
 const migrationsFolder = resolve(process.cwd(), "migrations");
 
-const runtime = process.env.ARCHIVE_RUNTIME_DATABASE_URL;
+const runtime = process.env.CHATARCHIVE_RUNTIME_DATABASE_URL;
 try {
   if (runtime) validateRuntimeUrl(config.DATABASE_URL, runtime);
   await migrate(db, { migrationsFolder });

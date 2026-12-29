@@ -1,24 +1,13 @@
-export const ARCHIVE_DIRECT_ORIGIN = "https://chatarchive.gyee.tech:18447";
-const retiredCloudPath = "https://cuizhaoyang.com/_archive-relay";
-const retiredOrigins = new Set([
-  "https://ai-archive.cuizhaoyang.cn",
-  "https://chatarchiverelay.gyee.tech",
-  "https://chatarchiverelay.cuizhaoyang.com",
-  retiredCloudPath,
-]);
+export const CHATARCHIVE_DIRECT_ORIGIN = "https://chatarchive.gyee.tech:18447";
+export const CHATARCHIVE_RELAY_ORIGIN = "https://chatarchiverelay.gyeetech.cn";
 const hostedOrigins = [
-  ARCHIVE_DIRECT_ORIGIN,
-  "https://chatarchiverelay.gyeetech.cn",
+  CHATARCHIVE_DIRECT_ORIGIN,
+  CHATARCHIVE_RELAY_ORIGIN,
 ] as const;
-
-export function archiveServerOrigin(url: URL): string {
-  const endpoint = url.origin + url.pathname.replace(/\/$/, "");
-  return endpoint === retiredCloudPath ? ARCHIVE_DIRECT_ORIGIN : url.origin;
-}
 
 export function archiveOrigins(configuredUrl: string): readonly string[] {
   const url = configuredUrl.replace(/\/$/, "");
-  return retiredOrigins.has(url) || hostedOrigins.some(origin => origin === url) ? hostedOrigins : [url];
+  return hostedOrigins.some(origin => origin === url) ? hostedOrigins : [url];
 }
 
 const temporaryStatuses = new Set([502, 503, 504]);
@@ -35,6 +24,14 @@ async function isHealthy(origin: string): Promise<boolean> {
     // An unavailable entry should not block another route to the same archive.
   }
   return false;
+}
+
+/** Browser navigation cannot replay a request, so select an entry before opening it. */
+export async function availableChatArchiveOrigin(): Promise<string | undefined> {
+  for (const origin of hostedOrigins) {
+    if (await isHealthy(origin)) return origin;
+  }
+  return undefined;
 }
 
 export async function fetchArchive(

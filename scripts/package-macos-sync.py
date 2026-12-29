@@ -19,8 +19,8 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_DIR = ROOT / "release"
 EXPECTED_FILES = {
-    "AI-Archive-Sync.command": 0o755,
-    "openclaw-sync.cjs": 0o644,
+    "ChatArchive-Sync.command": 0o755,
+    "local-sync.cjs": 0o644,
     "README-MACOS-SYNC.md": 0o644,
 }
 
@@ -64,7 +64,7 @@ def verify_archive(path: Path, version: str | None = None) -> tuple[int, str]:
     if not path.is_file():
         raise FileNotFoundError(f"Release archive does not exist: {path}")
 
-    expected_root = f"macos-sync-{version or current_version()}"
+    expected_root = f"chatarchive-macos-sync-{version or current_version()}"
     with tarfile.open(path, "r:gz") as archive:
         members = {}
         names = set()
@@ -102,17 +102,17 @@ def verify_archive(path: Path, version: str | None = None) -> tuple[int, str]:
         if unexpected:
             raise ValueError(f"Unexpected files in macOS release: {sorted(unexpected)}")
 
-        command = archive.extractfile(f"{expected_root}/AI-Archive-Sync.command")
+        command = archive.extractfile(f"{expected_root}/ChatArchive-Sync.command")
         command_content = command.read() if command is not None else b""
         if not command_content.startswith(b"#!/bin/sh\n"):
-            raise ValueError("AI-Archive-Sync.command has an invalid shell entry point")
+            raise ValueError("ChatArchive-Sync.command has an invalid shell entry point")
         if b"\r" in command_content:
-            raise ValueError("AI-Archive-Sync.command must contain LF line endings only")
+            raise ValueError("ChatArchive-Sync.command must contain LF line endings only")
         for filename, source in input_files().items():
             if source.is_symlink():
                 raise ValueError(f"Release input must not be a symbolic link: {source}")
             expected = source.read_bytes()
-            if filename == "AI-Archive-Sync.command":
+            if filename == "ChatArchive-Sync.command":
                 expected = expected.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
             entry = archive.extractfile(f"{expected_root}/{filename}")
             if entry is None or entry.read() != expected:
@@ -129,8 +129,8 @@ def input_files() -> dict[str, Path]:
             f"Expected one numbered macOS guide under {ROOT / 'docs'}, found {len(macos_guides)}"
         )
     return {
-        "AI-Archive-Sync.command": ROOT / "scripts" / "AI-Archive-Sync.command",
-        "openclaw-sync.cjs": ROOT / "apps" / "local-sync" / "dist" / "index.cjs",
+        "ChatArchive-Sync.command": ROOT / "scripts" / "ChatArchive-Sync.command",
+        "local-sync.cjs": ROOT / "apps" / "local-sync" / "dist" / "index.cjs",
         "README-MACOS-SYNC.md": macos_guides[0],
     }
 
@@ -139,14 +139,14 @@ def build_sync_agent() -> None:
     command = shutil.which("pnpm.cmd" if os.name == "nt" else "pnpm")
     if command is None:
         raise FileNotFoundError("pnpm is required to build the current sync agent")
-    for package in ("@ai-archive/contracts", "@ai-archive/local-sync"):
+    for package in ("@chatarchive/contracts", "@chatarchive/local-sync"):
         subprocess.run([command, "--filter", package, "build"], cwd=ROOT, check=True)
 
 
 def build_archive(version: str, output: Path) -> None:
     if version != current_version():
         raise ValueError(f"Requested version {version} does not match sync source {current_version()}")
-    folder = f"macos-sync-{version}"
+    folder = f"chatarchive-macos-sync-{version}"
     inputs = input_files()
     for source in inputs.values():
         if not source.is_file():
@@ -180,7 +180,7 @@ def build_archive(version: str, output: Path) -> None:
                     source,
                     f"{folder}/{filename}",
                     EXPECTED_FILES[filename],
-                    normalize_lf=filename == "AI-Archive-Sync.command",
+                    normalize_lf=filename == "ChatArchive-Sync.command",
                 )
 
         verify_archive(temporary_path, version)
@@ -206,7 +206,7 @@ def main() -> None:
         archive = (
             args.output.resolve()
             if args.output
-            else RELEASE_DIR / f"ai-conversation-archive-macos-sync-{version}.tar.gz"
+            else RELEASE_DIR / f"chatarchive-macos-sync-{version}.tar.gz"
         )
         if version != current_version():
             raise ValueError(f"Requested version {version} does not match sync source {current_version()}")

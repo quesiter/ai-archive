@@ -1,6 +1,6 @@
 import { currentRevisionId } from "./conversation-list-query.js";
 import { asc, eq, getTableColumns, inArray } from "drizzle-orm";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import {
   conversationRevisions,

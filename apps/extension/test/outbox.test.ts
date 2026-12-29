@@ -1,12 +1,11 @@
 // @vitest-environment node
 import "fake-indexeddb/auto";
-import type { CaptureDeltaV1, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureDeltaV1, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { describe, expect, it } from "vitest";
 import {
   enqueue,
   dueRecords,
   OUTBOX_CAPACITY,
-  uploadBody,
   markAuthRevoked,
   markFailed,
   remove,
@@ -48,14 +47,15 @@ const snapshot: CaptureSnapshotV1 = {
 describe("capture outbox identity", () => {
   it("returns only due records up to the limit and retains encoded upload bytes across retries", async () => {
     const id = await enqueue({ ...snapshot, sessionId: "bounded-read" });
+    expect(await indexedDB.databases()).toContainEqual({ name: "chatarchive", version: 1 });
     const [record] = await dueRecords(1);
     expect(record?.id).toBe(id);
-    const before = new Uint8Array(await (await uploadBody(record!)).arrayBuffer());
+    const before = new Uint8Array(await record!.wireBody.arrayBuffer());
     await markFailed(id, "offline", 1);
     expect(await dueRecords(1)).toEqual([]);
     await retryRecord(id);
     const [retried] = await dueRecords(1);
-    const after = new Uint8Array(await (await uploadBody(retried!)).arrayBuffer());
+    const after = new Uint8Array(await retried!.wireBody.arrayBuffer());
     expect(after).toEqual(before);
     await remove(id);
   });

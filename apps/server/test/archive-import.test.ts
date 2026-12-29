@@ -9,7 +9,7 @@ import { MAX_ARCHIVE_ENTRY_BYTES } from "../src/importers/archive.js";
 const temporaryDirectories: string[] = [];
 
 async function archive(name: string, entries: Record<string, unknown>): Promise<string> {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-test-"));
   temporaryDirectories.push(directory);
   const path = join(directory, name);
   const zipped = zipSync(

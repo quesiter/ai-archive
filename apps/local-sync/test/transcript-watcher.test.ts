@@ -7,12 +7,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import type { CapturePayloadV1 } from "@ai-archive/contracts";
+import type { CapturePayloadV1 } from "@chatarchive/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { answer, createDatabase, insertStep } from "./antigravity-fixture.js";
 
 const loader = pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href;
-const cliPath = process.env.AI_ARCHIVE_TEST_BUNDLE ?? fileURLToPath(new URL("../src/index.ts", import.meta.url));
+const cliPath = process.env.CHATARCHIVE_TEST_BUNDLE ?? fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const directories: string[] = [];
 const servers: Server[] = [];
 const children: Array<{ child: ChildProcess; completed: Promise<number | null> }> = [];
@@ -41,7 +41,7 @@ function jsonl(...records: unknown[]) {
 }
 
 async function fixture(existingRoots = true) {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-watch-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-watch-test-"));
   directories.push(directory);
   const roots = {
     openclaw: join(directory, "openclaw"),
@@ -80,8 +80,8 @@ async function fixture(existingRoots = true) {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing server port");
-  const configPath = join(directory, "openclaw-sync.json");
-  const statePath = join(directory, "openclaw-sync-state.json");
+  const configPath = join(directory, "local-sync.json");
+  const statePath = join(directory, "local-sync-state.json");
   await writeFile(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${address.port}`,
     deviceId: "22222222-2222-4222-8222-222222222222",
@@ -99,7 +99,7 @@ async function fixture(existingRoots = true) {
   const launch = (args: string[]) => {
     const child = spawn(process.execPath, [
       "--import", loader, cliPath, ...args,
-    ], { cwd: directory, env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, PATH: directory } });
+    ], { cwd: directory, env: { ...process.env, CHATARCHIVE_SYNC_CONFIG: configPath, PATH: directory } });
     child.stdout?.on("data", (chunk) => { stdout += String(chunk); });
     child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
     const completed = new Promise<number | null>((resolve, reject) => {

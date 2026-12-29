@@ -1259,7 +1259,12 @@ button.tag-cloud-item.selected {
 .access-key-result dl { margin-block: .7rem 0; font-size: var(--text-caption); }
 .access-key-result dt { margin-block-start: .6rem; color: var(--muted); }
 .access-key-result dd { margin: 0; }
-.component-download-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .8rem; }
+.component-download-panel { container: downloads / inline-size; }
+.component-download-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: .8rem; }
+.component-info { flex: 1; min-width: 0; }
+.component-digest { margin-top: .4rem; color: var(--accent); font-size: var(--text-caption); }
+.component-digest summary { cursor: pointer; }
+.component-digest code { display: block; margin-top: .3rem; overflow-wrap: anywhere; user-select: all; color: var(--ink); }
 .component-download-card { display: flex; flex-direction: column; gap: .72rem; min-width: 0; padding: 1rem; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); }
 .component-download-card.unavailable { opacity: .68; background: var(--soft); }
 .component-download-card header { display: flex; align-items: center; gap: .7rem; }
@@ -1267,11 +1272,19 @@ button.tag-cloud-item.selected {
 .component-download-card header strong { color: var(--ink); font-size: var(--text-body); overflow-wrap: anywhere; }
 .component-download-card header span, .component-download-card footer span { color: var(--muted); font-size: var(--text-caption); }
 .component-icon { display: grid; place-items: center; flex: none; width: 42px; height: 42px; border-radius: var(--radius-md); background: var(--info-soft); color: var(--accent); font-size: var(--text-caption); font-weight: 900; }
-.component-download-card p { flex: 1; margin: 0; color: var(--muted); font-size: var(--text-small); line-height: 1.55; }
+.component-download-card p { margin: 0; color: var(--muted); font-size: var(--text-small); line-height: 1.55; }
 .component-download-card footer { display: flex; align-items: flex-end; justify-content: space-between; gap: .65rem; border-top: 1px solid var(--line); padding-top: .65rem; }
 .component-download-card footer > div { display: flex; flex-direction: column; min-width: 0; gap: .14rem; }
 .component-download-card footer span, .component-download-card footer small { overflow-wrap: anywhere; }
 .component-download-card footer small { color: var(--muted); font-size: var(--text-caption); }
+.component-download-card[data-component="desktop"] { grid-column: 1 / -1; background: var(--info-soft); }
+.component-download-card[data-component="desktop"] .component-icon { background: var(--surface); }
+.component-download-card[data-component="desktop"] a { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
+@container downloads (min-width: 47rem) {
+  .component-download-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .component-download-card[data-component="desktop"] { flex-direction: row; align-items: center; gap: 1.25rem; }
+  .component-download-card[data-component="desktop"] footer { padding: 0; border: 0; align-items: center; }
+}
 .stack { display: flex; flex-direction: column; gap: .82rem; }
 .compact { max-width: 420px; }
 .form-grid, .settings-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; }
@@ -1559,7 +1572,6 @@ button.tag-cloud-item.selected {
   .dashboard-main-grid { grid-template-columns: 1fr; }
   .project-metrics { grid-template-columns: repeat(2, 1fr); }
   .tag-metrics { grid-template-columns: repeat(3, 1fr); }
-  .component-download-grid { grid-template-columns: 1fr; }
   .settings-layout { grid-template-columns: minmax(0, 1fr); }
   .settings-subnav { position: static; }
   .settings-subnav nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }

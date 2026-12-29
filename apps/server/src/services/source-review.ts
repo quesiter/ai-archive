@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { z } from "zod";
 import type { MergeEvidence, SourceReview, SourceReviewBodyKind } from "../schema.js";
 

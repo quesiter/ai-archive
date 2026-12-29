@@ -1,4 +1,4 @@
-import type { AdapterHeartbeat, Provider } from "@ai-archive/contracts";
+import type { AdapterHeartbeat, Provider } from "@chatarchive/contracts";
 import { adapterDefinitions } from "./adapters/definitions";
 import { outboxCount } from "./outbox";
 import { archiveRequest, isPackagedServer } from "./packaged-origin";
@@ -49,8 +49,7 @@ export function startDeviceHeartbeat(): void {
     inFlight = (async () => {
       const auth = await browser.storage.local.get(["deviceToken", "serverUrl"]);
       if (typeof auth.deviceToken !== "string" || !auth.deviceToken || typeof auth.serverUrl !== "string") return;
-      // A stale credential from another configured server must never be sent
-      // before the regular background migration clears or replaces it.
+      // Startup may still be clearing credentials that belong to another server.
       if (!isPackagedServer(auth.serverUrl)) return;
       const version = browser.runtime.getManifest().version;
       const platform = await browser.runtime.getPlatformInfo();

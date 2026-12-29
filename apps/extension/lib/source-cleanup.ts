@@ -1,4 +1,4 @@
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { AdapterRuntime } from "./adapters/types";
 import type { CaptureReceipt } from "./capture-result";
 

@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import { fileURLToPath } from "node:url";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import type { captureComputations } from "./capture.js";
 
 type Operations = typeof captureComputations;

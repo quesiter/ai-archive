@@ -135,7 +135,7 @@ describe("classification evidence policy", () => {
     expect(projectRelevanceScore({ title: "Codex", text: "SSH TLS" }, { id: ids.generic, name: "网络安全与系统运维", description: "" })).toBe(0);
   });
 
-  it.each(["知言归藏 AI-archive 系统开发", "个人工作台workbench Web与Android全栈产品开发"])("retains the existing long-term product %s as a candidate", async (name) => {
+  it.each(["知言归藏 ChatArchive 系统开发", "个人工作台workbench Web与Android全栈产品开发"])("retains the existing long-term product %s as a candidate", async (name) => {
     mocks.projects = [{ id: ids.product, name, description: "真实已有产品" }];
     mocks.title = "检查产品完善度";
     mocks.messages[0]!.content = `请继续改进${name}的实际功能。`;

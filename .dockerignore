@@ -1,6 +1,7 @@
 node_modules
 **/node_modules
 **/dist
+apps/desktop/target
 **/.output
 **/.wxt
 **/*.tsbuildinfo
@@ -20,6 +21,6 @@ release/*
 *.zip
 *.tar.gz
 !release/
-!release/ai-archiveextension-*-chrome.zip
-!release/ai-conversation-archive-windows-sync-*.zip
-!release/ai-conversation-archive-macos-sync-*.tar.gz
+!release/chatarchive-extension-*-chrome.zip
+!release/chatarchive-windows-sync-*.zip
+!release/chatarchive-macos-sync-*.tar.gz

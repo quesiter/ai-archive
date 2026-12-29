@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 
 export interface ConversationMergeConflict {
   type: "content" | "order" | "disconnected";

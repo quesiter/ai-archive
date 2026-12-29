@@ -367,11 +367,11 @@ describe("Claude Code JSONL parser", () => {
   });
   it("takes the native source directory without inferring paths from message text", () => {
     const input = { path: "/sessions/claude.jsonl", content: [
-      JSON.stringify({ sessionId: "claude-session", cwd: "F:\\AI_IDE\\chrome_ai" }),
+      JSON.stringify({ sessionId: "claude-session", cwd: "F:\\AI_IDE\\ChatArchive" }),
       JSON.stringify({ role: "user", content: "Inspect F:\\AI_IDE\\Remote_codex" }),
     ].join("\n") };
-    expect(parseClaudeCodeJsonl(input).workingDirectory).toBe("F:\\AI_IDE\\chrome_ai");
-    expect(parseClaudeCodeJsonl({ ...input, content: input.content.replace('"cwd":"F:\\\\AI_IDE\\\\chrome_ai"', '"cwd":"relative/path"') }).workingDirectory).toBeUndefined();
+    expect(parseClaudeCodeJsonl(input).workingDirectory).toBe("F:\\AI_IDE\\ChatArchive");
+    expect(parseClaudeCodeJsonl({ ...input, content: input.content.replace('"cwd":"F:\\\\AI_IDE\\\\ChatArchive"', '"cwd":"relative/path"') }).workingDirectory).toBeUndefined();
   });
 
   it("imports known messages, tool status, unknown roles, and skips damaged lines", () => {

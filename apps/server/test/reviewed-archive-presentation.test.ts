@@ -1,4 +1,4 @@
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { describe, expect, it } from "vitest";
 import type { MergeEvidence, SourceReview, SourceReviewBodyKind } from "../src/schema.js";
 import type { HydratedRevisionMessage } from "../src/services/revision-storage.js";

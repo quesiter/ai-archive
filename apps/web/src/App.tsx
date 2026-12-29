@@ -101,7 +101,7 @@ function AuthScreen({ onAuthenticated }: { onAuthenticated: () => void }) {
         <div className="auth-brand-heading">
           <img className="auth-brand-logo" src="/brand/logo-64.webp" width="42" height="42" alt="" />
           <strong>知言归藏</strong>
-          <span className="auth-brand-kicker">个人 AI 知识归档</span>
+          <span className="auth-brand-kicker">ChatArchive</span>
         </div>
         <small>{WEB_VERSION}</small>
       </header>

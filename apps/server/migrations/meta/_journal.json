@@ -351,6 +351,13 @@
       "when": 1797300000049,
       "tag": "0049_serialize_project_rollup_refresh",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797300000050,
+      "tag": "0050_migrate_local_sync_devices",
+      "breakpoints": true
     }
   ]
 }

@@ -18,14 +18,14 @@ describe("native source working directory history", () => {
   it("reads metadata across every old/archived Codex and Claude file without sampling messages", async () => {
     const root = await fixture();
     const claude = await fixture();
-    await transcript(root, "sessions/2020/thread.jsonl", { type: "session_meta", payload: { id: "thread", cwd: "F:\\AI_IDE\\chrome_ai" } });
+    await transcript(root, "sessions/2020/thread.jsonl", { type: "session_meta", payload: { id: "thread", cwd: "F:\\AI_IDE\\ChatArchive" } });
     await transcript(root, "archived_sessions/old.jsonl", { type: "session_meta", payload: { id: "old", cwd: "/repo/archive" } });
     await transcript(claude, "projects/very/old/claude.jsonl", { sessionId: "claude", cwd: "/repo/claude" });
     await transcript(claude, "projects/very/old/claude/subagents/agent-abc.jsonl", { sessionId: "claude", cwd: "/repo/worktree" });
     const result = await scanHistoryWorkingDirectories({ codexRoots: [root], claudeCodeRoots: [claude] });
     expect(result.files).toHaveLength(4);
     expect(result.directories).toEqual(expect.arrayContaining([
-      { provider: "codex", sessionId: "thread", workingDirectory: "F:\\AI_IDE\\chrome_ai" },
+      { provider: "codex", sessionId: "thread", workingDirectory: "F:\\AI_IDE\\ChatArchive" },
       { provider: "codex", sessionId: "old", workingDirectory: "/repo/archive" },
       { provider: "claude_code", sessionId: "claude", workingDirectory: "/repo/claude" },
       { provider: "claude_code", sessionId: "claude:agent-abc", workingDirectory: "/repo/worktree" },
@@ -45,8 +45,8 @@ describe("native source working directory history", () => {
 
   it("recognizes Windows spelling variants as the same source directory", async () => {
     const root = await fixture();
-    await transcript(root, "sessions/one.jsonl", { type: "session_meta", payload: { id: "same", cwd: "F:\\AI_IDE\\chrome_ai\\" } });
-    await transcript(root, "archived_sessions/two.jsonl", { type: "session_meta", payload: { id: "same", cwd: "f:/ai_ide/chrome_ai" } });
+    await transcript(root, "sessions/one.jsonl", { type: "session_meta", payload: { id: "same", cwd: "F:\\AI_IDE\\ChatArchive\\" } });
+    await transcript(root, "archived_sessions/two.jsonl", { type: "session_meta", payload: { id: "same", cwd: "f:/ai_ide/chatarchive" } });
     const result = await scanHistoryWorkingDirectories({ codexRoots: [root], claudeCodeRoots: [] });
     expect(result.conflicts).toEqual([]);
     expect(result.directories).toHaveLength(1);

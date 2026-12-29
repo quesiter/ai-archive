@@ -1,7 +1,7 @@
 ﻿param(
   [Parameter(Mandatory = $true)][string]$ServerUrl,
   [Parameter(Mandatory = $true)][string]$ConfigPath,
-  [string]$TaskName = "AI Archive Local Sync"
+  [string]$TaskName = "ChatArchive Local Sync"
 )
 
 $ErrorActionPreference = "Stop"
@@ -9,7 +9,7 @@ $server = [Uri]$ServerUrl
 if (-not $server.IsAbsoluteUri -or
     ($server.Scheme -ne "https" -and -not ($server.Scheme -eq "http" -and $server.IsLoopback)) -or
     $server.UserInfo) {
-  throw "The archive server must use HTTPS outside localhost."
+  throw "The ChatArchive server must use HTTPS outside localhost."
 }
 $origin = $server.GetLeftPart([UriPartial]::Authority)
 $ConfigPath = (Resolve-Path -LiteralPath $ConfigPath).Path
@@ -18,7 +18,7 @@ if (-not $config.serverUrl -or -not $config.deviceId -or -not $config.deviceToke
   throw "Existing pairing configuration is incomplete. No configuration has been changed."
 }
 Write-Host "归档服务：$origin"
-$code = Read-Host "请输入新建的 Windows / OpenClaw/Codex 同步代理配对码（不要使用 Chrome 扩展配对码）"
+$code = Read-Host "请输入 ChatArchive 本地同步代理配对码（不要使用 Chrome 扩展配对码）"
 if ([string]::IsNullOrWhiteSpace($code)) { throw "Pairing code is required." }
 
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
@@ -31,7 +31,7 @@ Copy-Item -LiteralPath $ConfigPath -Destination $backup
 Set-Acl -LiteralPath $backup -AclObject $acl
 $temporary = $ConfigPath + "." + [Guid]::NewGuid().ToString("N") + ".tmp"
 try {
-  $body = @{ code = $code.Trim(); kind = "openclaw_sync" } | ConvertTo-Json -Compress
+  $body = @{ code = $code.Trim(); kind = "local_sync" } | ConvertTo-Json -Compress
   $claimed = Invoke-RestMethod -Uri "$origin/api/v1/devices/claim" -Method Post -ContentType "application/json" -Body $body -TimeoutSec 30
   $deviceId = [Guid]::Empty
   if (-not [Guid]::TryParse([string]$claimed.deviceId, [ref]$deviceId) -or

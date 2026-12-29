@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
-import type { CapturePayloadV1 } from "@ai-archive/contracts";
+import type { CapturePayloadV1 } from "@chatarchive/contracts";
 import type { ExtensionMessage } from "../lib/messages";
 import type { NativeConversation } from "../lib/native-conversation";
 import { adapterDefinitions } from "../lib/adapters/definitions";
@@ -26,11 +26,11 @@ let sendMessage: ReturnType<typeof vi.fn>;
 let writeScroll: ReturnType<typeof vi.fn>;
 let contextInvalid = false;
 
-const key = "captureState:chatgpt:session";
+const key = "chatarchive:captureState:chatgpt:session";
 
 it.each([403, 429])("stops batch capture on HTTP %s without falling back to scrolling", async httpStatus => {
   const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-  vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+  vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
   let requestSignal: AbortSignal | undefined;
   native.read.mockImplementation(async (...args: unknown[]) => {
     requestSignal = args[3] as AbortSignal;
@@ -138,7 +138,7 @@ it("runs standalone cleanup only on the conversation selected by its own popup",
   start();
   await tick(40_000);
   expect(payloads).toHaveLength(0);
-  expect(document.querySelector("#ai-archive-floating-indicator")).toBeNull();
+  expect(document.querySelector("#chatarchive-floating-indicator")).toBeNull();
 
   const message = { type: "manualCaptureAndDelete", pageUrl: location.href, sessionId: "session" } as const;
   const popup = { id: "unit-test", url: "chrome-extension://unit-test/popup.html" };
@@ -165,7 +165,7 @@ afterEach(() => {
 describe("automatic capture lifecycle", () => {
   it("allows its original document to start after a same-session batch hash normalization", async () => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     start();
     vi.stubGlobal("location", new URL("https://chatgpt.com/c/session"));
     await tick(1_000);
@@ -173,7 +173,7 @@ describe("automatic capture lifecycle", () => {
   });
   it.each(["请重新登录", "Too many requests", "Unable to load conversation"])("does not retain a vanished transient notice after the same conversation has loaded: %s", async notice => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     start();
     const alert = document.createElement("div"); alert.setAttribute("role", "alert"); alert.textContent = notice;
     document.body.append(alert);
@@ -184,7 +184,7 @@ describe("automatic capture lifecycle", () => {
   });
   it("does not clear a source warning merely because a different conversation is still mounted", async () => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     start();
     document.body.insertAdjacentHTML("beforeend", '<div role="alert">请重新登录</div>');
     await runtimeListener({ type: "getBatchCaptureState", operationId });
@@ -195,7 +195,7 @@ describe("automatic capture lifecycle", () => {
   });
   it("keeps an in-flight batch capture alive when only the router-owned hash disappears", async () => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     let resolveNative!: (value: NativeConversation) => void;
     native.read.mockImplementationOnce(() => new Promise(resolve => { resolveNative = resolve; }));
     start();
@@ -214,7 +214,7 @@ describe("automatic capture lifecycle", () => {
   });
   it("reserves the batch page for one explicit operation and exposes its receipt after completion", async () => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     native.read.mockResolvedValue({ messages: [
       { ordinal: 0, externalMessageId: "u1", role: "user", segments: [{ type: "text", content: "Question" }] },
       { ordinal: 1, externalMessageId: "a1", role: "assistant", segments: [{ type: "text", content: "Answer" }] },
@@ -230,7 +230,7 @@ describe("automatic capture lifecycle", () => {
   });
   it("stops a batch on source rate limiting without silently running a DOM fallback", async () => {
     const operationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
-    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#ai-archive-batch=${operationId}`));
+    vi.stubGlobal("location", new URL(`https://chatgpt.com/c/session#chatarchive-batch=${operationId}`));
     native.read.mockImplementation(async (...args) => {
       (args[4] as { onDiagnostic: (value: unknown) => void }).onDiagnostic({ stage: "conversation", code: "rate_limited", httpStatus: 429 });
       return null;
@@ -300,7 +300,7 @@ describe("automatic capture lifecycle", () => {
     await tick(10_000);
     expect(get.mock.calls).toHaveLength(calls);
     expect(sendMessage).not.toHaveBeenCalled();
-    expect(document.getElementById("ai-archive-floating-indicator")).toBeNull();
+    expect(document.getElementById("chatarchive-floating-indicator")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -312,7 +312,7 @@ describe("automatic capture lifecycle", () => {
     cleanup?.();
     resolveSettings({ showFloatingIndicator: true });
     await tick(500);
-    expect(document.getElementById("ai-archive-floating-indicator")).toBeNull();
+    expect(document.getElementById("chatarchive-floating-indicator")).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -541,7 +541,7 @@ describe("automatic capture lifecycle", () => {
   it("keeps manual capture running when ChatGPT restores composer focus or floating UI is clicked", async () => {
     let resolveNative!: (value: NativeConversation) => void;
     native.read.mockImplementationOnce(() => new Promise((resolve) => { resolveNative = resolve; }));
-    document.body.insertAdjacentHTML("beforeend", '<div role="textbox" tabindex="0"></div><div id="ai-archive-floating-indicator"><button>Show status</button></div>');
+    document.body.insertAdjacentHTML("beforeend", '<div role="textbox" tabindex="0"></div><div id="chatarchive-floating-indicator"><button>Show status</button></div>');
     start();
     await runtimeListener({ type: "manualCapture", sessionId: "session", pageUrl: location.href });
     await tick(1_500);
@@ -551,7 +551,7 @@ describe("automatic capture lifecycle", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", metaKey: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "s", shiftKey: true, metaKey: true }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true }));
-    document.querySelector("#ai-archive-floating-indicator button")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+    document.querySelector("#chatarchive-floating-indicator button")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     resolveNative({ messages: [
       { ordinal: 0, externalMessageId: "u1", role: "user", segments: [{ type: "text", content: "Question" }] },
       { ordinal: 1, externalMessageId: "a1", role: "assistant", segments: [{ type: "text", content: "Answer" }] },

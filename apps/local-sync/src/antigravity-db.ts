@@ -50,7 +50,7 @@ async function readDatabase<T>(path: string, read: (database: DatabaseSync) => T
     const before = await databaseFiles(path);
     if (before.reduce((sum, file) => sum + file.info.size, 0) > MAX_DATABASE_BYTES) throw new Error("Antigravity database exceeds the 200 MiB read limit");
     if (before.some(file => file.suffix === "-journal" && file.info.size > 0)) throw new Error("Antigravity database has an active rollback journal; retry after the transaction");
-    const directory = await mkdtemp(join(tmpdir(), "ai-archive-antigravity-"));
+    const directory = await mkdtemp(join(tmpdir(), "chatarchive-antigravity-"));
     try {
       const target = join(directory, "snapshot.db");
       await Promise.all(before.filter(file => file.suffix !== "-journal").map(file => copyFile(file.path, target + file.suffix)));
@@ -93,7 +93,7 @@ async function readSummary(root: string, sessionId: string): Promise<Antigravity
   return index.get(sessionId);
 }
 
-export async function readAntigravityDatabase(path: string, capturedAt: Date) {
+export async function readAntigravityDatabase(path: string, capturedAt: Date, onNativeTitle?: (title?: string) => void) {
   const sessionId = basename(path, ".db");
   const data = await readDatabase(path, database => {
     const trajectory = database.prepare("SELECT cascade_id FROM trajectory_meta LIMIT 2").all();
@@ -106,5 +106,6 @@ export async function readAntigravityDatabase(path: string, capturedAt: Date) {
     return { steps, ...(row?.data instanceof Uint8Array ? { trajectoryMetadata: row.data } : {}) };
   });
   const summary = await readSummary(dirname(dirname(path)), sessionId);
+  onNativeTitle?.(summary?.title);
   return parseAntigravitySteps({ sessionId, ...data, ...(summary ? { summary } : {}), capturedAt });
 }

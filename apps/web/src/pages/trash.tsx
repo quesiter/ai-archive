@@ -2,8 +2,8 @@ import { formatTaskTime } from "../shared-ui.js";
 import { useDialogs } from "../dialogs.js";
 import type { PageEnvelope, Conversation } from "../api-types.js";
 import { useState } from "react";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api, jsonBody } from "../api.js";
 import { Notice, useNotice, errorText, useLoad, Loading, ErrorBanner, Pagination, PageHeader } from "../shared-ui.js";
 

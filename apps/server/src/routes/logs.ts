@@ -1,6 +1,6 @@
 import { and, count, desc, eq, gte, ilike, inArray, lt, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { ProviderSchema } from "@ai-archive/contracts";
+import { ProviderSchema } from "@chatarchive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
 import { requireAdminUser } from "../http.js";

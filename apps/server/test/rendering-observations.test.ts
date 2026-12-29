@@ -1,4 +1,4 @@
-import type { CaptureMessage, MessageSegment } from "@ai-archive/contracts";
+import type { CaptureMessage, MessageSegment } from "@chatarchive/contracts";
 import { describe, expect, it } from "vitest";
 import { classifyRenderingObservation } from "../src/services/rendering-observations.js";
 

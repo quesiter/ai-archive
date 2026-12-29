@@ -10,13 +10,13 @@ jobs:
       postgres:
         image: postgres:17
         env:
-          POSTGRES_USER: archive_test
+          POSTGRES_USER: chatarchive_test
           POSTGRES_PASSWORD: isolated-ci-only
-          POSTGRES_DB: archive_risk_test
+          POSTGRES_DB: chatarchive_risk_test
         ports:
           - 5432/tcp
         options: >-
-          --health-cmd "pg_isready -U archive_test -d archive_risk_test"
+          --health-cmd "pg_isready -U chatarchive_test -d chatarchive_risk_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@v4
@@ -28,9 +28,9 @@ jobs:
       - run: corepack enable
       - run: pnpm install --frozen-lockfile
       - run: pnpm quality
-      - run: pnpm --filter @ai-archive/server build
-      - run: pnpm --filter @ai-archive/web build
-      - run: pnpm --filter @ai-archive/server exec tsx benchmarks/storage-indexes.ts
+      - run: pnpm --filter @chatarchive/server build
+      - run: pnpm --filter @chatarchive/web build
+      - run: pnpm --filter @chatarchive/server exec tsx benchmarks/storage-indexes.ts
       - run: docker compose --env-file deploy/.env.synology.example -f deploy/docker-compose.yml config --quiet
       - run: sh -n scripts/backup.sh
       - run: sh scripts/test-backup-publication.sh
@@ -39,8 +39,8 @@ jobs:
           NODE_ENV: test
           PGHOST: 127.0.0.1
           PGPORT: ${{ job.services.postgres.ports[5432] }}
-          PGDATABASE: archive_risk_test
-          PGUSER: archive_test
+          PGDATABASE: chatarchive_risk_test
+          PGUSER: chatarchive_test
           PG_CONTAINER: ${{ job.services.postgres.id }}
           RESTORE_STAGING: ${{ runner.temp }}/restore-staging
         run: |
@@ -55,28 +55,28 @@ jobs:
             chmod +x "$RUNNER_TEMP/pg-tools/$tool"
           done
           export PATH="$RUNNER_TEMP/pg-tools:$PATH"
-          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE archive_runtime LOGIN PASSWORD 'isolated-runtime-only'"
-          export DATABASE_URL="postgres://archive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
-          export ARCHIVE_RUNTIME_DATABASE_URL="postgres://archive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
+          psql -X -v ON_ERROR_STOP=1 -c "CREATE ROLE chatarchive_runtime LOGIN PASSWORD 'isolated-runtime-only'"
+          export DATABASE_URL="postgres://chatarchive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
+          export CHATARCHIVE_RUNTIME_DATABASE_URL="postgres://chatarchive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
           (cd apps/server && node dist/migrate.js)
           sh scripts/test-restore-postgres.sh
-          export PGDATABASE=archive_reliability_test_1
+          export PGDATABASE=chatarchive_reliability_test_1
           createdb "$PGDATABASE"
-          export DATABASE_URL="postgres://archive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
-          export ARCHIVE_RUNTIME_DATABASE_URL="postgres://archive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
+          export DATABASE_URL="postgres://chatarchive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
+          export CHATARCHIVE_RUNTIME_DATABASE_URL="postgres://chatarchive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
           (cd apps/server && node dist/migrate.js)
           # Only the isolated test inspects migration history.
-          psql -X -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA drizzle TO archive_runtime; GRANT SELECT ON drizzle.__drizzle_migrations TO archive_runtime"
-          DATABASE_URL="$ARCHIVE_RUNTIME_DATABASE_URL" pnpm test:reliability-postgres
+          psql -X -v ON_ERROR_STOP=1 -c "GRANT USAGE ON SCHEMA drizzle TO chatarchive_runtime; GRANT SELECT ON drizzle.__drizzle_migrations TO chatarchive_runtime"
+          DATABASE_URL="$CHATARCHIVE_RUNTIME_DATABASE_URL" pnpm test:reliability-postgres
           # Use independent fixtures. Only recapture injects a test-only SQL trigger.
           for suite in attachment recapture; do
-            export PGDATABASE="archive_${suite}_test_1"
+            export PGDATABASE="chatarchive_${suite}_test_1"
             createdb "$PGDATABASE"
-            export DATABASE_URL="postgres://archive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
-            export ARCHIVE_RUNTIME_DATABASE_URL="postgres://archive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
+            export DATABASE_URL="postgres://chatarchive_test:isolated-ci-only@127.0.0.1:$PGPORT/$PGDATABASE"
+            export CHATARCHIVE_RUNTIME_DATABASE_URL="postgres://chatarchive_runtime:isolated-runtime-only@127.0.0.1:$PGPORT/$PGDATABASE"
             (cd apps/server && node dist/migrate.js)
             if [ "$suite" = attachment ]; then
-              DATABASE_URL="$ARCHIVE_RUNTIME_DATABASE_URL" pnpm test:attachments-postgres
+              DATABASE_URL="$CHATARCHIVE_RUNTIME_DATABASE_URL" pnpm test:attachments-postgres
             else
               pnpm test:recapture-postgres
             fi

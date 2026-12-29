@@ -9,9 +9,9 @@ import {
 } from "../packages/contracts/dist/index.js";
 
 const [bundlePath, output] = process.argv.slice(2);
-const keyPath = process.env.AI_ARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY;
+const keyPath = process.env.CHATARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY;
 if (!bundlePath || !output || !keyPath) {
-  throw new Error("Usage: set AI_ARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY to the Ed25519 private-key path, then run node scripts/sign-windows-sync-update.mjs <bundle.cjs> <output.json>");
+  throw new Error("Usage: set CHATARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY to the Ed25519 private-key path, then run node scripts/sign-windows-sync-update.mjs <bundle.cjs> <output.json>");
 }
 const bundle = await readFile(bundlePath);
 const version = WindowsSyncVersion.parse(execFileSync(process.execPath, [bundlePath, "version"], { encoding: "utf8", timeout: 10_000 }).trim());

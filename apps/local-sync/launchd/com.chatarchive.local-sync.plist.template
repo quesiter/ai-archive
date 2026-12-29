@@ -3,7 +3,7 @@
 <plist version="1.0">
   <dict>
     <key>Label</key>
-    <string>com.ai-archive.local-sync</string>
+    <string>com.chatarchive.local-sync</string>
     <key>ProgramArguments</key>
     <array>
       <string>__NODE__</string>
@@ -13,7 +13,7 @@
     </array>
     <key>EnvironmentVariables</key>
     <dict>
-      <key>AI_ARCHIVE_SYNC_CONFIG</key>
+      <key>CHATARCHIVE_SYNC_CONFIG</key>
       <string>__CONFIG__</string>
     </dict>
     <key>RunAtLoad</key>

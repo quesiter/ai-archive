@@ -25,7 +25,7 @@ export type ArchiveFetchFn = <T = unknown>(
   options?: { method?: "GET" | "POST"; body?: unknown },
 ) => Promise<T>;
 
-export const ARCHIVE_REPLY_LANGUAGE = "汇报知言归藏接入结果或回答归档检索问题时，默认使用简体中文。用户明确指定其他语言时，使用指定语言。";
+export const CHATARCHIVE_REPLY_LANGUAGE = "汇报知言归藏接入结果或回答归档检索问题时，默认使用简体中文。用户明确指定其他语言时，使用指定语言。";
 
 export const MCP_TOOLS = [
   {
@@ -272,10 +272,10 @@ export async function handleMcpJsonRpcRequest(
         result: {
           protocolVersion: requestedVersion,
           capabilities: { tools: {} },
-          instructions: ARCHIVE_REPLY_LANGUAGE,
+          instructions: CHATARCHIVE_REPLY_LANGUAGE,
           serverInfo: {
-            name: "zhiyan-archive-mcp",
-            version: "2.8.9",
+            name: "chatarchive-mcp",
+            version: "2.9.0",
           },
         },
       };
@@ -373,7 +373,7 @@ export async function runMcpStdioServer(explicitConfig?: McpBridgeConfig): Promi
         }
       } catch (error) {
         process.stderr.write(
-          `[zhiyan-mcp] parse/dispatch error: ${error instanceof Error ? error.message : String(error)}\n`,
+          `[chatarchive-mcp] parse/dispatch error: ${error instanceof Error ? error.message : String(error)}\n`,
         );
       }
     })();

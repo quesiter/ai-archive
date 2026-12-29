@@ -1,7 +1,7 @@
 import { hash, verify } from "@node-rs/argon2";
 import { and, eq, gt, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import * as OTPAuth from "otpauth";
-import type { DeviceKind, PairingClaim } from "@ai-archive/contracts";
+import { DeviceKindSchema, type DeviceKind, type PairingClaim } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import {
   archiveAccessTokens,
@@ -432,7 +432,7 @@ export async function authenticateDevice(
     .leftJoin(users, eq(users.id, devices.userId))
     .where(and(eq(devices.tokenHash, sha256(token)), isNull(devices.revokedAt)))
     .limit(1);
-  if (!device || device.userDisabledAt) return null;
+  if (!device || device.userDisabledAt || !DeviceKindSchema.safeParse(device.kind).success) return null;
   // Recheck credentials every time, but coalesce writes from a burst of uploads.
   const now = new Date();
   const cutoff = new Date(now.getTime() - DEVICE_SEEN_INTERVAL_MS);

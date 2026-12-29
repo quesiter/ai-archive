@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { conversationRevisions, devices, messages } from "../src/schema.js";
 import { ingestCapture, repairVerifiedLocalCodexArchive, contentIntegrityHash } from "../src/services/capture.js";
 import { captureStore } from "./capture-store-fixture.js";

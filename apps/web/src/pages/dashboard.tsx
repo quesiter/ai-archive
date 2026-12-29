@@ -2,8 +2,8 @@ import { formatTaskTime } from "../shared-ui.js";
 import type { DashboardResponse, DashboardOrganization, DashboardTextStats, ReliabilitySummary } from "../api-types.js";
 import { recentActiveProjects } from "../recent-projects";
 import { Link } from "react-router-dom";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api } from "../api.js";
 import { useLoad, Loading, ErrorBanner, PageHeader, toFiniteNumber, formatCount, formatCompactCount } from "../shared-ui.js";
 

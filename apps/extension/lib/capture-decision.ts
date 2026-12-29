@@ -1,4 +1,4 @@
-import type { CaptureTriggerReason, MessageRole } from "@ai-archive/contracts";
+import type { CaptureTriggerReason, MessageRole } from "@chatarchive/contracts";
 import type { LightweightConversationFingerprint } from "./scanner";
 
 export interface LocalConversationBaseline {

@@ -28,7 +28,7 @@ const EnvSchema = z
     DATABASE_URL: z
       .string()
       .min(1)
-      .default("postgres://archive:archive@localhost:5432/archive"),
+      .default("postgres://chatarchive:chatarchive@localhost:5432/chatarchive"),
     APP_ORIGIN: z.string().url().default("http://localhost:5173"),
     APP_ALTERNATE_ORIGINS: z.string().default(""),
     APP_MASTER_KEY: z.string().optional(),
@@ -56,7 +56,7 @@ const EnvSchema = z
     COMPONENT_RELEASE_DIR: z.string().default(defaultComponentReleaseDirectory()),
     WINDOWS_SYNC_UPDATE_DIR: z.string().min(1).optional(),
     HOST_MONITOR_URL: z.string().url().or(z.literal("")).default(""),
-    ARCHIVE_STORAGE_BUDGET_GB: z.preprocess(
+    CHATARCHIVE_STORAGE_BUDGET_GB: z.preprocess(
       (value) => value === undefined || value === "" ? undefined : value,
       z.coerce.number().positive().optional(),
     ),
@@ -94,7 +94,7 @@ const EnvSchema = z
     if (value.NODE_ENV === "production") {
       const database = URL.parse(value.DATABASE_URL);
       if (!database || !["postgres:", "postgresql:"].includes(database.protocol) ||
-          !database.hostname || ["archive", "change-me", "replace-with-a-long-random-password"].includes(database.password)) {
+          !database.hostname || ["chatarchive", "archive", "change-me", "replace-with-a-long-random-password"].includes(database.password)) {
         context.addIssue({
           code: z.ZodIssueCode.custom, path: ["DATABASE_URL"],
           message: "Set a PostgreSQL connection URL without sample credentials in production",
@@ -166,7 +166,7 @@ function resolveMasterKey(): Buffer {
   if (env.NODE_ENV === "production") {
     throw new Error("APP_MASTER_KEY is required in production");
   }
-  return createHash("sha256").update("ai-archive-development-only-key").digest();
+  return createHash("sha256").update("chatarchive-development-only-key").digest();
 }
 
 export const config = {

@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { reviewSignatureInput } from "@ai-archive/contracts";
+import { reviewSignatureInput } from "@chatarchive/contracts";
 import { expect, it, vi } from "vitest";
 import { clipboardRoot, mentionedFiles } from "../src/codex-attachments.js";
 import { localThreadDirectories, processReview, verifyReview } from "../src/codex-file-review.js";
@@ -43,7 +43,7 @@ it("checks the signature, device, expiry and local thread directory after the tr
       ...JSON.parse(String(init.body)), id: randomUUID(), messageKey: "codex:" + randomUUID(),
     }));
     vi.stubGlobal("fetch", fetch);
-    const device = { deviceId, deviceToken: "test", codexRoots: [root], serverUrl: "https://archive.example" };
+    const device = { deviceId, deviceToken: "test", codexRoots: [root], serverUrl: "https://chatarchive.example" };
     const cursor = { hash: plan.hash, processed: 0, total: 4, verified: 0, skipped: 0 };
     await processReview(plan, roots, device, cursor, 5000, 0);
     await processReview(plan, roots, device, cursor, 5000, 0);

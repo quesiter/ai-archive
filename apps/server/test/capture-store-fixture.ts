@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getTableColumns, getTableName, SQL } from "drizzle-orm";
 import { PgDialect } from "drizzle-orm/pg-core";
 import { vi } from "vitest";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { captureRuns, conversationRevisions, conversations, messages, messageSegments, conversationSearchChunks, devices,
   conversationSearchDocuments, conversationRevisionPresentation, conversationRevisionObservations } from "../src/schema.js";
 import { contentIntegrityHash, revisionIdentityHash, snapshotHash } from "../src/services/capture.js";

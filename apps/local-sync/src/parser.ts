@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename } from "node:path";
-import { claudePromptExcerpt, WorkingDirectorySchema } from "@ai-archive/contracts";
+import { claudePromptExcerpt, WorkingDirectorySchema } from "@chatarchive/contracts";
 import type {
   CaptureDeltaV1,
   CaptureMessage,
@@ -9,7 +9,7 @@ import type {
   MessageRole,
   MessageSegment,
   TokenUsage,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 
 const CODEX_TOOL_ARGUMENT_LIMIT = 1_200;
 const CODEX_TOOL_OUTPUT_LIMIT = 600;

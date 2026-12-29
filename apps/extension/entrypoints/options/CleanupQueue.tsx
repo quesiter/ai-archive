@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { providerLabels } from "@ai-archive/contracts/presentation";
+import { providerLabels } from "@chatarchive/contracts/presentation";
 import { afterAttempt, pauseQueue, type QueueProgress, queueTarget, type Target, type Outcome } from "../../lib/cleanup-queue";
 
 const labels = { archived: "已归档", removed: "已退出原对话", unknown: "待核对", retained: "保留" };
-const progressKey = "cleanupProgress";
+const progressKey = "chatarchive:cleanupProgress";
 async function loadProgress(): Promise<QueueProgress> {
   return (await browser.storage.local.get(progressKey))[progressKey] as QueueProgress ??
     { count: 0, remaining: [], next: 0 };
@@ -13,7 +13,7 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 function execute(id: number, url: string, remove: boolean, signal: AbortSignal) {
   return new Promise<Outcome>((resolve) => {
-    const port = browser.tabs.connect(id, { name: "zhiyan-cleanup", frameId: 0 });
+    const port = browser.tabs.connect(id, { name: "chatarchive-cleanup", frameId: 0 });
     const interrupted = () => finish({ status: "unknown", detail: "操作中断，请检查原站和归档记录" });
     const timeout = setTimeout(interrupted, 240000);
     function finish(result: Outcome) {
@@ -30,7 +30,7 @@ function execute(id: number, url: string, remove: boolean, signal: AbortSignal) 
 }
 
 async function processTarget(item: Target, remove: boolean, control: AbortController): Promise<Outcome> {
-  const url = item.url + "#zhiyan-queue=" + crypto.randomUUID();
+  const url = item.url + "#chatarchive-queue=" + crypto.randomUUID();
   const tab = await browser.tabs.create({ url, active: true });
   const id = tab.id!;
   const switched = (info: { windowId: number; tabId: number }) => {
@@ -104,7 +104,7 @@ export function CleanupQueue() {
     return () => window.clearInterval(timer);
   }, [next, busy]);
   useEffect(() => {
-    document.title = "批量补采与清理 · 知言归藏";
+    document.title = "批量补采与清理 · 知言归藏 ChatArchive";
     void (async () => {
       await discover();
       const progress = await loadProgress();
@@ -131,7 +131,7 @@ export function CleanupQueue() {
     const control = controller.current = new AbortController();
     setBusy(true);
     try {
-      await navigator.locks.request("zhiyan-cleanup", { ifAvailable: true }, async lock => {
+      await navigator.locks.request("chatarchive-cleanup", { ifAvailable: true }, async lock => {
         if (!lock) { notify("另一个批量任务正在运行。"); return; }
         let progress = await loadProgress();
         const urls = chosen.map(item => item.url);

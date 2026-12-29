@@ -9,7 +9,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { getTableName } from "drizzle-orm/table";
 import { getTableColumns } from "drizzle-orm/utils";
 import { z } from "zod";
-import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, WorkingDirectorySchema } from "@ai-archive/contracts";
+import { ATTACHMENT_PART_BYTES, MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, WorkingDirectorySchema } from "@chatarchive/contracts";
 import { config } from "../config.js";
 import { sqlClient } from "../db.js";
 import {
@@ -49,9 +49,9 @@ import { normalizeProjectName } from "./projects.js";
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 
-export const BACKUP_FORMAT = "ai-conversation-archive.backup.v1";
+export const BACKUP_FORMAT = "chatarchive.backup.v1";
 const BACKUP_SCHEMA_VERSION = 1;
-export const NDJSON_BACKUP_FORMAT = "ai-conversation-archive.backup.v2";
+export const NDJSON_BACKUP_FORMAT = "chatarchive.backup.v2";
 const EXPORT_CURSOR_BATCH_SIZE = 100;
 export const MAX_BACKUP_COMPRESSED_BYTES = 512 * 1024 * 1024;
 export const MAX_BACKUP_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
@@ -184,7 +184,7 @@ export function masterKeyFingerprint(): string {
 
 function backupFilename(extension = "json.gz"): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  return `ai-conversation-archive-backup-${stamp}.${extension}`;
+  return `chatarchive-backup-${stamp}.${extension}`;
 }
 
 async function exportTables(client: BackupSqlClient): Promise<BackupTables> {

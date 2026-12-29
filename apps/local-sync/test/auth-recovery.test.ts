@@ -32,7 +32,7 @@ async function fixture(input: {
   scanSeconds?: number;
   malformedUnauthorizedBody?: boolean;
 } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-auth-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-auth-test-"));
   directories.push(directory);
   const root = join(directory, "custom-codex");
   await mkdir(join(root, "sessions"), { recursive: true });
@@ -52,14 +52,19 @@ async function fixture(input: {
     }
   }
   const requests: string[] = [];
+  const claims: unknown[] = [];
   let revoked = input.revoked;
   let firstHeartbeatReceived: (() => void) | undefined;
   const firstHeartbeat = new Promise<void>((resolve) => { firstHeartbeatReceived = resolve; });
   const server = createServer(async (request, response) => {
     requests.push(request.url ?? "");
-    for await (const _chunk of request) { /* Drain request bodies before replying. */ }
+    let claimBody = "";
+    for await (const chunk of request) {
+      if (request.url === "/api/v1/devices/claim") claimBody += chunk;
+    }
     response.setHeader("Content-Type", "application/json");
     if (request.url === "/api/v1/devices/claim") {
+      claims.push(JSON.parse(claimBody));
       response.statusCode = input.claimStatus ?? 200;
       response.end(JSON.stringify(input.claim ?? {
         deviceId: "33333333-3333-4333-8333-333333333333",
@@ -92,7 +97,7 @@ async function fixture(input: {
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test server port");
   const serverUrl = `http://127.0.0.1:${address.port}`;
-  const configPath = join(directory, "openclaw-sync.json");
+  const configPath = join(directory, "local-sync.json");
   const config = {
     serverUrl,
     deviceId: "22222222-2222-4222-8222-222222222222",
@@ -105,7 +110,7 @@ async function fixture(input: {
   };
   const configBytes = JSON.stringify(config, null, 4) + "\n";
   await writeFile(configPath, configBytes);
-  const statePath = join(directory, "openclaw-sync-state.json");
+  const statePath = join(directory, "local-sync-state.json");
   const stateBytes = JSON.stringify({
     files: {},
     ...(input.revoked === "lineage" ? {} : { codexHistoryLineageVersion: 1 }),
@@ -116,8 +121,8 @@ async function fixture(input: {
     try {
       const result = await execFileAsync(process.execPath, ["--import", loader, cliPath, ...args], {
         cwd: directory,
-        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory,
-          AI_ARCHIVE_CLAUDE_CODE_ROOT: "", CLAUDE_CONFIG_DIR: join(directory, "claude-profile"), ...overrides },
+        env: { ...process.env, CHATARCHIVE_SYNC_CONFIG: configPath, CHATARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory,
+          CHATARCHIVE_CLAUDE_CODE_ROOT: "", CLAUDE_CONFIG_DIR: join(directory, "claude-profile"), ...overrides },
         timeout: 20_000,
       });
       return { ...result, code: 0 };
@@ -128,7 +133,7 @@ async function fixture(input: {
     }
   };
   return {
-    directory, configPath, config, configBytes, stateBytes, requests, serverUrl, runWithEnv, firstHeartbeat,
+    directory, configPath, config, configBytes, stateBytes, requests, claims, serverUrl, runWithEnv, firstHeartbeat,
     run: (...args: string[]) => runWithEnv({}, ...args),
     setRevoked: (endpoint: AuthEndpoint) => { revoked = endpoint; },
     readConfig: () => readFile(configPath, "utf8"),
@@ -183,7 +188,7 @@ describe("upgrading paired Claude Code sources", () => {
     const alternate = join(test.directory, ".config", "claude", "projects");
     await mkdir(alternate, { recursive: true });
     await writeFile(test.configPath, original);
-    expect((await test.runWithEnv({ AI_ARCHIVE_CLAUDE_CODE_ROOT: explicit }, "ensure-claude-root")).code).toBe(0);
+    expect((await test.runWithEnv({ CHATARCHIVE_CLAUDE_CODE_ROOT: explicit }, "ensure-claude-root")).code).toBe(0);
     expect(JSON.parse(await test.readConfig()).claudeCodeRoots).toEqual([explicit]);
     await writeFile(test.configPath, original);
     expect((await test.runWithEnv({ CLAUDE_CONFIG_DIR: "" }, "ensure-claude-root")).code).toBe(0);
@@ -204,6 +209,17 @@ describe("upgrading paired Claude Code sources", () => {
 });
 
 describe("local sync authorization recovery", () => {
+  it("claims a local_sync device and writes the default ChatArchive config", async () => {
+    const test = await fixture({ empty: true });
+    const pair = await test.runWithEnv({ CHATARCHIVE_SYNC_CONFIG: undefined },
+      "pair", "--server", test.serverUrl, "--code", "NEWCODE1");
+    expect(pair.code).toBe(0);
+    expect(test.claims).toEqual([{ code: "NEWCODE1", kind: "local_sync" }]);
+    const path = join(test.directory, ".config", "chatarchive", "local-sync.json");
+    expect(JSON.parse(await readFile(path, "utf8")).serverUrl).toBe(test.serverUrl);
+    expect(await test.readConfig()).toBe(test.configBytes);
+  }, 30_000);
+
   it("pairs before the first Claude Code transcript exists and imports it on the next scan", async () => {
     const test = await fixture({ empty: true });
     const pair = await test.run("pair", "--server", test.serverUrl, "--code", "NEWCODE1");

@@ -16,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1') -ErrorAction Stop
 function Record-Task([string]$Event, $Value) {
   @{ event=$Event; value=$Value } | ConvertTo-Json -Depth 8 -Compress |
-    Add-Content -LiteralPath $env:ARCHIVE_TEST_TASKS -Encoding UTF8
+    Add-Content -LiteralPath $env:CHATARCHIVE_TEST_TASKS -Encoding UTF8
 }
 function New-ScheduledTaskAction { param($Execute,$Argument) return @{ Execute=$Execute; Argument=$Argument } }
 function New-ScheduledTaskTrigger { param([switch]$AtLogOn,$User) return @{ User=$User } }
@@ -72,20 +72,20 @@ exit $LASTEXITCODE
 @unittest.skipUnless(POWERSHELL and os.name == "nt", "Windows PowerShell 5.1 required")
 class LauncherTests(unittest.TestCase):
     def run_case(self, command, mode="success"):
-        with tempfile.TemporaryDirectory(prefix="archive-launcher-test-") as folder:
+        with tempfile.TemporaryDirectory(prefix="chatarchive-launcher-test-") as folder:
             work = Path(folder)
             harness = work / "harness.ps1"
             harness.write_text(HARNESS, encoding="utf-8-sig")
             agent = work / "agent.cjs"
-            agent.write_text("require('node:fs').writeFileSync(process.env.ARCHIVE_TEST_ARGS,JSON.stringify(process.argv.slice(2)))", encoding="utf-8")
+            agent.write_text("require('node:fs').writeFileSync(process.env.CHATARCHIVE_TEST_ARGS,JSON.stringify(process.argv.slice(2)))", encoding="utf-8")
             config = work / "config.json"
-            self.original_config = {"serverUrl":"https://ai-archive.gyee.tech:18443", "deviceId":"00000000-0000-0000-0000-000000000001", "deviceToken":"synthetic-old-token-0123456789", "scanSeconds":45, "codexRoots":["D:/custom-codex"], "custom":{"keep":True}}
+            self.original_config = {"serverUrl":"https://previous.example.com:18443", "deviceId":"00000000-0000-0000-0000-000000000001", "deviceToken":"synthetic-old-token-0123456789", "scanSeconds":45, "codexRoots":["D:/custom-codex"], "custom":{"keep":True}}
             if mode == "already-running":
                 self.original_config["claudeCodeRoots"] = []
             if mode == "custom-roots":
                 self.original_config["claudeCodeRoots"] = ["D:/custom-a", "D:/custom-b"]
             config.write_text(json.dumps(self.original_config), encoding="utf-8")
-            state = work / "openclaw-sync-state.json"
+            state = work / "local-sync-state.json"
             state.write_bytes(b'{"cursor":"keep-progress"}')
             env = dict(os.environ)
             # A parent PowerShell 7 session can prepend incompatible Core
@@ -94,8 +94,8 @@ class LauncherTests(unittest.TestCase):
                 if key.upper() == "PSMODULEPATH":
                     env.pop(key)
             self.claude_root = str(work / "Claude profile" / "projects")
-            env.update(AI_ARCHIVE_SYNC_CONFIG=str(config), AI_ARCHIVE_CLAUDE_CODE_ROOT=self.claude_root, ARCHIVE_TEST_ARGS=str(work / "args.json"), ARCHIVE_TEST_TASKS=str(work / "tasks.jsonl"))
-            for key in ["AI_ARCHIVE_SAFE_RECENT_DAYS", "AI_ARCHIVE_SAFE_MAX_FILES", "AI_ARCHIVE_SAFE_MAX_FILE_MB", "AI_ARCHIVE_SAFE_MAX_MESSAGES", "AI_ARCHIVE_SYNC_DELAY_MS"]:
+            env.update(CHATARCHIVE_SYNC_CONFIG=str(config), CHATARCHIVE_CLAUDE_CODE_ROOT=self.claude_root, CHATARCHIVE_TEST_ARGS=str(work / "args.json"), CHATARCHIVE_TEST_TASKS=str(work / "tasks.jsonl"))
+            for key in ["CHATARCHIVE_SAFE_RECENT_DAYS", "CHATARCHIVE_SAFE_MAX_FILES", "CHATARCHIVE_SAFE_MAX_FILE_MB", "CHATARCHIVE_SAFE_MAX_MESSAGES", "CHATARCHIVE_SYNC_DELAY_MS"]:
                 env.pop(key, None)
             result = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(harness), "-Root", str(ROOT), "-Agent", str(agent), "-Command", command, "-Mode", mode], env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
             args = json.loads((work / "args.json").read_text()) if (work / "args.json").exists() else None
@@ -129,6 +129,7 @@ class LauncherTests(unittest.TestCase):
         self.assertIsNone(args)
         self.assertEqual([t["event"] for t in tasks], ["register", "start"])
         registered = tasks[0]["value"]
+        self.assertEqual(registered["TaskName"], "ChatArchive Local Sync")
         self.assertEqual(registered["Trigger"]["User"], registered["Principal"]["UserId"])
         self.assertEqual(registered["Principal"]["RunLevel"], "Limited")
         self.assertIn("-WindowStyle Hidden", registered["Action"]["Argument"])
@@ -173,7 +174,7 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIsNone(args)
         self.assertEqual([t["event"] for t in tasks], ["stop", "claim", "start"])
-        self.assertEqual(tasks[1]["value"]["Body"]["kind"], "openclaw_sync")
+        self.assertEqual(tasks[1]["value"]["Body"]["kind"], "local_sync")
         self.assertEqual(tasks[1]["value"]["Uri"], "https://chatarchive.gyee.tech:18447/api/v1/devices/claim")
         expected = dict(self.original_config, serverUrl="https://chatarchive.gyee.tech:18447", deviceId="11223344-5566-7788-99aa-bbccddeeff00", deviceToken="synthetic-new-token-0123456789")
         self.assertEqual(self.updated_config, expected)
@@ -198,25 +199,25 @@ class LauncherTests(unittest.TestCase):
 class BackgroundUpdateTests(unittest.TestCase):
     def test_switches_bundles_and_restores_early_startup_failures(self):
         for ready in (True, False):
-            with self.subTest(ready=ready), tempfile.TemporaryDirectory(prefix="archive-update-test-") as folder:
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory(prefix="chatarchive-update-test-") as folder:
                 work = Path(folder)
                 launcher = work / "sync-local-windows-background.ps1"
                 shutil.copyfile(ROOT / "scripts" / launcher.name, launcher)
-                agent = work / "openclaw-sync.cjs"
+                agent = work / "local-sync.cjs"
                 config = work / "config.json"
                 config.write_text("{}", encoding="utf-8")
                 old_bundle = ("const fs = require('node:fs'); "
-                              "fs.appendFileSync(process.env.ARCHIVE_TEST_RUNS, 'old\\n'); "
+                              "fs.appendFileSync(process.env.CHATARCHIVE_TEST_RUNS, 'old\\n'); "
                               "process.exit(fs.existsSync(__filename + '.failed') ? 0 : 42);")
                 new_bundle = ("const fs = require('node:fs'); "
-                              "fs.appendFileSync(process.env.ARCHIVE_TEST_RUNS, 'new\\n'); "
-                              "if (process.env.AI_ARCHIVE_WINDOWS_UPDATE_TRIAL !== '1') process.exit(9); "
+                              "fs.appendFileSync(process.env.CHATARCHIVE_TEST_RUNS, 'new\\n'); "
+                              "if (process.env.CHATARCHIVE_WINDOWS_UPDATE_TRIAL !== '1') process.exit(9); "
                               + ("fs.writeFileSync(__filename + '.ready', 'ready');" if ready else "process.exit(1);"))
                 agent.write_text(old_bundle, encoding="utf-8")
-                (work / "openclaw-sync.cjs.next").write_text(new_bundle, encoding="utf-8")
+                (work / "local-sync.cjs.next").write_text(new_bundle, encoding="utf-8")
                 runs = work / "runs.txt"
                 env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
-                env.update(LOCALAPPDATA=str(work), ARCHIVE_TEST_RUNS=str(runs))
+                env.update(LOCALAPPDATA=str(work), CHATARCHIVE_TEST_RUNS=str(runs))
                 result = subprocess.run(
                     [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                      "-File", str(launcher), "-ConfigPath", str(config)],
@@ -225,7 +226,7 @@ class BackgroundUpdateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(runs.read_text().splitlines(), ["old", "new"] if ready else ["old", "new", "old"])
                 self.assertEqual(agent.read_text(), new_bundle if ready else old_bundle)
-                self.assertFalse((work / "openclaw-sync.cjs.previous").exists())
+                self.assertFalse((work / "local-sync.cjs.previous").exists())
                 self.assertEqual(config.read_text(), "{}")
 
 

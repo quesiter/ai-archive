@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import { PassThrough, Readable, type Writable } from "node:stream";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { stripInternalConversationMetadata, type CaptureMessage } from "@ai-archive/contracts";
+import { stripInternalConversationMetadata, type CaptureMessage } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import {
   conversationProjects,

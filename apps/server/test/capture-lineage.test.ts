@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { ingestCapture } from "../src/services/capture.js";
 import { conversationRevisions, conversations, messages } from "../src/schema.js";
 import { captureStore } from "./capture-store-fixture.js";
@@ -45,7 +45,7 @@ describe("capture parent metadata with one accumulated body", () => {
 
   it("persists source cwd through content dedup, ordinary recaptures and immutable receipt replays", async () => {
     const store = captureStore(mocks);
-    const observed = { ...snapshot, workingDirectory: "F:\\AI_IDE\\chrome_ai" };
+    const observed = { ...snapshot, workingDirectory: "F:\\AI_IDE\\ChatArchive" };
     const first = await ingestCapture(observed, deviceId, "with-directory");
     const bodyIds = store.rows(messages).map((message) => message.id);
     expect(store.rows(conversations)[0].workingDirectory).toBe(observed.workingDirectory);

@@ -7,7 +7,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq, inArray, sql } from "drizzle-orm";
 import Fastify, { type LightMyRequestResponse } from "fastify";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import * as schema from "../src/schema.js";
 
 const state = vi.hoisted(() => ({ database: undefined as any }));
@@ -193,7 +193,7 @@ describe("archive read models on PostgreSQL", { timeout: 20_000 }, () => {
     try {
       await db.insert(schema.devices).values([
         { userId: adminId, kind: "chrome_extension", name: "Extension", tokenHash: randomUUID() },
-        { userId: adminId, kind: "openclaw_sync", name: "Sync", tokenHash: randomUUID() },
+        { userId: adminId, kind: "local_sync", name: "Sync", tokenHash: randomUUID() },
         { userId: memberId, kind: "chrome_extension", name: "Revoked", tokenHash: randomUUID(), revokedAt: now },
       ]);
       const root = randomUUID();

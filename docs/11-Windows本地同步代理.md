@@ -1,6 +1,6 @@
-# 知言归藏 Windows 本地同步代理
+# 知言归藏 ChatArchive Windows 本地同步代理
 
-> 更新日期：2026-12-29，发布包和同步内核 `V2.8.9`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
+> 更新日期：2026-12-29，发布包和同步内核 `V2.9.0`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -10,27 +10,29 @@
 
 ## 1. 首次使用
 
+从更名前的版本切换时，用原版启动器卸载旧计划任务，保留配置备份。ChatArchive 使用新的配置和进度目录，需要重新配对并核对自定义采集目录。下文的升级和重配说明适用于已使用 ChatArchive 的设备。
+
 1. 安装 Node.js 22 或 24 LTS，确认 `node` 在 `PATH` 中。
-2. 解压 `ai-conversation-archive-windows-sync-V2.8.9.zip` 到固定目录，例如 `C:\AIArchiveSync`。
-3. 在 Web“设备”页创建“OpenClaw/Codex 同步代理”配对码。
+2. 解压 `chatarchive-windows-sync-V2.9.0.zip` 到固定目录，例如 `%LOCALAPPDATA%\ChatArchive\Sync`。
+3. 在 Web“设备”页创建“本地同步代理”配对码。
 4. 双击 `sync-local-windows.bat`，输入配对码。
 5. 默认先执行近期安全重建，再安装并启动当前用户的隐藏计划任务。
 
 配对配置和增量状态默认写入：
 
 ```text
-%USERPROFILE%\.config\ai-archive\openclaw-sync.json
-%USERPROFILE%\.config\ai-archive\openclaw-sync-state.json
+%USERPROFILE%\.config\chatarchive\local-sync.json
+%USERPROFILE%\.config\chatarchive\local-sync-state.json
 ```
 
 程序使用临时文件加原子 rename 保存，并尝试把目录/文件权限设置为 0700/0600。设备 Token 在配置内，请不要发送或纳入云盘公开分享。
 
 ## 2. 后台任务与日志
 
-安装后创建当前用户计划任务 `AI Archive Local Sync`，登录后隐藏运行。日志目录：
+安装后创建当前用户计划任务 `ChatArchive Local Sync`，登录后隐藏运行。日志目录：
 
 ```text
-%LOCALAPPDATA%\AIArchive\Sync\Logs
+%LOCALAPPDATA%\ChatArchive\Sync\Logs
 ```
 
 常用命令：
@@ -48,7 +50,7 @@ sync-local-windows.bat full-rebuild
 - `install`：安装/更新隐藏后台任务。
 - `uninstall`：移除后台任务，不删除配对配置和状态。
 - `run`：在当前终端扫描近期记录并持续监听；无需创建计划任务，关闭终端后停止。别名为 `foreground`。
-- `pair`：使用新的 OpenClaw/Codex 同步代理配对码重新配对；保留原有采集目录、自定义配置和同步进度，并启动已有后台任务。Chrome 扩展配对码不能用于本代理。别名为 `re-pair`。
+- `pair`：使用新的“本地同步代理”配对码重新配对。保留原有采集目录、自定义配置和同步进度，并启动已有后台任务。Chrome 扩展配对码不能用于本代理。别名为 `re-pair`。
 - `rebuild-only`：按安全窗口扫描一次后退出；`once` 是同义命令。
 - `watch-only`：跳过启动扫描，只监听后续变化。
 - `full-rebuild`：显式包含全部历史和大文件，可能产生较高 CPU、磁盘、网络和模型归类负载。
@@ -101,10 +103,10 @@ Codex 子代理依据原始 `session_meta` 中的子代理来源及父会话 ID 
 | Codex | `%USERPROFILE%\.codex` |
 | OpenClaw | `%USERPROFILE%\.openclaw` |
 | Claude Code | `%USERPROFILE%\.claude\projects`。设置了 `CLAUDE_CONFIG_DIR` 时，首次配对使用该目录下的 `projects`。 |
-| 配置 | `%USERPROFILE%\.config\ai-archive\openclaw-sync.json` |
-| 状态 | 同目录 `openclaw-sync-state.json` |
+| 配置 | `%USERPROFILE%\.config\chatarchive\local-sync.json` |
+| 状态 | 同目录 `local-sync-state.json` |
 | 状态页 | 同目录 `sync-status.html`，运行或单次扫描后生成，可在本机浏览器查看最近检查、成功同步及跳过文件数 |
-| 待合并的进度 | 同目录 `openclaw-sync-state.json.changes`。备份同步进度时请一并复制该目录和状态文件。 |
+| 待合并的进度 | 同目录 `local-sync-state.json.changes`。备份同步进度时请一并复制该目录和状态文件。 |
 
 监听补扫周期写在配置中，默认 60 秒，允许 15–3600 秒；包装器没有独立 UI 修改它。
 
@@ -117,22 +119,22 @@ Codex 子代理依据原始 `session_meta` 中的子代理来源及父会话 ID 
 在同一个 cmd 窗口设置后运行脚本：
 
 ```bat
-set AI_ARCHIVE_SERVER=https://your-archive.example.com:18443
-set AI_ARCHIVE_CODEX_ROOT=D:\path\to\.codex
-set AI_ARCHIVE_OPENCLAW_ROOT=D:\path\to\.openclaw
-set AI_ARCHIVE_CLAUDE_CODE_ROOT=D:\path\to\.claude
-set AI_ARCHIVE_SYNC_CONFIG=D:\private\openclaw-sync.json
+set CHATARCHIVE_SERVER=https://chatarchive.example.com:18443
+set CHATARCHIVE_CODEX_ROOT=D:\path\to\.codex
+set CHATARCHIVE_OPENCLAW_ROOT=D:\path\to\.openclaw
+set CHATARCHIVE_CLAUDE_CODE_ROOT=D:\path\to\.claude
+set CHATARCHIVE_SYNC_CONFIG=D:\private\local-sync.json
 sync-local-windows.bat rebuild-only
 ```
 
 安全窗口可用以下变量调整：
 
 ```bat
-set AI_ARCHIVE_SAFE_RECENT_DAYS=30
-set AI_ARCHIVE_SAFE_MAX_FILES=100
-set AI_ARCHIVE_SAFE_MAX_FILE_MB=50
-set AI_ARCHIVE_SAFE_MAX_MESSAGES=12000
-set AI_ARCHIVE_SYNC_DELAY_MS=750
+set CHATARCHIVE_SAFE_RECENT_DAYS=30
+set CHATARCHIVE_SAFE_MAX_FILES=100
+set CHATARCHIVE_SAFE_MAX_FILE_MB=50
+set CHATARCHIVE_SAFE_MAX_MESSAGES=12000
+set CHATARCHIVE_SYNC_DELAY_MS=750
 ```
 
 非本机服务器必须 HTTPS；只有 `localhost`、`127.0.0.1`、`::1` 可使用 HTTP。局域网 IP 的明文 HTTP 会被拒绝。
@@ -143,11 +145,11 @@ set AI_ARCHIVE_SYNC_DELAY_MS=750
 
 ```powershell
 & .\sync-local-windows.bat uninstall
-Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json"
+Remove-Item -LiteralPath "$env:USERPROFILE\.config\chatarchive\local-sync.json"
 & .\sync-local-windows.bat
 ```
 
-通常升级代理不需要删除配置。若需要重新扫描文件但保留设备 Token，可先备份后删除 `openclaw-sync-state.json` 以及同目录的 `openclaw-sync-state.json.changes`，或直接使用底层 CLI 的 `--reset-state`；这会增加重新上传量，但服务端 snapshotHash 仍做幂等。
+通常升级代理不需要删除配置。若需要重新扫描文件但保留设备 Token，可先备份后删除 `local-sync-state.json` 以及同目录的 `local-sync-state.json.changes`，或直接使用底层 CLI 的 `--reset-state`；这会增加重新上传量，但服务端 snapshotHash 仍做幂等。
 
 ## 7. 排错
 
@@ -161,11 +163,11 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 - 网络/5xx：代理从5秒指数退避，最高15分钟、最多6次；429遵循`Retry-After`；其他验证类4xx不无限重试。
 - Web设备状态长期不更新：检查heartbeat请求；正常时会回传V2.4.2、Windows、最近扫描/成功同步/错误和跟踪/跳过文件数。
 
-发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/ai-conversation-archive-windows-sync-V2.8.9.zip`，并复用同一core脚本。
+发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/chatarchive-windows-sync-V2.9.0.zip`，并复用同一core脚本。
 
 ## Grok Build CLI 与 Desktop 采集
 
-新版启动器会在启动时探测 `~/.grok`（Windows 为 `%USERPROFILE%\.grok`），也支持 `GROK_HOME` 或 `AI_ARCHIVE_GROK_BUILD_ROOT` 指定 Grok 根目录；重启后台同步即可让现有配对配置生效，无需重新配对。Windows 前台和计划任务、macOS 前台和 LaunchAgent 均支持该目录。
+新版启动器会在启动时探测 `~/.grok`（Windows 为 `%USERPROFILE%\.grok`），也支持 `GROK_HOME` 或 `CHATARCHIVE_GROK_BUILD_ROOT` 指定 Grok 根目录；重启后台同步即可让现有配对配置生效，无需重新配对。Windows 前台和计划任务、macOS 前台和 LaunchAgent 均支持该目录。
 
 直接使用底层 CLI 时，在配置文件添加 `grokBuildRoots` 数组，元素为 Grok 根目录（包含 `sessions` 子目录），或在首次配对时附加 `--with-grok-build` / `--grok-build-root 路径`。多个目录可以配置在同一数组中。
 
@@ -177,7 +179,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\ai-archive\openclaw-sync.json
 
 ## Google Antigravity 采集
 
-V2.5.8 增加 `antigravity` 来源。已配对的同步代理启动时自动探测 `~/.gemini/antigravity`（Windows 为 `%USERPROFILE%\.gemini\antigravity`），安装 Antigravity 后重启同步即可，无需重新配对。自定义目录可用 `AI_ARCHIVE_ANTIGRAVITY_ROOT`、配置中的 `antigravityRoots` 数组，或配对参数 `--antigravity-root 路径` / `--with-antigravity` 指定。显式设置 `antigravityRoots: []` 可关闭默认探测，环境变量仍作为显式附加来源。
+V2.5.8 增加 `antigravity` 来源。已配对的同步代理启动时自动探测 `~/.gemini/antigravity`（Windows 为 `%USERPROFILE%\.gemini\antigravity`），安装 Antigravity 后重启同步即可，无需重新配对。自定义目录可用 `CHATARCHIVE_ANTIGRAVITY_ROOT`、配置中的 `antigravityRoots` 数组，或配对参数 `--antigravity-root 路径` / `--with-antigravity` 指定。显式设置 `antigravityRoots: []` 可关闭默认探测，环境变量仍作为显式附加来源。
 
 当前适配并实测 Antigravity 2.35.2 的 `conversations/<会话ID>.db`。代理把数据库及 WAL 复制到私有临时目录、核对复制前后的文件状态，再以只读连接解析；处理完立即清理副本。不会打开应用原库的可写 SQLite 连接。监听 `.db`、`-wal`、`-journal` 和会话标题索引，支持运行中回复改写及标题更改；使用步骤 ID 与正文哈希保持幂等。
 
@@ -197,10 +199,10 @@ Antigravity 采集需要 **Node.js 22.13+ 或 24 LTS**（内置 SQLite）以及 
 
 当本地会话记录已清理时，Windows 签名更新端可以用本机 Codex 线程索引核对历史路径。只处理操作员签署、绑定本设备、在有效期内的清单。按原会话目录检查，跳过目录外文件、链接、失效引用和未能确认的会话。不会搜索其他磁盘或按名称猜测文件。保存的是采集时可读的文件，晚于原消息的修改时间会在附件区标明。
 
-操作员从受权账号近六个月的 Codex 原设备消息只读导出 JSONL，每行含 device、sessionId、revisionId、conversationId、message、role、created、fingerprint、text，分别使用原设备、会话、修订和消息标识及来源时间。经核对后运行 `pnpm --filter @ai-archive/local-sync exec tsx ../../scripts/prepare-codex-review.mts <输入> <输出目录> <设备UUID...>`。未配置签名私钥时仅预检。配置发布签名私钥环境变量后生成每台设备独立的两天有效清单，只含关联标识、时间、摘要与明确路径。放入只读映射的 `WINDOWS_SYNC_UPDATE_DIR`，检查设备日志中的“Codex 历史路径”。完成后清理导出和清单。关闭附件采集同时关闭历史路径复查。
+操作员从受权账号近六个月的 Codex 原设备消息只读导出 JSONL，每行含 device、sessionId、revisionId、conversationId、message、role、created、fingerprint、text，分别使用原设备、会话、修订和消息标识及来源时间。经核对后运行 `pnpm --filter @chatarchive/local-sync exec tsx ../../scripts/prepare-codex-review.mts <输入> <输出目录> <设备UUID...>`。未配置签名私钥时仅预检。配置发布签名私钥环境变量后生成每台设备独立的两天有效清单，只含关联标识、时间、摘要与明确路径。放入只读映射的 `WINDOWS_SYNC_UPDATE_DIR`，检查设备日志中的“Codex 历史路径”。完成后清理导出和清单。关闭附件采集同时关闭历史路径复查。
 
 ## 按清单补传 ChatGPT 附件
 
-运行 `ai-archive-sync upload-attachments --manifest ./manifest.json --dry-run` 只在本地核对文件。使用已配对的设备去掉 `--dry-run` 后会逐个补传，收到服务器校验回执才计入成功。遇到失败停止，可重新运行并复用已成功的文件。
+运行 `chatarchive-sync upload-attachments --manifest ./manifest.json --dry-run` 只在本地核对文件。使用已配对的设备去掉 `--dry-run` 后会逐个补传，收到服务器校验回执才计入成功。遇到失败停止，可重新运行并复用已成功的文件。
 
 清单为 JSON 数组，每项包含 id（ChatGPT 会话 UUID）、conversationId（归藏会话 UUID）、filename、path（清单所在目录内的相对路径）、bytes、sha256（小写十六进制），有确切消息标识时可附 messageKey。单件最大 512 MiB，视频不归档。未列入清单的文件不会上传。

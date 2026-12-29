@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { pruneMissingFiles, SyncStateStore } from "../src/sync-state.js";
 
 it("replays acknowledged file cursors and metadata across a restart and compacts concurrent disjoint updates",async () => {
-  const directory = await mkdtemp(join(tmpdir(),"archive-sync-state-"));
+  const directory = await mkdtemp(join(tmpdir(),"chatarchive-sync-state-"));
   const path = join(directory,"state.json");
   try {
     await writeFile(path,JSON.stringify({ files:{old:"legacy"},codexHistoryLineageVersion:1 }));

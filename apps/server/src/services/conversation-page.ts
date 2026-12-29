@@ -1,6 +1,6 @@
 import { currentRevisionId } from "./conversation-list-query.js";
 import { desc, eq, getTableColumns, sql, type SQL } from "drizzle-orm";
-import { stripInternalConversationMetadata, type CaptureMessage } from "@ai-archive/contracts";
+import { stripInternalConversationMetadata, type CaptureMessage } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import { conversationRevisions, type ArchiveReviewSummary } from "../schema.js";
 import { literalContainsPattern } from "./search-pattern.js";

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dirname, "..");
 const manifest = JSON.parse(await readFile(resolve(root, "apps", "extension", "package.json"), "utf8"));
 const version = `V${manifest.version}`;
-const filename = `ai-archiveextension-${version}-chrome.zip`;
+const filename = `chatarchive-extension-${version}-chrome.zip`;
 const source = resolve(root, "apps", "extension", ".output", filename);
 const destination = resolve(root, "release", filename);
 

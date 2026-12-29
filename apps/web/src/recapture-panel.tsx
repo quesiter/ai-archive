@@ -2,7 +2,7 @@ import { formatTaskTime, instanceTimeZone } from "./shared-ui.js";
 import { useDialogs } from "./dialogs.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import type { RecaptureJob, RecaptureItemStatus } from "@ai-archive/contracts";
+import type { RecaptureJob, RecaptureItemStatus } from "@chatarchive/contracts";
 import { api, ApiError, jsonBody } from "./api.js";
 import { useTaskListReload, useTaskRefresh } from "./task-tray.js";
 

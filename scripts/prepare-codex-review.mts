@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { CODEX_REVIEW_LIMIT, ReviewPlan, SignedReview, codexFileLink, reviewSignatureInput } from "@ai-archive/contracts";
+import { CODEX_REVIEW_LIMIT, ReviewPlan, SignedReview, codexFileLink, reviewSignatureInput } from "@chatarchive/contracts";
 import { artifactPath, linkedFiles, mentionedFiles, sixMonthsAgo } from "../apps/local-sync/src/codex-attachments.js";
 
 const [input, directory, ...devices] = process.argv.slice(2);
@@ -34,7 +34,7 @@ for await (const line of createInterface({ input: createReadStream(input), crlfD
   }
 }
 const expires = Date.now() + 48 * 3600_000;
-const keyFile = process.env.AI_ARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY;
+const keyFile = process.env.CHATARCHIVE_WINDOWS_UPDATE_PRIVATE_KEY;
 for (const [deviceId, files] of tasks) {
   if (!files.size) continue;
   const plan = ReviewPlan.parse({ deviceId, expires, files: [...files.values()] });

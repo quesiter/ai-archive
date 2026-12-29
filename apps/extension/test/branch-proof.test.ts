@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { verifyBranch, sourceDeletionBlocker } from "../lib/source-cleanup";
 import type { CaptureReceipt } from "../lib/capture-result";
 

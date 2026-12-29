@@ -5,7 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   archiveOrigins, AttachmentNameSchema, CODEX_REVIEW_LIMIT, CODEX_REVIEW_PATH, fetchArchive,
   reviewSignatureInput, ReviewPlan, SignedReview, type ReviewSummary,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { AttachmentHttpError, bodyDigest, uploadAttachment } from "./attachments.js";
 import { referencedFile, sixMonthsAgo } from "./codex-attachments.js";
 import { readUpdateResponse } from "./windows-sync-update.js";

@@ -1,6 +1,6 @@
 import { createReadStream } from "node:fs";
 import { lstat } from "node:fs/promises";
-import { archiveOrigins, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, fetchArchive } from "@chatarchive/contracts";
 import { createInterface } from "node:readline";
 import fg from "fast-glob";
 import { codexParentSessionId } from "./parser.js";

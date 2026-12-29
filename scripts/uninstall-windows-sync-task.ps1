@@ -1,5 +1,5 @@
 param(
-  [string]$TaskName = "AI Archive Local Sync"
+  [string]$TaskName = "ChatArchive Local Sync"
 )
 
 $ErrorActionPreference = "Stop"

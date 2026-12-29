@@ -14,7 +14,7 @@ function Get-DefaultValue([string]$Name, [string]$Fallback) {
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$portableAgent = Join-Path $scriptDir "openclaw-sync.cjs"
+$portableAgent = Join-Path $scriptDir "local-sync.cjs"
 $repoAgent = Join-Path (Split-Path -Parent $scriptDir) "apps\local-sync\dist\index.cjs"
 
 if (Test-Path -LiteralPath $portableAgent) {
@@ -22,11 +22,11 @@ if (Test-Path -LiteralPath $portableAgent) {
 } elseif (Test-Path -LiteralPath $repoAgent) {
   $agent = $repoAgent
 } else {
-  throw "Sync agent was not found. Build the agent first or keep openclaw-sync.cjs next to this script."
+  throw "Sync agent was not found. Build the agent first or keep local-sync.cjs next to this script."
 }
 
 $localAppData = Get-DefaultValue "LOCALAPPDATA" (Join-Path $env:USERPROFILE "AppData\Local")
-$logDir = Join-Path $localAppData "AIArchive\Sync\Logs"
+$logDir = Join-Path $localAppData "ChatArchive\Sync\Logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $logPath = Join-Path $logDir ("sync-{0}.log" -f (Get-Date -Format "yyyyMMdd"))
 
@@ -36,9 +36,9 @@ function Write-SyncLog([string]$Message) {
 
 try {
   if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
-    $ConfigPath = Get-DefaultValue "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
+    $ConfigPath = Get-DefaultValue "CHATARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\chatarchive\local-sync.json")
   }
-  $env:AI_ARCHIVE_SYNC_CONFIG = $ConfigPath
+  $env:CHATARCHIVE_SYNC_CONFIG = $ConfigPath
   if (-not (Test-Path -LiteralPath $configPath)) {
     Write-SyncLog "Pairing config is missing: $configPath. Run sync-local-windows.bat once to pair this device before installing the background task."
     exit 2
@@ -51,13 +51,13 @@ try {
   }
 
   $env:NODE_OPTIONS = "--max-old-space-size=4096 $($env:NODE_OPTIONS)".Trim()
-  $grokBuildRoot = Get-DefaultValue "AI_ARCHIVE_GROK_BUILD_ROOT" (Get-DefaultValue "GROK_HOME" (Join-Path $env:USERPROFILE ".grok"))
-  if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $env:AI_ARCHIVE_GROK_BUILD_ROOT = $grokBuildRoot }
-  $recentDays = Get-DefaultValue "AI_ARCHIVE_SAFE_RECENT_DAYS" "14"
-  $maxFiles = Get-DefaultValue "AI_ARCHIVE_SAFE_MAX_FILES" "60"
-  $maxFileMb = Get-DefaultValue "AI_ARCHIVE_SAFE_MAX_FILE_MB" "50"
-  $maxMessages = Get-DefaultValue "AI_ARCHIVE_SAFE_MAX_MESSAGES" "12000"
-  $delayMs = Get-DefaultValue "AI_ARCHIVE_SYNC_DELAY_MS" "750"
+  $grokBuildRoot = Get-DefaultValue "CHATARCHIVE_GROK_BUILD_ROOT" (Get-DefaultValue "GROK_HOME" (Join-Path $env:USERPROFILE ".grok"))
+  if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $env:CHATARCHIVE_GROK_BUILD_ROOT = $grokBuildRoot }
+  $recentDays = Get-DefaultValue "CHATARCHIVE_SAFE_RECENT_DAYS" "14"
+  $maxFiles = Get-DefaultValue "CHATARCHIVE_SAFE_MAX_FILES" "60"
+  $maxFileMb = Get-DefaultValue "CHATARCHIVE_SAFE_MAX_FILE_MB" "50"
+  $maxMessages = Get-DefaultValue "CHATARCHIVE_SAFE_MAX_MESSAGES" "12000"
+  $delayMs = Get-DefaultValue "CHATARCHIVE_SYNC_DELAY_MS" "750"
 
   $arguments = @(
     $agent,
@@ -68,7 +68,7 @@ try {
     "--max-messages", $maxMessages,
     "--delay-ms", $delayMs
   )
-  if ($SkipInitialScan -or (Get-DefaultValue "AI_ARCHIVE_BACKGROUND_SKIP_INITIAL_SCAN" "") -match "^(1|true|yes)$") {
+  if ($SkipInitialScan -or (Get-DefaultValue "CHATARCHIVE_BACKGROUND_SKIP_INITIAL_SCAN" "") -match "^(1|true|yes)$") {
     $arguments += "--skip-initial-scan"
   }
 
@@ -77,14 +77,14 @@ try {
   $previousAgent = "$agent.previous"
   $readyMarker = "$agent.ready"
   $failedHash = "$agent.failed"
-  if ($canUpdate) { $env:AI_ARCHIVE_WINDOWS_UPDATE_SUPERVISOR = "1" }
+  if ($canUpdate) { $env:CHATARCHIVE_WINDOWS_UPDATE_SUPERVISOR = "1" }
   do {
     if ($canUpdate -and (Test-Path -LiteralPath $previousAgent) -and (Test-Path -LiteralPath $readyMarker)) {
       Remove-Item -LiteralPath $previousAgent -Force
     }
     if ($canUpdate -and (Test-Path -LiteralPath $readyMarker)) { Remove-Item -LiteralPath $readyMarker -Force }
     $trial = $canUpdate -and (Test-Path -LiteralPath $previousAgent)
-    $env:AI_ARCHIVE_WINDOWS_UPDATE_TRIAL = if ($trial) { "1" } else { "0" }
+    $env:CHATARCHIVE_WINDOWS_UPDATE_TRIAL = if ($trial) { "1" } else { "0" }
     Write-SyncLog "Starting background sync: node $($arguments -join ' ')"
     $previousErrorActionPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"

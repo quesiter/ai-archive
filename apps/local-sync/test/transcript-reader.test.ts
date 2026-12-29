@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 async function fixture() {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-transcript-read-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-transcript-read-test-"));
   directories.push(directory);
   const path = join(directory, "session.jsonl.gz");
   const content = '{"role":"user","content":"测试压缩会话"}\n';

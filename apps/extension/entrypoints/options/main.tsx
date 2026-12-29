@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { providerLabels } from "@ai-archive/contracts/presentation";
+import { providerLabels } from "@chatarchive/contracts/presentation";
 import { adapterDefinitions } from "../../lib/adapters/definitions";
 import { isSourceCleanupBuild, sourceCleanupName } from "../../lib/edition";
 import type { ExtensionSettings, ExtensionMessage } from "../../lib/messages";
@@ -72,7 +72,7 @@ function Options() {
     };
     const url = URL.createObjectURL(new Blob([JSON.stringify(diagnostics, null, 2)], { type: "application/json" }));
     const link = document.createElement("a");
-    link.href = url; link.download = "archive-extension-diagnostics.json"; link.click();
+    link.href = url; link.download = "chatarchive-extension-diagnostics.json"; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1_000);
     return "诊断文件已导出。";
   }

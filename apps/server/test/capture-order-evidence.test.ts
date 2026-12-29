@@ -1,4 +1,4 @@
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { captureRuns, conversationRevisions, conversations, messages } from "../src/schema.js";
 import { captureRequestHash, consolidateConversationRevisions, contentIntegrityHash, ingestCapture } from "../src/services/capture.js";

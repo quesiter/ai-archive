@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { parse as parseHtml } from "node-html-parser";
 import { unzipSync } from "fflate";
-import type { CaptureMessage, CaptureSnapshotV1, Provider } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1, Provider } from "@chatarchive/contracts";
 
 type ZipFiles = Record<string, Uint8Array>;
 

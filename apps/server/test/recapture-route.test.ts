@@ -52,7 +52,7 @@ describe("recapture API boundaries", () => {
     const server = await app();
     try {
       expect((await server.inject({ method: "POST", url: "/api/v1/recapture/next", payload: {} })).statusCode).toBe(401);
-      mocks.device.mockResolvedValue({ id, kind: "openclaw_sync" });
+      mocks.device.mockResolvedValue({ id, kind: "local_sync" });
       expect((await server.inject({ method: "POST", url: "/api/v1/recapture/next", payload: {} })).statusCode).toBe(403);
       mocks.device.mockResolvedValue({ id, kind: "chrome_extension" });
       expect((await server.inject({ method: "POST", url: "/api/v1/recapture/report", payload: { jobId: id, itemId: id, leaseToken: id, complete: true } })).statusCode).toBe(400);

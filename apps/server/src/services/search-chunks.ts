@@ -1,4 +1,4 @@
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db.js";
 import { backgroundTasks, conversationSearchChunks } from "../schema.js";

@@ -5,6 +5,6 @@ export default defineConfig({
   schema: "./src/schema.ts",
   out: "./migrations",
   dbCredentials: {
-    url: process.env.DATABASE_URL ?? "postgres://archive:archive@localhost:5432/archive",
+    url: process.env.DATABASE_URL ?? "postgres://chatarchive:chatarchive@localhost:5432/chatarchive",
   },
 });

@@ -2,30 +2,30 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-PORTABLE_AGENT="$SCRIPT_DIR/openclaw-sync.cjs"
+PORTABLE_AGENT="$SCRIPT_DIR/local-sync.cjs"
 REPO_AGENT="$(CDPATH= cd -- "$SCRIPT_DIR/.." 2>/dev/null && pwd)/apps/local-sync/dist/index.cjs"
 AGENT="$PORTABLE_AGENT"
 if [ ! -f "$AGENT" ]; then
   AGENT="$REPO_AGENT"
 fi
 
-SERVER_URL="${AI_ARCHIVE_SERVER:-https://chatarchive.gyee.tech:18447}"
-CONFIG_PATH="${AI_ARCHIVE_SYNC_CONFIG:-$HOME/.config/ai-archive/openclaw-sync.json}"
-export AI_ARCHIVE_SYNC_CONFIG="$CONFIG_PATH"
-OPENCLAW_ROOT="${AI_ARCHIVE_OPENCLAW_ROOT:-$HOME/.openclaw}"
-CODEX_ROOT="${AI_ARCHIVE_CODEX_ROOT:-$HOME/.codex}"
-GROK_BUILD_ROOT="${AI_ARCHIVE_GROK_BUILD_ROOT:-${GROK_HOME:-$HOME/.grok}}"
+SERVER_URL="${CHATARCHIVE_SERVER:-https://chatarchive.gyee.tech:18447}"
+CONFIG_PATH="${CHATARCHIVE_SYNC_CONFIG:-$HOME/.config/chatarchive/local-sync.json}"
+export CHATARCHIVE_SYNC_CONFIG="$CONFIG_PATH"
+OPENCLAW_ROOT="${CHATARCHIVE_OPENCLAW_ROOT:-$HOME/.openclaw}"
+CODEX_ROOT="${CHATARCHIVE_CODEX_ROOT:-$HOME/.codex}"
+GROK_BUILD_ROOT="${CHATARCHIVE_GROK_BUILD_ROOT:-${GROK_HOME:-$HOME/.grok}}"
 if [ -d "$GROK_BUILD_ROOT" ]; then
-  export AI_ARCHIVE_GROK_BUILD_ROOT="$GROK_BUILD_ROOT"
+  export CHATARCHIVE_GROK_BUILD_ROOT="$GROK_BUILD_ROOT"
 fi
-SAFE_RECENT_DAYS="${AI_ARCHIVE_SAFE_RECENT_DAYS:-14}"
-SAFE_MAX_FILES="${AI_ARCHIVE_SAFE_MAX_FILES:-60}"
-SAFE_MAX_FILE_MB="${AI_ARCHIVE_SAFE_MAX_FILE_MB:-50}"
-SAFE_MAX_MESSAGES="${AI_ARCHIVE_SAFE_MAX_MESSAGES:-12000}"
-SAFE_DELAY_MS="${AI_ARCHIVE_SYNC_DELAY_MS:-750}"
-LABEL="com.ai-archive.openclaw-sync"
+SAFE_RECENT_DAYS="${CHATARCHIVE_SAFE_RECENT_DAYS:-14}"
+SAFE_MAX_FILES="${CHATARCHIVE_SAFE_MAX_FILES:-60}"
+SAFE_MAX_FILE_MB="${CHATARCHIVE_SAFE_MAX_FILE_MB:-50}"
+SAFE_MAX_MESSAGES="${CHATARCHIVE_SAFE_MAX_MESSAGES:-12000}"
+SAFE_DELAY_MS="${CHATARCHIVE_SYNC_DELAY_MS:-750}"
+LABEL="com.chatarchive.local-sync"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG_DIR="$HOME/Library/Logs/AIArchive"
+LOG_DIR="$HOME/Library/Logs/ChatArchive"
 
 pause() {
   printf "\nPress Enter to close..."
@@ -35,7 +35,7 @@ pause() {
 require_agent() {
   if [ ! -f "$AGENT" ]; then
     echo "Missing sync agent: $PORTABLE_AGENT"
-    echo "Keep AI-Archive-Sync.command and openclaw-sync.cjs in the same extracted folder."
+    echo "Keep ChatArchive-Sync.command and local-sync.cjs in the same extracted folder."
     exit 1
   fi
 }
@@ -58,7 +58,7 @@ pair_now() {
     preserve_background_limits || return $?
   fi
   echo
-  echo "Create a new OpenClaw/Codex sync pairing code in the web console."
+  echo "Create a local sync pairing code in the ChatArchive web console."
   printf "Local sync agent pairing code: "
   if ! read -r PAIR_CODE; then
     echo "Unable to read a pairing code."
@@ -72,7 +72,7 @@ pair_now() {
   set -- pair --code "$PAIR_CODE"
   if [ -f "$CONFIG_PATH" ]; then
     set -- "$@" --preserve-config
-    if [ "${AI_ARCHIVE_SERVER+x}" = x ]; then
+    if [ "${CHATARCHIVE_SERVER+x}" = x ]; then
       set -- "$@" --server "$SERVER_URL"
     fi
   else
@@ -101,8 +101,8 @@ pair_now() {
     fi
   else
     echo "Pairing succeeded. Start sync with launcher option 1 or 2, or run:"
-    printf '  "%s" run\n' "$SCRIPT_DIR/AI-Archive-Sync.command"
-    printf '  "%s" install\n' "$SCRIPT_DIR/AI-Archive-Sync.command"
+    printf '  "%s" run\n' "$SCRIPT_DIR/ChatArchive-Sync.command"
+    printf '  "%s" install\n' "$SCRIPT_DIR/ChatArchive-Sync.command"
   fi
   return 0
 }
@@ -114,15 +114,15 @@ preserve_background_limit() {
   PRESERVED_LIMIT_FLAGS="$PRESERVED_LIMIT_FLAGS $1"
   case "$1" in
     --recent-days)
-      if [ "${AI_ARCHIVE_SAFE_RECENT_DAYS+x}" != x ]; then SAFE_RECENT_DAYS="$2"; fi ;;
+      if [ "${CHATARCHIVE_SAFE_RECENT_DAYS+x}" != x ]; then SAFE_RECENT_DAYS="$2"; fi ;;
     --max-files)
-      if [ "${AI_ARCHIVE_SAFE_MAX_FILES+x}" != x ]; then SAFE_MAX_FILES="$2"; fi ;;
+      if [ "${CHATARCHIVE_SAFE_MAX_FILES+x}" != x ]; then SAFE_MAX_FILES="$2"; fi ;;
     --max-file-mb)
-      if [ "${AI_ARCHIVE_SAFE_MAX_FILE_MB+x}" != x ]; then SAFE_MAX_FILE_MB="$2"; fi ;;
+      if [ "${CHATARCHIVE_SAFE_MAX_FILE_MB+x}" != x ]; then SAFE_MAX_FILE_MB="$2"; fi ;;
     --max-messages)
-      if [ "${AI_ARCHIVE_SAFE_MAX_MESSAGES+x}" != x ]; then SAFE_MAX_MESSAGES="$2"; fi ;;
+      if [ "${CHATARCHIVE_SAFE_MAX_MESSAGES+x}" != x ]; then SAFE_MAX_MESSAGES="$2"; fi ;;
     --delay-ms)
-      if [ "${AI_ARCHIVE_SYNC_DELAY_MS+x}" != x ]; then SAFE_DELAY_MS="$2"; fi ;;
+      if [ "${CHATARCHIVE_SYNC_DELAY_MS+x}" != x ]; then SAFE_DELAY_MS="$2"; fi ;;
   esac
 }
 
@@ -209,7 +209,7 @@ install_background() {
   MAX_FILE_MB_XML="$(xml_escape "$SAFE_MAX_FILE_MB")" || return $?
   MAX_MESSAGES_XML="$(xml_escape "$SAFE_MAX_MESSAGES")" || return $?
   DELAY_XML="$(xml_escape "$SAFE_DELAY_MS")" || return $?
-  GROK_ENV_XML="$(xml_escape "${AI_ARCHIVE_GROK_BUILD_ROOT:-}")" || return $?
+  GROK_ENV_XML="$(xml_escape "${CHATARCHIVE_GROK_BUILD_ROOT:-}")" || return $?
 
   cat > "$PLIST" <<EOF || return $?
 <?xml version="1.0" encoding="UTF-8"?>
@@ -237,9 +237,9 @@ install_background() {
     </array>
     <key>EnvironmentVariables</key>
     <dict>
-      <key>AI_ARCHIVE_SYNC_CONFIG</key>
+      <key>CHATARCHIVE_SYNC_CONFIG</key>
       <string>$CONFIG_XML</string>
-      <key>AI_ARCHIVE_GROK_BUILD_ROOT</key>
+      <key>CHATARCHIVE_GROK_BUILD_ROOT</key>
       <string>$GROK_ENV_XML</string>
     </dict>
     <key>RunAtLoad</key>
@@ -252,9 +252,9 @@ install_background() {
     <key>ProcessType</key>
     <string>Background</string>
     <key>StandardOutPath</key>
-    <string>$LOG_XML/openclaw-sync.log</string>
+    <string>$LOG_XML/local-sync.log</string>
     <key>StandardErrorPath</key>
-    <string>$LOG_XML/openclaw-sync.error.log</string>
+    <string>$LOG_XML/local-sync.error.log</string>
   </dict>
 </plist>
 EOF
@@ -295,7 +295,7 @@ run_sync() {
     if [ "$SYNC_STATUS" -eq 3 ]; then
       echo
       echo "Device authorization was revoked. Create a new pairing code, then run:"
-      printf '  "%s" pair\n' "$SCRIPT_DIR/AI-Archive-Sync.command"
+      printf '  "%s" pair\n' "$SCRIPT_DIR/ChatArchive-Sync.command"
       echo "You can also reopen this launcher and choose option 5."
     fi
     return "$SYNC_STATUS"
@@ -304,7 +304,7 @@ run_sync() {
 
 print_header() {
   echo
-  echo "知言归藏 - macOS 本地同步"
+  echo "知言归藏 ChatArchive - macOS 本地同步"
   echo "Folder : $SCRIPT_DIR"
   echo "Server : $SERVER_URL"
   echo "Codex  : $CODEX_ROOT"
@@ -395,7 +395,7 @@ case "$COMMAND" in
     fi
     ;;
   *)
-    echo "Usage: AI-Archive-Sync.command [install|uninstall|run|rebuild|pair]"
+    echo "Usage: ChatArchive-Sync.command [install|uninstall|run|rebuild|pair|status]"
     exit 1
     ;;
 esac

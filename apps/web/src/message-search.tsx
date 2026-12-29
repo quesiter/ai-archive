@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api, jsonBody } from "./api.js";
 import { conversationArchiveHref } from "./conversation-archive.js";
 import { ErrorBanner, Loading, PageHeader, errorText, useLoad } from "./shared-ui.js";

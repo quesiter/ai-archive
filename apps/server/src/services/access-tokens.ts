@@ -27,6 +27,7 @@ export interface ReadOnlyAccessContext {
 
 const TIMESTAMP_WINDOW_MS = 60_000;
 const LAST_USED_THROTTLE_MS = 60_000;
+const READ_ONLY_TOKEN_PREFIX = "chatarchive_ro_";
 
 const lastUsedTouchCache = new Map<string, number>();
 
@@ -69,7 +70,7 @@ export async function createReadOnlyAccessToken(input: {
   allowedProjectIds?: string[] | null;
   expiresInDays?: number | null;
 }) {
-  const token = `archive_ro_${randomToken(24)}`;
+  const token = READ_ONLY_TOKEN_PREFIX + randomToken(24);
   const keyId = `ak_${randomToken(12)}`;
   const signingSecret = randomToken(32);
   const expiresAt =
@@ -185,7 +186,7 @@ function headerStr(value: string | string[] | undefined): string | undefined {
 
 export function extractBearerRoToken(request: FastifyRequest): string | undefined {
   const token = parseBearerToken(request.headers.authorization);
-  return token?.startsWith("archive_ro_") ? token : undefined;
+  return token?.startsWith(READ_ONLY_TOKEN_PREFIX) ? token : undefined;
 }
 
 async function activeToken(filter: SQL): Promise<ReadOnlyAccessContext | null> {
@@ -231,10 +232,10 @@ async function activeToken(filter: SQL): Promise<ReadOnlyAccessContext | null> {
 export async function authenticateReadOnlyAccessRequest(
   request: FastifyRequest,
 ): Promise<{ context: ReadOnlyAccessContext } | { error: string; statusCode: 401 | 503 } | null> {
-  const keyId = headerStr(request.headers["x-archive-key-id"]);
-  const timestamp = headerStr(request.headers["x-archive-timestamp"]);
-  const nonce = headerStr(request.headers["x-archive-nonce"]);
-  const signature = headerStr(request.headers["x-archive-signature"]);
+  const keyId = headerStr(request.headers["x-chatarchive-key-id"]);
+  const timestamp = headerStr(request.headers["x-chatarchive-timestamp"]);
+  const nonce = headerStr(request.headers["x-chatarchive-nonce"]);
+  const signature = headerStr(request.headers["x-chatarchive-signature"]);
 
   if (keyId || timestamp || nonce || signature) {
     if (!keyId || !timestamp || !nonce || !signature) {

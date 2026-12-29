@@ -32,7 +32,7 @@ describe("V2.7 evolution server primitives", () => {
   });
 
   it("extracts and normalizes coding agent file paths from tool calls and messages", () => {
-    const refs = extractCodeRefsFromMessages("/workspace/chrome_ai", [
+    const refs = extractCodeRefsFromMessages("/workspace/ChatArchive", [
       {
         externalMessageId: "m1",
         role: "assistant",
@@ -40,7 +40,7 @@ describe("V2.7 evolution server primitives", () => {
           {
             type: "tool_call",
             toolName: "edit_file",
-            content: JSON.stringify({ TargetFile: "/workspace/chrome_ai/apps/server/src/http.ts" }),
+            content: JSON.stringify({ TargetFile: "/workspace/ChatArchive/apps/server/src/http.ts" }),
           },
           {
             type: "text",

@@ -1,5 +1,5 @@
 import { asc, eq } from "drizzle-orm";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { db } from "../db.js";
 import { conversationRevisions } from "../schema.js";
 import { loadCaptureRevisionMessages } from "./revision-storage.js";

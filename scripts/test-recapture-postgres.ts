@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import type { CaptureSnapshotV1, RecaptureTask } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1, RecaptureTask } from "@chatarchive/contracts";
 import { sqlClient as sql, closeDatabase } from "../apps/server/src/db.js";
 import { createRecaptureJob, listRecaptureJobs, nextRecaptureTask, changeRecaptureJob, reportRecaptureTask } from "../apps/server/src/services/recapture.js";
 import { ingestCapture, BatchCaptureExpiredError } from "../apps/server/src/services/capture.js";
@@ -8,7 +8,7 @@ import { ingestCapture, BatchCaptureExpiredError } from "../apps/server/src/serv
 async function main() {
 const target = new URL(process.env.DATABASE_URL!);
 assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(target.hostname), "Only a loopback disposable test database may be used");
-assert.match(target.pathname, /^\/archive_recapture_test_[0-9]+$/, "Only a disposable test database may be used");
+assert.match(target.pathname, /^\/chatarchive_recapture_test_[0-9]+$/, "Only a disposable test database may be used");
 let checks = 0;
 async function check(name: string, operation: () => Promise<void>) { await operation(); checks++; console.log(`PASS ${name}`); }
 // Advance only synthetic completion timestamps; never wait a real minute or

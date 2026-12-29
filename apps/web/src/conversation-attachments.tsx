@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { ATTACHMENT_PROBE_BYTES, codexMessageKey, isVideoAttachment, MAX_ATTACHMENT_BYTES,
-  MAX_INLINE_ATTACHMENT_BYTES } from "@ai-archive/contracts";
-import { browserFileDigest, uploadBrowserParts } from "@ai-archive/contracts/browser-file";
+  MAX_INLINE_ATTACHMENT_BYTES } from "@chatarchive/contracts";
+import { browserFileDigest, uploadBrowserParts } from "@chatarchive/contracts/browser-file";
 import { api } from "./api.js";
 import type { ArchivedMessage } from "./api-types.js";
 import { ErrorBanner, errorText, useLoad } from "./shared-ui.js";

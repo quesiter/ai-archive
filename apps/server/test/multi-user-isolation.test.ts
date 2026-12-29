@@ -57,7 +57,7 @@ function totpCodeFor(secret: string): string {
 function cookieHeader(res: { headers: Record<string, unknown> }): string {
   const raw = res.headers["set-cookie"];
   const list = Array.isArray(raw) ? raw : raw ? [String(raw)] : [];
-  const first = list.find((c) => String(c).startsWith("archive_session="));
+  const first = list.find((c) => String(c).startsWith("chatarchive_session="));
   return first ? String(first).split(";")[0]! : "";
 }
 
@@ -199,6 +199,10 @@ describe("multi-user household account isolation", () => {
     expect((await pg.query("select * from seen_writes")).rows).toHaveLength(1);
     await pg.exec("drop trigger track_seen on devices");
 
+    await pg.exec("update devices set kind='retired_sync' where name='Alice Chrome'");
+    expect(await authenticateDevice(aliceDevice.token)).toBeNull();
+    await pg.exec("update devices set kind='chrome_extension' where name='Alice Chrome'");
+
     const makeSnapshot = (secretWord: string) => ({
       schemaVersion: 1,
       provider: "chatgpt",
@@ -337,6 +341,7 @@ describe("multi-user household account isolation", () => {
         payload: { name: "Alice MCP", encryptionEnabled: false },
       })
     ).json() as { token: string };
+    expect(aliceRoToken.token).toMatch(/^chatarchive_ro_/);
 
     const roSearchDad = (
       await app.inject({
@@ -387,8 +392,8 @@ describe("multi-user household account isolation", () => {
     const nonce = "test-concurrent-read";
     const canonical = buildHmacCanonicalString({ method: "GET", url, timestamp, nonce, bodyText: "" });
     const signedRead = () => app.inject({ url, headers: {
-      "x-archive-key-id": scoped.keyId, "x-archive-timestamp": timestamp, "x-archive-nonce": nonce,
-      "x-archive-signature": hmacSha256Hex(scoped.signingSecret, canonical),
+      "x-chatarchive-key-id": scoped.keyId, "x-chatarchive-timestamp": timestamp, "x-chatarchive-nonce": nonce,
+      "x-chatarchive-signature": hmacSha256Hex(scoped.signingSecret, canonical),
     } });
     const concurrent = await Promise.all([signedRead(), signedRead()]);
     expect(concurrent.map(response => response.statusCode).sort()).toEqual([200, 401]);

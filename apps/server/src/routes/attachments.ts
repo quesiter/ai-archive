@@ -1,7 +1,7 @@
 import {
   AttachmentNameSchema, attachmentImageType, CodexAttachmentSourceSchema,
   codexFileName, codexMessageKey, isVideoAttachment, MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 import { sqlClient as sql } from "../db.js";
@@ -102,7 +102,7 @@ export async function attachmentRoutes(app: FastifyInstance) {
   app.post("/api/v1/captures/attachments", { bodyLimit: encodedLimit + 16384 }, async (request, reply) => {
     const device = await requireDevice(request, reply);
     if (!device) return;
-    if (!device.userId || !["chrome_extension", "openclaw_sync"].includes(device.kind)) return reply.code(403).send();
+    if (!device.userId || !["chrome_extension", "local_sync"].includes(device.kind)) return reply.code(403).send();
     const input = device.kind === "chrome_extension" ? extension.parse(request.body)
       : (request.body as { provider?: unknown } | null)?.provider === "codex" ? codex.parse(request.body) : sync.parse(request.body);
     const payload = input.data === undefined ? undefined : Buffer.from(input.data, "base64");

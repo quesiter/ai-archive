@@ -27,13 +27,13 @@ describe("extension handoff & context injector", () => {
       inputFired = true;
     });
 
-    const result = await injectTextIntoChatInput("Hello Archive", {
+    const result = await injectTextIntoChatInput("Hello ChatArchive", {
       doc: document,
       provider: "chatgpt",
       copyFallback: false,
     });
     expect(result).toEqual({ ok: true, method: "injected" });
-    expect(textarea.value).toBe("Hello Archive");
+    expect(textarea.value).toBe("Hello ChatArchive");
     expect(inputFired).toBe(true);
   });
 });

@@ -9,21 +9,21 @@ import {
   signedArchiveFetch,
   type McpBridgeConfig,
 } from "./mcp-client.js";
-import { ARCHIVE_REPLY_LANGUAGE, readConversationMessages, type ArchiveFetchFn } from "./mcp-server.js";
+import { CHATARCHIVE_REPLY_LANGUAGE, readConversationMessages, type ArchiveFetchFn } from "./mcp-server.js";
 
 export function buildArchiveSkillMarkdown(cliCommand: string): string {
   return `---
-name: zhiyan-archive
-description: Search and recall personal AI conversation history, project decisions, pitfalls, PROJECT-CONTEXT.md, and coding-agent file edit trails from 知言归藏 (Zhiyan Archive). Use when the user asks about past discussions across ChatGPT, Gemini, DeepSeek, Doubao, Claude Code, Codex, or Antigravity, or wants historical context/decisions for a project or file.
+name: chatarchive
+description: Search and recall personal AI conversation history, project decisions, pitfalls, PROJECT-CONTEXT.md, and coding-agent file edit trails from 知言归藏 (ChatArchive). Use when the user asks about past discussions across ChatGPT, Gemini, DeepSeek, Doubao, Claude Code, Codex, or Antigravity, or wants historical context/decisions for a project or file.
 ---
 
-# 知言归藏 (Zhiyan Archive) 个人长期记忆接入
+# 知言归藏 (ChatArchive) 个人长期记忆接入
 
 你可以直接检索用户在「知言归藏」中归档的全部网页端与本地 Agent 历史会话。所有请求均通过本机加密签名通道执行，且已做脱敏处理。
 
-${ARCHIVE_REPLY_LANGUAGE}
+${CHATARCHIVE_REPLY_LANGUAGE}
 
-## 1. 优先使用 MCP 工具（如果当前会话已加载 \`zhiyan-archive\` MCP）
+## 1. 优先使用 MCP 工具（如果当前会话已加载 \`chatarchive\` MCP）
 
 - \`search_archive\`: 按关键词检索跨平台历史会话（支持 \`hybrid\` 语义+全文混合检索，返回紧凑摘要与 \`conversationId\`）
 - \`get_conversation_messages\`: 按 \`conversationId\` 分页拉取具体对话正文
@@ -180,11 +180,11 @@ async function mergeCodexTomlMcpServer(
   entry: { command: string; args: string[] },
   dryRun: boolean,
 ): Promise<boolean> {
-  const beginMarker = "# BEGIN zhiyan-archive";
-  const endMarker = "# END zhiyan-archive";
+  const beginMarker = "# BEGIN chatarchive";
+  const endMarker = "# END chatarchive";
   const block = [
     beginMarker,
-    "[mcp_servers.zhiyan-archive]",
+    "[mcp_servers.chatarchive]",
     `command = "${escapeTomlString(entry.command)}"`,
     `args = [${entry.args.map((a) => `"${escapeTomlString(a)}"`).join(", ")}]`,
     endMarker,
@@ -197,7 +197,7 @@ async function mergeCodexTomlMcpServer(
   );
   if (markerRegex.test(content)) {
     content = content.replace(markerRegex, block);
-  } else if (/^\[mcp_servers\.zhiyan-archive\]/m.test(content)) {
+  } else if (/^\[mcp_servers\.chatarchive\]/m.test(content)) {
     // Already manually configured without markers; do not duplicate.
     return true;
   } else {
@@ -252,7 +252,7 @@ export async function connectLocalAiClients(
 
   const runningBundle =
     process.argv[1] && (process.argv[1].endsWith(".cjs") || process.argv[1].endsWith(".js"));
-  const command = options.command ?? (runningBundle ? process.execPath : "ai-archive-sync");
+  const command = options.command ?? (runningBundle ? process.execPath : "chatarchive-sync");
   const baseArgs = options.commandArgs ?? (runningBundle ? [resolve(process.argv[1]!)] : []);
   const mcpEntry = {
     command,
@@ -272,7 +272,7 @@ export async function connectLocalAiClients(
   ];
   for (const root of skillRoots) {
     if (existsSync(root.parent) || existsSync(root.dir)) {
-      const target = join(root.dir, "zhiyan-archive", "SKILL.md");
+      const target = join(root.dir, "chatarchive", "SKILL.md");
       if (!dryRun) {
         await mkdir(dirname(target), { recursive: true });
         await writeFile(target, skillMarkdown, "utf8");
@@ -281,7 +281,7 @@ export async function connectLocalAiClients(
     }
   }
   if (!skillsInstalled.length) {
-    const fallback = join(home, ".agents", "skills", "zhiyan-archive", "SKILL.md");
+    const fallback = join(home, ".agents", "skills", "chatarchive", "SKILL.md");
     if (!dryRun) {
       await mkdir(dirname(fallback), { recursive: true });
       await writeFile(fallback, skillMarkdown, "utf8");
@@ -294,7 +294,7 @@ export async function connectLocalAiClients(
 
   const claudeJson = join(home, ".claude.json");
   if (existsSync(join(home, ".claude")) || existsSync(claudeJson)) {
-    if (await mergeJsonMcpServer(claudeJson, "zhiyan-archive", mcpEntry, dryRun)) {
+    if (await mergeJsonMcpServer(claudeJson, "chatarchive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Claude Code (${claudeJson})`);
     } else {
       skipped.push(`Claude Code（无法解析 ${claudeJson}）`);
@@ -304,7 +304,7 @@ export async function connectLocalAiClients(
   const cursorDir = join(home, ".cursor");
   const cursorMcp = join(cursorDir, "mcp.json");
   if (existsSync(cursorDir) || existsSync(cursorMcp)) {
-    if (await mergeJsonMcpServer(cursorMcp, "zhiyan-archive", mcpEntry, dryRun)) {
+    if (await mergeJsonMcpServer(cursorMcp, "chatarchive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Cursor (${cursorMcp})`);
     } else {
       skipped.push(`Cursor（无法解析 ${cursorMcp}）`);
@@ -314,7 +314,7 @@ export async function connectLocalAiClients(
   const antigravityDir = join(home, ".gemini", "antigravity");
   const antigravityMcp = join(antigravityDir, "mcp_config.json");
   if (existsSync(antigravityDir) || existsSync(antigravityMcp)) {
-    if (await mergeJsonMcpServer(antigravityMcp, "zhiyan-archive", mcpEntry, dryRun)) {
+    if (await mergeJsonMcpServer(antigravityMcp, "chatarchive", mcpEntry, dryRun)) {
       mcpConfigured.push(`Antigravity (${antigravityMcp})`);
     } else {
       skipped.push(`Antigravity（无法解析 ${antigravityMcp}）`);

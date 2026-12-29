@@ -5,7 +5,7 @@ import { writeFile, unlink } from "node:fs/promises";
 import { createWriteStream, readFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { resolve } from "node:path";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { sqlClient as sql, closeDatabase } from "../apps/server/src/db.js";
 import { ingestCapture } from "../apps/server/src/services/capture.js";
 import { createBackupArchive, createBackupArchiveStream, restoreBackupArchive, verifyBackupArchive } from "../apps/server/src/services/backup.js";
@@ -13,8 +13,8 @@ import { createRestoreUpload, getRestoreJob, maintenanceRestoreJob, processResto
 import { checkArchiveIntegrity } from "../apps/server/src/services/archive-integrity.js";
 import { stopBoss } from "../apps/server/src/services/queue.js";
 
-assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/archive_reliability_test_\d+$/,
-  "Reliability tests require a disposable archive_reliability_test_<digits> database");
+assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/chatarchive_reliability_test_\d+$/,
+  "Reliability tests require a disposable chatarchive_reliability_test_<digits> database");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(new URL(process.env.DATABASE_URL!).hostname),
   "Reliability tests require a local isolated PostgreSQL instance");
 let checks = 0;
@@ -43,7 +43,7 @@ try {
     const journal = JSON.parse(readFileSync(resolve(process.cwd(), "migrations/meta/_journal.json"), "utf8"));
     assert.equal(result!.count, journal.entries.length);
   });
-  await sql`insert into devices(id,name,kind,token_hash) values(${device},'Synthetic reliability device','openclaw_sync',${randomUUID()})`;
+  await sql`insert into devices(id,name,kind,token_hash) values(${device},'Synthetic reliability device','local_sync',${randomUUID()})`;
   const receipt = await ingestCapture(snapshot, device, "reliability-initial");
   const attachment = Buffer.from([0, 255, 128, 9, 10, 92, 34, 65]);
   const [blob] = await sql`insert into attachment_blobs(digest,byte_size)

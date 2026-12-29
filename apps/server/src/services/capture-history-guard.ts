@@ -1,5 +1,5 @@
 import { and, desc, eq, gt, or, sql } from "drizzle-orm";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { db } from "../db.js";
 import { conversationRevisions } from "../schema.js";
 import { loadCaptureRevisionMessages } from "./revision-storage.js";

@@ -4,7 +4,7 @@ import type {
   CaptureSnapshotV1,
   CaptureTriggerReason,
   MessageRole,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import type { AdapterRuntime, ExtractedMessage } from "./adapters/types";
 import type { NativeConversation } from "./native-conversation";
 

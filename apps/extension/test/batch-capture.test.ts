@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BatchRecaptureHttpError, batchTaskUrl, createBatchRunner, type BatchRunnerDependencies, type BatchRunnerState, type BatchSafetyState } from "../lib/batch-capture";
-import type { RecaptureNext, RecaptureTask } from "@ai-archive/contracts";
+import type { RecaptureNext, RecaptureTask } from "@chatarchive/contracts";
 
 const task: RecaptureTask = { jobId: "job", itemId: "item", leaseToken: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   sessionId: "session-123", title: "One source conversation", url: "https://chatgpt.com/c/session-123", startedAt: new Date(0).toISOString() };

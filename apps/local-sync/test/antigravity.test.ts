@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { CaptureSnapshotV1Schema } from "@ai-archive/contracts";
+import { CaptureSnapshotV1Schema } from "@chatarchive/contracts";
 import { antigravitySourceInfo, readAntigravityDatabase } from "../src/antigravity-db.js";
 import { EmptyAntigravityTranscriptError, parseAntigravitySteps } from "../src/antigravity.js";
 import { Proto } from "../src/antigravity-protobuf.js";

@@ -1,14 +1,14 @@
 import { cachedLoad, fetchLoad, loadGeneration } from "./load-cache.js";
 import type { BackgroundTask, TaskStats, PaginationData } from "./api-types.js";
 import { type ReactNode, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { ApiError } from "./api.js";
 
 
 export type { PaginationData, PageEnvelope } from "./api-types.js";
 
-export const WEB_VERSION = "V2.8.9";
+export const WEB_VERSION = "V2.9.0";
 
 export function useLoad<T>(loader: () => Promise<T>, dependencies: unknown[] = [], cacheKey?: string) {
   const load = useCallback(loader, dependencies);

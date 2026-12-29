@@ -18,6 +18,7 @@ const requiredDocuments = [
   "11-Windows本地同步代理.md",
   "12-macOS本地同步代理.md",
   "13-版本变更记录.md",
+  "14-Windows桌面客户端.md",
 ];
 const retiredDocumentNames = [
   "01-功能与业务规则审计.md",

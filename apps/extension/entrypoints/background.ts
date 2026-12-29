@@ -2,21 +2,21 @@ import {
   CapturePayloadV1Schema,
   type CaptureDeltaV1,
   type CapturePayloadV1,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { defineBackground } from "wxt/utils/define-background";
 import { startSitePermissions, syncSitePermissions } from "../lib/site-permissions";
 import { startBatchBackground } from "../lib/batch-background";
 import { startDeviceHeartbeat, recordAdapterCheck } from "../lib/device-heartbeat";
-import type {
-  CaptureUiState,
-  ExtensionMessage,
-  ExtensionSettings,
+import {
+  READ_ONLY_TOKEN_PREFIX,
+  type CaptureUiState,
+  type ExtensionMessage,
+  type ExtensionSettings,
 } from "../lib/messages";
 import {
   dueRecords,
   enqueue,
   listOutboxSummaries,
-  uploadBody,
   markAuthRevoked,
   markFailed,
   outboxCount,
@@ -178,7 +178,7 @@ async function performFlushOutbox(force = false, targetId?: string): Promise<Flu
         message: captureMode === "append" ? "正在上传增量采集" : "正在上传完整快照",
         updatedAt: new Date().toISOString(),
       });
-      const body = await uploadBody(record);
+      const body = record.wireBody;
       const gzip = body.type !== "application/json";
       const response = await archiveRequest("/api/v1/captures", {
         method: "POST",
@@ -372,8 +372,8 @@ async function recallArchiveFetch<T = unknown>(path: string): Promise<T> {
     readOnlyToken?: string;
   };
   const token = readOnlyToken?.trim();
-  if (!token) {
-    throw new Error("请先在扩展弹窗中配置只读召回密钥（archive_ro_...）");
+  if (!token?.startsWith(READ_ONLY_TOKEN_PREFIX)) {
+    throw new Error(`请先在扩展弹窗中配置只读召回密钥（${READ_ONLY_TOKEN_PREFIX}...）`);
   }
   const response = await archiveRequest(
     path,
@@ -454,9 +454,8 @@ async function recallArchiveFetch<T = unknown>(path: string): Promise<T> {
   }
   startDeviceHeartbeat();
   void (async () => {
-    const packagedUrl = normalizedServerUrl(packagedServerOrigin());
     const settings = await readAuthState();
-    if (settings.deviceToken && settings.serverUrl && !isPackagedServer(settings.serverUrl)) {
+    if (settings.deviceToken && !isPackagedServer(settings.serverUrl)) {
       await clearAuthState();
       await setStatus({
         status: "failed",
@@ -464,14 +463,6 @@ async function recallArchiveFetch<T = unknown>(path: string): Promise<T> {
         updatedAt: new Date().toISOString(),
       });
       return;
-    }
-    if (settings.deviceToken && (!settings.serverUrl || settings.serverUrl !== packagedUrl)) {
-      await writeAuthState({
-        serverUrl: packagedUrl,
-        deviceId: settings.deviceId ?? "",
-        deviceToken: settings.deviceToken,
-        deviceName: settings.deviceName ?? "Chrome",
-      });
     }
     await flushOutbox();
   })();

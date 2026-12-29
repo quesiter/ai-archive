@@ -8,7 +8,7 @@ import {
 const port = Number(process.env.HOST_MONITOR_PORT ?? 9091);
 const procRoot = process.env.HOST_PROC_ROOT ?? "/host/proc";
 const cgroupRoot = process.env.HOST_CGROUP_ROOT ?? "/host/cgroup";
-const expectedParent = process.env.HOST_PROJECT_CGROUP ?? "ai-conversation-archive";
+const expectedParent = process.env.HOST_PROJECT_CGROUP ?? "chatarchive";
 const sampleIntervalMs = Math.max(5_000, Number(process.env.HOST_SAMPLE_INTERVAL_MS ?? 10_000));
 const historyLimit = Math.max(10, Math.min(120, Number(process.env.HOST_HISTORY_LIMIT ?? 27)));
 

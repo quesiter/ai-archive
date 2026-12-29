@@ -10,22 +10,26 @@ describe("production configuration", () => {
   beforeEach(() => {
     vi.stubEnv("NODE_ENV", "production");
     vi.stubEnv("APP_MASTER_KEY", Buffer.alloc(32, 1).toString("base64"));
-    vi.stubEnv("APP_ORIGIN", "https://archive.example");
-    vi.stubEnv("DATABASE_URL", "postgres://app:test-only@postgres/archive");
+    vi.stubEnv("APP_ORIGIN", "https://chatarchive.example.com");
+    vi.stubEnv("DATABASE_URL", "postgres://app:test-only@postgres/chatarchive");
     vi.stubEnv("TRUST_PROXY", "127.0.0.1");
   });
   it.each(["true", "0.0.0.0/0", "127.0.0.1, ::/0"])("rejects unrestricted proxies %s", async value => {
     vi.stubEnv("TRUST_PROXY", value);
     await expect(import("../src/config.js")).rejects.toThrow(/TRUST_PROXY/);
   });
-  it.each(["http://archive.example", "ftp://localhost"])("rejects invalid origin %s", async value => {
+  it.each(["http://chatarchive.example.com", "ftp://localhost"])("rejects invalid origin %s", async value => {
     vi.stubEnv("APP_ORIGIN", value);
     await expect(import("../src/config.js")).rejects.toThrow(/APP_ORIGIN/);
   });
   it("rejects the sample database password without printing the connection string", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://app:replace-with-a-long-random-password@postgres/archive");
+    vi.stubEnv("DATABASE_URL", "postgres://app:replace-with-a-long-random-password@postgres/chatarchive");
     await expect(import("../src/config.js")).rejects.toThrow(/DATABASE_URL/);
     await expect(import("../src/config.js")).rejects.not.toThrow(/replace-with-a-long-random-password/);
+  });
+  it("rejects the default ChatArchive development database in production", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://chatarchive:chatarchive@localhost:5432/chatarchive");
+    await expect(import("../src/config.js")).rejects.toThrow(/DATABASE_URL/);
   });
   it("accepts a specific proxy and keeps cookies secure", async () => {
     const { config } = await import("../src/config.js");

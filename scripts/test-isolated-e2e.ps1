@@ -12,8 +12,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $workspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $runId = [Guid]::NewGuid().ToString("N")
-$containerName = "archive-isolated-e2e-$runId"
-$ownerLabel = "com.ai-archive.isolated-e2e.run"
+$containerName = "chatarchive-isolated-e2e-$runId"
+$ownerLabel = "com.chatarchive.isolated-e2e.run"
 $image = "postgres:17-alpine"
 $runRoot = Join-Path $workspace ".codex-tmp\isolated-e2e-$runId"
 $null = New-Item -ItemType Directory -Path $runRoot
@@ -46,7 +46,7 @@ function Assert-IsolatedTarget([string]$DatabaseUrl, [string]$BaseUrl) {
   $database = [uri]$DatabaseUrl
   $target = [uri]$BaseUrl
   if ($database.Scheme -ne "postgresql" -or $database.Host -ne "127.0.0.1" -or
-      $database.AbsolutePath -notmatch '^/archive_e2e_(api|projects|search)_[0-9]+$' -or
+      $database.AbsolutePath -notmatch '^/chatarchive_e2e_(api|projects|search)_[0-9]+$' -or
       $database.Port -le 0 -or $target.Scheme -ne "http" -or $target.Host -ne "127.0.0.1" -or
       $target.Port -le 0 -or $target.AbsolutePath -ne "/") {
     throw "Refusing a target outside this runner's disposable loopback databases and HTTP origins."
@@ -147,7 +147,7 @@ import assert from "node:assert/strict";
 const database = new URL(process.env.DATABASE_URL);
 const origin = new URL(process.env.APP_ORIGIN);
 assert.equal(database.hostname, "127.0.0.1");
-assert.match(database.pathname, /^\/archive_e2e_(api|projects|search)_\d+$/);
+assert.match(database.pathname, /^\/chatarchive_e2e_(api|projects|search)_\d+$/);
 assert.equal(origin.hostname, "127.0.0.1");
 assert.equal(origin.protocol, "http:");
 '@
@@ -181,7 +181,7 @@ console.log('Isolated loopback app ready');
 
   Write-Host "Isolated E2E: $nodeVersion; logs $runRoot"
   $created = Invoke-DockerChecked @("run", "--detach", "--rm", "--pull=never", "--name", $containerName,
-    "--label", "$ownerLabel=$runId", "--publish", "127.0.0.1::5432", "--env", "POSTGRES_USER=archive_e2e",
+    "--label", "$ownerLabel=$runId", "--publish", "127.0.0.1::5432", "--env", "POSTGRES_USER=chatarchive_e2e",
     "--env", "POSTGRES_DB=postgres", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", $image)
   $containerId = ($created | Select-Object -Last 1).ToString().Trim()
   $container = Get-OwnedContainer
@@ -191,7 +191,7 @@ console.log('Isolated loopback app ready');
   $postgresPort = [int]$binding.HostPort
   $ready = $false
   for ($attempt = 0; $attempt -lt 60; $attempt++) {
-    $null = & docker exec $containerId pg_isready -U archive_e2e -d postgres 2>&1
+    $null = & docker exec $containerId pg_isready -U chatarchive_e2e -d postgres 2>&1
     if ($LASTEXITCODE -eq 0) { $ready = $true; break }
     Start-Sleep -Milliseconds 500
   }
@@ -204,12 +204,12 @@ console.log('Isolated loopback app ready');
     $caseResult = [ordered]@{ suite = $suite; status = "failed"; migrations = 0; exitCode = $null; logs = $caseRoot }
     try {
       $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      $databaseName = "archive_e2e_${suite}_$stamp"
-      $databaseUrl = "postgresql://archive_e2e@127.0.0.1:${postgresPort}/$databaseName"
+      $databaseName = "chatarchive_e2e_${suite}_$stamp"
+      $databaseUrl = "postgresql://chatarchive_e2e@127.0.0.1:${postgresPort}/$databaseName"
       $port = Get-FreeLoopbackPort
       $base = "http://127.0.0.1:$port"
       Assert-IsolatedTarget $databaseUrl $base
-      $null = Invoke-DockerChecked @("exec", $containerId, "createdb", "-U", "archive_e2e", "-O", "archive_e2e", $databaseName)
+      $null = Invoke-DockerChecked @("exec", $containerId, "createdb", "-U", "chatarchive_e2e", "-O", "chatarchive_e2e", $databaseName)
       $keyBytes = New-Object byte[] 32
       $random = [Security.Cryptography.RandomNumberGenerator]::Create()
       try { $random.GetBytes($keyBytes) } finally { $random.Dispose() }
@@ -221,7 +221,7 @@ console.log('Isolated loopback app ready');
         IMPORT_INBOX = (Join-Path $caseRoot "imports\inbox"); IMPORT_PROCESSED = (Join-Path $caseRoot "imports\processed")
         IMPORT_FAILED = (Join-Path $caseRoot "imports\failed"); RESTORE_STAGING = (Join-Path $caseRoot "restores")
         ALLOW_PRIVATE_NETWORK_TARGETS = "false"; EXTENSION_ORIGINS = "chrome-extension://daolmhnfgimkgnnadojnmhkkjdolplfi,chrome-extension://dingehbjbnhdplhkmhpidpkdaffmklkj"
-        ARCHIVE_STORAGE_BUDGET_GB = ""; LOG_LEVEL = "warn"; TZ = "Asia/Shanghai"
+        CHATARCHIVE_STORAGE_BUDGET_GB = ""; LOG_LEVEL = "warn"; TZ = "Asia/Shanghai"
         IMPORT_PROCESSED_RETENTION_DAYS = "30"; IMPORT_FAILED_RETENTION_DAYS = "30"; RESTORE_FAILED_RETENTION_DAYS = "30"
         E2E_BASE_URL = $base; E2E_EXPECTED_VERSION = "V$packageVersion"; E2E_ALLOW_REMOTE = "false"
       }

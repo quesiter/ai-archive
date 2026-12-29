@@ -1,4 +1,4 @@
-import type { CapturePayloadV1 } from "@ai-archive/contracts";
+import type { CapturePayloadV1 } from "@chatarchive/contracts";
 
 export interface CaptureReceipt {
   revisionId?: string;

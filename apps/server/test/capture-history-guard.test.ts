@@ -1,4 +1,4 @@
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryBuilder } from "drizzle-orm/pg-core";
 import { conversationRevisions } from "../src/schema.js";

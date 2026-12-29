@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {isNull} from "../apps/server/node_modules/drizzle-orm/index.js";
-import type {CaptureSnapshotV1} from "@ai-archive/contracts";
+import type {CaptureSnapshotV1} from "@chatarchive/contracts";
 
 // This script intentionally restores and redacts its entire disposable DB.
 const target = new URL(process.env.DATABASE_URL ?? "");
 assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(target.hostname));
-assert.match(target.pathname, /^\/archive_e2e_search_\d+$/);
+assert.match(target.pathname, /^\/chatarchive_e2e_search_\d+$/);
 
 async function main() {
   const {db, sqlClient: sql, closeDatabase} = await import("../apps/server/src/db.js");

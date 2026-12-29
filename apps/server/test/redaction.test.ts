@@ -13,7 +13,7 @@ vi.mock("../src/db.js", () => ({
 describe("redactForCloud", () => {
   it("removes archive credentials before storage and cloud processing", async () => {
     const { redactForStorage, redactForCloud } = await import("../src/services/redaction.js");
-    const text = "archive_ro_private_1234567890 archive_session=private_1234567890 X-Archive-Signature: private_1234567890";
+    const text = "chatarchive_ro_private_1234567890 chatarchive_session=private_1234567890 X-ChatArchive-Signature: private_1234567890";
     for (const redact of [redactForStorage, redactForCloud]) {
       const result = await redact(text);
       expect(result.text).not.toContain("private_");
@@ -42,7 +42,7 @@ describe("redactForCloud", () => {
       "password=DemoOnly_123",
       "192.0.2.50:2288\ndemo/Demo\\@Password123",
       "ssh root@192.0.2.10 -p 22",
-      "postgresql://archive:DemoOnly@db.example.com/archive",
+      "postgresql://chatarchive:DemoOnly@db.example.com/chatarchive",
       "-----BEGIN OPENSSH PRIVATE KEY-----\nZmFrZS1rZXk=\n-----END OPENSSH PRIVATE KEY-----",
     ].join("\n");
 
@@ -53,7 +53,7 @@ describe("redactForCloud", () => {
     expect(result.text).not.toContain("DemoOnly_123");
     expect(result.text).not.toContain("Demo\\@Password123");
     expect(result.text).not.toContain("root@192.0.2.10");
-    expect(result.text).not.toContain("archive:DemoOnly");
+    expect(result.text).not.toContain("chatarchive:DemoOnly");
     expect(result.text).not.toContain("ZmFrZS1rZXk");
     expect(result.replacements).toBeGreaterThanOrEqual(5);
   });

@@ -1,5 +1,5 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { WorkingDirectorySchema } from "@ai-archive/contracts";
+import { WorkingDirectorySchema } from "@chatarchive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
 import { conversations } from "../schema.js";

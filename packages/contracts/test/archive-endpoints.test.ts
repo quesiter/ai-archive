@@ -1,25 +1,31 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { archiveOrigins, archiveServerOrigin, fetchArchive } from "../src/archive-endpoints.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  archiveOrigins,
+  CHATARCHIVE_DIRECT_ORIGIN as direct,
+  CHATARCHIVE_RELAY_ORIGIN as relay,
+} from "../src/archive-endpoints.js";
 
-const direct = "https://chatarchive.gyee.tech:18447";
-const relay = "https://chatarchiverelay.gyeetech.cn";
-const retiredRelay = "https://chatarchiverelay.gyee.tech";
-const cloudPath = "https://cuizhaoyang.com/_archive-relay";
-const legacy = "https://ai-archive.cuizhaoyang.cn";
 const healthy = () => Response.json({ ok: true });
 
-afterEach(() => vi.unstubAllGlobals());
+let fetchArchive: typeof import("../src/archive-endpoints.js").fetchArchive;
+beforeEach(async () => {
+  // Each test starts without a preferred route cached by a previous request.
+  vi.resetModules();
+  ({ fetchArchive } = await import("../src/archive-endpoints.js"));
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 describe("archive entry failover", () => {
   it("prioritizes home access for the existing deployment and isolates custom servers", () => {
-    for (const configured of [legacy, retiredRelay, "https://chatarchiverelay.cuizhaoyang.com", direct, relay, cloudPath, cloudPath + "/"]) {
+    expect([direct, relay]).toEqual(["https://chatarchive.gyee.tech:18447", "https://chatarchiverelay.gyeetech.cn"]);
+    for (const configured of [direct, relay, direct + "/", relay + "/"]) {
       expect(archiveOrigins(configured)).toEqual([direct, relay]);
     }
-    expect(archiveOrigins("https://archive.invalid")).toEqual(["https://archive.invalid"]);
-    expect(archiveOrigins("https://cuizhaoyang.com")).toEqual(["https://cuizhaoyang.com"]);
-    expect(archiveServerOrigin(new URL(cloudPath + "/"))).toBe(direct);
-    expect(archiveServerOrigin(new URL(cloudPath + "-custom"))).toBe("https://cuizhaoyang.com");
-    expect(archiveServerOrigin(new URL("https://custom.invalid/_archive-relay"))).toBe("https://custom.invalid");
+    expect(archiveOrigins("https://custom.invalid/")).toEqual(["https://custom.invalid"]);
+    expect(archiveOrigins(direct + "/custom")).toEqual([direct + "/custom"]);
   });
 
   it("reuses the same capture request after a transient gateway failure", async () => {
@@ -40,26 +46,60 @@ describe("archive entry failover", () => {
     expect(fetch.mock.calls[3]?.[1]).toMatchObject({ ...init, redirect: "error" });
   });
 
-  it("keeps authentication errors on the attempted entry", async () => {
+  it("returns to direct access 30 seconds after failover even when the relay stays busy", async () => {
+    const start = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const fetch = vi.fn()
+      .mockRejectedValueOnce(new TypeError("direct unavailable"))
+      .mockImplementation(async () => healthy());
+    vi.stubGlobal("fetch", fetch);
+    const path = "/api/v1/devices/heartbeat";
+    const heartbeat = () => fetchArchive(archiveOrigins(direct), path, { method: "POST" });
+
+    await heartbeat();
+    clock.mockReturnValue(start + 29_999);
+    await heartbeat();
+    clock.mockReturnValue(start + 30_000);
+    await heartbeat();
+
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      direct + "/healthz", relay + "/healthz", relay + path,
+      relay + path,
+      direct + "/healthz", direct + path,
+    ]);
+  });
+
+  it.each([401, 403])("keeps HTTP %i on the attempted entry", async status => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(healthy())
-      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+      .mockResolvedValueOnce(new Response(null, { status }));
     vi.stubGlobal("fetch", fetch);
 
-    const response = await fetchArchive([direct, legacy], "/api/v1/captures", { method: "POST" }, { replay: true });
-    expect(response.status).toBe(401);
+    const response = await fetchArchive([direct, relay], "/api/v1/captures", { method: "POST" }, { replay: true });
+    expect(response.status).toBe(status);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it("stops after both current entries fail, even with the old cloud path configured", async () => {
-    vi.resetModules();
-    const { fetchArchive } = await import("../src/archive-endpoints.js");
+  it("passes Retry-After to the caller instead of replaying a temporary error", async () => {
+    const busy = new Response("temporarily busy", { status: 503, headers: { "Retry-After": "60" } });
+    const fetch = vi.fn().mockResolvedValueOnce(healthy()).mockResolvedValueOnce(busy);
+    vi.stubGlobal("fetch", fetch);
+    const path = "/api/v1/captures";
+    const response = await fetchArchive(archiveOrigins(direct), path, { method: "POST" }, { replay: true });
+
+    expect(response).toBe(busy);
+    expect(response.headers.get("Retry-After")).toBe("60");
+    expect(await response.text()).toBe("temporarily busy");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([direct + "/healthz", direct + path]);
+  });
+
+  it("stops after both ChatArchive entries fail", async () => {
     const fetch = vi.fn()
       .mockRejectedValueOnce(new TypeError("home unavailable"))
       .mockRejectedValueOnce(new TypeError("relay unavailable"));
     vi.stubGlobal("fetch", fetch);
 
-    await expect(fetchArchive(archiveOrigins(cloudPath), "/api/v1/captures", {
+    await expect(fetchArchive(archiveOrigins(direct), "/api/v1/captures", {
       method: "POST", body: "{}",
     }, { replay: true })).rejects.toThrow("No archive entry is reachable");
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
@@ -74,10 +114,22 @@ describe("archive entry failover", () => {
       .mockRejectedValueOnce(new TypeError("pairing response lost"));
     vi.stubGlobal("fetch", fetch);
 
-    await expect(fetchArchive([direct, relay, legacy], "/api/v1/devices/claim", { method: "POST" }))
+    await expect(fetchArchive([direct, relay, "https://third.invalid"], "/api/v1/devices/claim", { method: "POST" }))
       .rejects.toThrow("pairing response lost");
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       direct + "/healthz", relay + "/healthz", relay + "/api/v1/devices/claim",
     ]);
+  });
+
+  it("never sends a second claim when the direct gateway times out after a pairing POST", async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(healthy())
+      .mockResolvedValueOnce(new Response(null, { status: 504 }));
+    vi.stubGlobal("fetch", fetch);
+    const path = "/api/v1/devices/claim";
+    const response = await fetchArchive(archiveOrigins(direct), path, { method: "POST" });
+
+    expect(response.status).toBe(504);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([direct + "/healthz", direct + path]);
   });
 });

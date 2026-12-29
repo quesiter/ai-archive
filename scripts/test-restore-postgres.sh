@@ -3,16 +3,16 @@
 # transport; pg_dump, pg_restore, the migration bundle and the SQL are real.
 set -eu
 [ "$PGHOST" = 127.0.0.1 ] && [ "$NODE_ENV" = test ] || exit 2
-printf '%s\n' "$PGDATABASE" | grep -Eq '^archive_risk_test(_[0-9]+)?$' || exit 2
+printf '%s\n' "$PGDATABASE" | grep -Eq '^chatarchive_risk_test(_[0-9]+)?$' || exit 2
 [ "$(psql -XAtc 'select current_database()')" = "$PGDATABASE" ] || exit 2
 node -e '
-  for (const value of [process.env.DATABASE_URL, process.env.ARCHIVE_RUNTIME_DATABASE_URL]) {
+  for (const value of [process.env.DATABASE_URL, process.env.CHATARCHIVE_RUNTIME_DATABASE_URL]) {
     const url = new URL(value);
     if (url.hostname !== "127.0.0.1" || url.port !== process.env.PGPORT ||
         url.pathname !== "/" + process.env.PGDATABASE || url.search) process.exit(2);
   }
 '
-previous_count=$(psql -XAtc "select count(*) from pg_database where datname like 'archive_previous_%' and not datallowconn")
+previous_count=$(psql -XAtc "select count(*) from pg_database where datname like 'chatarchive_previous_%' and not datallowconn")
 [ "$(psql -XAtc 'select count(*) from conversations')" = 0 ] || exit 2
 root=$(mktemp -d)
 trap 'rm -rf "$root"' EXIT
@@ -79,7 +79,7 @@ head -c 256 "$full" > "$root/truncated.dump"
 if sh scripts/restore.sh --verify "$root/truncated.dump"; then exit 1; fi
 if printf 'CANCEL\n' | sh scripts/restore.sh "$full"; then exit 1; fi
 [ ! -e "$ACTIONS" ]
-[ "$(psql -XAtc "select count(*) from pg_database where datname like 'archive_verify_%'")" = 0 ]
+[ "$(psql -XAtc "select count(*) from pg_database where datname like 'chatarchive_verify_%'")" = 0 ]
 psql -X -v ON_ERROR_STOP=1 -c "update message_segments set content='after backup'"
 printf 'RESTORE\n' | sh scripts/restore.sh "$facts"
 [ "$(psql -XAtc 'select content from message_segments')" = 'restore fixture' ]
@@ -89,11 +89,11 @@ printf 'RESTORE\n' | sh scripts/restore.sh "$facts"
 [ "$(psql -XAtc "select count(*) from attachment_parts where encode(sha256(payload),'hex') = digest")" = 1 ]
 psql -X -v ON_ERROR_STOP=1 -c "delete from conversation_attachments where filename='one.txt'"
 [ "$(psql -XAtc 'select link_count from attachment_blobs')" = 1 ]
-[ "$(psql -XAtc "select count(*) from pg_database where datname like 'archive_previous_%' and not datallowconn")" = "$((previous_count+1))" ]
+[ "$(psql -XAtc "select count(*) from pg_database where datname like 'chatarchive_previous_%' and not datallowconn")" = "$((previous_count+1))" ]
 [ "$(cat "$ACTIONS")" = "$(printf 'stop\nstart')" ]
 (
   cd apps/server
-  DATABASE_URL="$ARCHIVE_RUNTIME_DATABASE_URL" node --input-type=module <<'JS'
+  DATABASE_URL="$CHATARCHIVE_RUNTIME_DATABASE_URL" node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import postgres from "postgres";
 import PgBoss from "pg-boss";
@@ -101,7 +101,7 @@ const sql = postgres(process.env.DATABASE_URL);
 const boss = new PgBoss({connectionString: process.env.DATABASE_URL, schedule: false, supervise: false});
 try {
   const [user] = await sql`select current_user as name, has_schema_privilege('public','CREATE') as ddl`;
-  assert.equal(user.name, "archive_runtime");
+  assert.equal(user.name, "chatarchive_runtime");
   assert.equal(user.ddl, false);
   await sql`update conversations set title='test' where external_session_id='fixture'`;
   await assert.rejects(sql`alter table conversations add column forbidden text`.execute(), {code: "42501"});

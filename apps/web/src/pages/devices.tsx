@@ -3,9 +3,10 @@ import { instanceTimeZone } from "../shared-ui.js";
 import type { Device, DeviceComponent, AdapterHealth } from "../api-types.js";
 import { FormEvent, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { Download, Monitor } from "lucide-react";
 import { latestAdaptersByProvider } from "../adapter-health";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api, jsonBody } from "../api.js";
 import { useLoad, Loading, ErrorBanner, PageHeader, formatTaskTime, adapterVersionLabel } from "../shared-ui.js";
 
@@ -190,32 +191,35 @@ export function Devices() {
     <section className="panel component-download-panel">
       <div className="section-title-row">
         <div>
-          <h2>下载上传组件</h2>
-          <p className="panel-subtitle">下载后先解压，再在本页生成对应类型的配对码完成连接。</p>
+          <h2>客户端下载</h2>
+          <p className="panel-subtitle">Windows 桌面版可直接安装。使用独立代理或浏览器扩展时，请先解压，再在下方生成配对码。</p>
         </div>
         <button className="secondary small" onClick={() => componentsState.reload()}>刷新</button>
       </div>
       {componentsState.loading ? <Loading label="检查服务器发布包…"/> : <div className="component-download-grid">
-        {componentsState.data?.map((component) => <article className={`component-download-card ${component.available ? "" : "unavailable"}`} key={component.id}>
+        {componentsState.data?.map((component) => <article className={`component-download-card ${component.available ? "" : "unavailable"}`} key={component.id} data-component={component.id}>
           <header>
-            <div className="component-icon">{component.id === "windows" ? "WIN" : component.id === "macos" ? "MAC" : "CHR"}</div>
+            <div className="component-icon" aria-hidden="true">{component.id === "desktop" ? <Monitor size={22}/> : component.id === "windows" ? "WIN" : component.id === "macos" ? "MAC" : "CHR"}</div>
             <div><strong>{component.name}</strong><span>{component.platform}</span></div>
           </header>
-          <p>{component.description}</p>
+          <div className="component-info">
+            <p>{component.description}</p>
+            {component.sha256 && <details className="component-digest"><summary>查看 SHA-256 校验值</summary><code>{component.sha256}</code></details>}
+          </div>
           <footer>
             <div>
               <span>{component.version || "服务器未提供安装包"}</span>
-              {component.sizeBytes ? <small>{(Number(component.sizeBytes) / 1024 / 1024).toFixed(1)} MB · {component.archiveType}</small> : <small>请检查发布包目录配置</small>}
+              {component.sizeBytes ? <small>{(Number(component.sizeBytes) / 1024 / 1024).toFixed(1)} MiB · {component.archiveType?.toUpperCase()}</small> : <small>请检查发布包目录配置</small>}
             </div>
             {component.available && component.downloadUrl
-              ? <a className="button-link small" href={component.downloadUrl}>下载</a>
+              ? <a className="button-link small" href={component.downloadUrl} download aria-label={`下载${component.name}`}>{component.id === "desktop" ? <><Download size={16} aria-hidden="true"/>下载安装包</> : "下载"}</a>
               : <button className="secondary small" disabled>暂不可用</button>}
           </footer>
         </article>)}
       </div>}
     </section>
     <section className="two-column">
-      <article className="panel"><h2>生成配对码</h2><form className="stack compact" onSubmit={createCode}><label>设备名称<input name="name" required placeholder="公司 Chrome"/></label><label>类型<select name="kind"><option value="chrome_extension">Chrome 扩展</option><option value="openclaw_sync">本地同步代理（OpenClaw / Codex / Claude Code / Grok Build / Antigravity）</option></select></label><button>生成</button></form>{code&&<div className="pair-code" role="status"><span>{code.kind === "chrome_extension" ? "浏览器扩展配对码 · 填入 Chrome 扩展" : "本地同步代理配对码 · 填入电脑上的同步程序"}</span><strong>{code.code}</strong><span>有效至 {new Date(code.expiresAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })}</span></div>}</article>
+      <article className="panel"><h2>生成配对码</h2><form className="stack compact" onSubmit={createCode}><label>设备名称<input name="name" required placeholder="公司 Chrome"/></label><label>类型<select name="kind"><option value="chrome_extension">Chrome 扩展</option><option value="local_sync">本地同步代理（OpenClaw / Codex / Claude Code / Grok Build / Antigravity）</option></select></label><button>生成</button></form>{code&&<div className="pair-code" role="status"><span>{code.kind === "chrome_extension" ? "浏览器扩展配对码 · 填入 Chrome 扩展" : "本地同步代理配对码 · 填入电脑上的同步程序"}</span><strong>{code.code}</strong><span>有效至 {new Date(code.expiresAt).toLocaleTimeString("zh-CN", { timeZone: instanceTimeZone })}</span></div>}</article>
       <article className="panel"><h2>已配对设备</h2>{state.loading ? <Loading /> : <>
         {activeDevices.map(renderDevice)}
         {!activeDevices.length && <p className="muted">暂无有效的已配对设备</p>}
@@ -259,7 +263,7 @@ export function Devices() {
         </form>
         {createdAccessToken && (() => {
           const bridgeArgs = `--server ${window.location.origin} --key-id ${createdAccessToken.keyId} --secret ${createdAccessToken.signingSecret}${createdAccessToken.encryptionEnabled ? "" : " --no-encrypt"}`;
-          const connectCmd = `ai-archive-sync connect ${bridgeArgs}`;
+          const connectCmd = `chatarchive-sync connect ${bridgeArgs}`;
           return <div className="access-key-result">
             <div role="status">
               <h3>只读密钥已生成</h3>
@@ -283,8 +287,8 @@ export function Devices() {
               <dl>
                 <dt>密钥 ID</dt><dd><code>{createdAccessToken.keyId}</code></dd>
                 <dt>签名密钥</dt><dd><code>{createdAccessToken.signingSecret}</code></dd>
-                <dt>初始化凭证</dt><dd><pre><code>{`ai-archive-sync mcp-init ${bridgeArgs}`}</code></pre></dd>
-                <dt>mcp.json 配置</dt><dd><pre><code>{JSON.stringify({ mcpServers: { "zhiyan-archive": { command: "ai-archive-sync", args: ["mcp"] } } }, null, 2)}</code></pre></dd>
+                <dt>初始化凭证</dt><dd><pre><code>{`chatarchive-sync mcp-init ${bridgeArgs}`}</code></pre></dd>
+                <dt>mcp.json 配置</dt><dd><pre><code>{JSON.stringify({ mcpServers: { "chatarchive": { command: "chatarchive-sync", args: ["mcp"] } } }, null, 2)}</code></pre></dd>
               </dl>
             </details>
           </div>;

@@ -12,7 +12,7 @@ afterEach(async () => {
 
 describe("project storage", () => {
   it("counts nested backup roots and hard-linked copies once", async () => {
-    const root = await mkdtemp(join(tmpdir(), "ai-archive-storage-"));
+    const root = await mkdtemp(join(tmpdir(), "chatarchive-storage-"));
     temporaryPaths.push(root);
     const backups = join(root, "backups");
     await mkdir(backups);
@@ -26,7 +26,7 @@ describe("project storage", () => {
   });
 
   it("counts only actual files below the configured import directories", async () => {
-    const root = await mkdtemp(join(tmpdir(), "ai-archive-storage-"));
+    const root = await mkdtemp(join(tmpdir(), "chatarchive-storage-"));
     temporaryPaths.push(root);
     const inbox = join(root, "inbox");
     const processed = join(root, "processed");

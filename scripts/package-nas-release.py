@@ -31,9 +31,10 @@ EXCLUDED_DIRECTORIES = {
     "dist",
     "node_modules",
     "release",
+    "target",
     "tmp",
 }
-EXCLUDED_FILES = {".env", ".DS_Store", "Thumbs.db", "desktop.ini"}
+EXCLUDED_FILES = {".env", ".DS_Store", "Thumbs.db", "desktop.ini", "AGENTS.md"}
 REQUIRED_FILES = {
     "Dockerfile",
     "package.json",
@@ -63,9 +64,9 @@ def embedded_release_files() -> set[str]:
     chrome_version = component_version("extension")
     sync_version = component_version("local-sync")
     return {
-        f"release/ai-archiveextension-{chrome_version}-chrome.zip",
-        f"release/ai-conversation-archive-windows-sync-{sync_version}.zip",
-        f"release/ai-conversation-archive-macos-sync-{sync_version}.tar.gz",
+        f"release/chatarchive-extension-{chrome_version}-chrome.zip",
+        f"release/chatarchive-windows-sync-{sync_version}.zip",
+        f"release/chatarchive-macos-sync-{sync_version}.tar.gz",
     }
 
 
@@ -90,9 +91,9 @@ def verify_component(filename: str, data: bytes) -> None:
         if filename.endswith(".zip"):
             with zipfile.ZipFile(io.BytesIO(data)) as archive:
                 files = safe_zip_files(archive)
-            prefix = "ai-conversation-archive-windows-sync/"
+            prefix = "chatarchive-windows-sync/"
             inputs = {
-                "openclaw-sync.cjs": binary,
+                "local-sync.cjs": binary,
                 "sync-local-windows.bat": ROOT / "scripts/sync-local-windows-portable.bat",
                 **{name: ROOT / "scripts" / name for name in (
                     "sync-local-windows-core.ps1", "repair-windows-sync-pairing.ps1",
@@ -107,7 +108,7 @@ def verify_component(filename: str, data: bytes) -> None:
                     content = b"\xef\xbb\xbf" + content.removeprefix(b"\xef\xbb\xbf")
                 expected[prefix + name] = content
             key_entry = prefix + "windows-sync-update-public.pem"
-            configured_key = os.environ.get("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY")
+            configured_key = os.environ.get("CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY")
             if configured_key or key_entry in files:
                 content = Path(configured_key).read_bytes() if configured_key else files[key_entry]
                 if not re.fullmatch(rb"-----BEGIN PUBLIC KEY-----\r?\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\r?\n-----END PUBLIC KEY-----(?:\r?\n)?", content):
@@ -117,14 +118,14 @@ def verify_component(filename: str, data: bytes) -> None:
         else:
             with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
                 files = safe_tar_files(archive)
-                prefix = f"macos-sync-{component_version('local-sync')}/"
+                prefix = f"chatarchive-macos-sync-{component_version('local-sync')}/"
                 for member in archive.getmembers():
-                    expected_mode = 0o755 if member.isdir() or member.name.endswith("/AI-Archive-Sync.command") else 0o644
+                    expected_mode = 0o755 if member.isdir() or member.name.endswith("/ChatArchive-Sync.command") else 0o644
                     if member.mode & 0o7777 != expected_mode:
                         raise ValueError(f"Incorrect macOS archive file mode: {member.name}")
             compare_files(files, {
-                prefix + "openclaw-sync.cjs": source_bytes(binary),
-                prefix + "AI-Archive-Sync.command": normalize_lf(source_bytes(ROOT / "scripts/AI-Archive-Sync.command")),
+                prefix + "local-sync.cjs": source_bytes(binary),
+                prefix + "ChatArchive-Sync.command": normalize_lf(source_bytes(ROOT / "scripts/ChatArchive-Sync.command")),
                 prefix + "README-MACOS-SYNC.md": source_bytes(numbered_guide("12-*.md")),
             }, filename)
 
@@ -354,7 +355,7 @@ def main() -> None:
         verify(args.verify)
         return
     output = args.output or ROOT / "release" / (
-        f"ai-conversation-archive-nas-{version_name()}-clean-install.tar.gz"
+        f"chatarchive-nas-{version_name()}-clean-install.tar.gz"
     )
     build(output)
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { planLocalCodexRepair } from "../src/services/local-source-repair.js";
 const message = (text: string, ordinal = 0): CaptureMessage => ({ ordinal, role: "user",
   createdAt: "2026-10-07T01:00:00Z", segments: [{ type: "text", content: text }] });

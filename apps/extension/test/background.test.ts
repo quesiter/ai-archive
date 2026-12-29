@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { setImmediate as yieldIO } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CapturePayloadV1, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CapturePayloadV1, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { ExtensionMessage } from "../lib/messages";
 
 const outbox = vi.hoisted(() => ({ records: new Map<string, { id: string; payload: CapturePayloadV1; attempts: number }>() }));
@@ -15,11 +15,12 @@ vi.mock("../lib/outbox", () => ({
     outbox.records.set(id, { id, payload, attempts: 0 });
     return id;
   },
-  dueRecords: async () => [...outbox.records.values()],
+  dueRecords: async () => [...outbox.records.values()].map(record => ({
+    ...record, wireBody: new Blob([JSON.stringify(record.payload)], { type: "application/json" }),
+  })),
   remove: async (id: string) => { outbox.records.delete(id); },
   outboxCount: async () => outbox.records.size,
   listOutboxSummaries: async () => [],
-  uploadBody: async (record: {payload: CapturePayloadV1}) => new Blob([JSON.stringify(record.payload)], {type: "application/json"}),
   markFailed: vi.fn(), markAuthRevoked: vi.fn(), retryAllRecords: vi.fn(), retryRecord: vi.fn(async () => {}),
 }));
 
@@ -37,6 +38,7 @@ function snapshot(sessionId: string, count = 2): CaptureSnapshotV1 {
 let listener: (message: ExtensionMessage, sender: { id: string }) => unknown;
 let fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
 let statuses: Array<Record<string, unknown>>;
+let readOnlyToken: string | undefined;
 const send = (message: ExtensionMessage) => listener(message, { id: "extension" }) as Promise<{
   lastResult?: { revisionId: string; messageCount: number };
   requiresFullCapture?: boolean;
@@ -46,8 +48,9 @@ beforeEach(async () => {
   vi.resetModules();
   outbox.records.clear();
   statuses = [];
+  readOnlyToken = undefined;
   vi.stubGlobal("CompressionStream", undefined);
-  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
+  vi.stubGlobal("__CHATARCHIVE_SERVER_ORIGIN__", "https://chatarchive.example.com");
   fetchMock = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubGlobal("browser", {
@@ -55,7 +58,7 @@ beforeEach(async () => {
     storage: {
       sync: { remove: vi.fn() },
       local: {
-        get: async () => ({ deviceToken: "test-device-token", serverUrl: "https://archive.example" }),
+        get: async () => ({ deviceToken: "test-device-token", serverUrl: "https://chatarchive.example.com", readOnlyToken }),
         set: async (value: Record<string, unknown>) => { if (value.lastStatus) statuses.push(value.lastStatus as Record<string, unknown>); },
         remove: vi.fn(),
       },
@@ -69,6 +72,16 @@ beforeEach(async () => {
   await yieldIO();
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("sends only ChatArchive read-only credentials for recall", async () => {
+  readOnlyToken = "unrecognized-token";
+  await expect(send({ type: "recallProjects" })).rejects.toThrow("chatarchive_ro_");
+  expect(fetchMock).not.toHaveBeenCalled();
+  readOnlyToken = "chatarchive_ro_sample";
+  fetchMock.mockResolvedValueOnce(Response.json([]));
+  await send({ type: "recallProjects" });
+  expect(new Headers(fetchMock.mock.calls[0]![1]?.headers).get("Authorization")).toBe("Bearer chatarchive_ro_sample");
+});
 
 describe("upload results stay tied to the requesting conversation", () => {
   it.each([0, 429, 503])("stops a batch on transport or service failure (%s) and resumes in order", async status => {

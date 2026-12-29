@@ -1,8 +1,10 @@
-# 知言归藏
+# 知言归藏 ChatArchive
 
 知言归藏是个人自托管的 AI 会话归档、历史检索与项目演进系统。它把网页 AI 平台与 OpenClaw、Codex、Claude Code 的会话统一保存到 PostgreSQL，每个会话持续积累一份正文，并提供项目、多标签、全文搜索、时间线、Project Context、周报/月报、导出和备份恢复。
 
-当前源码版本：V2.8.9。
+当前源码版本：V2.9.0。
+
+**从旧版切换前，请先完成扩展待上传任务并备份 PostgreSQL 数据库和原有主密钥。** 升级原数据库时，请确认已执行 `0050_migrate_local_sync_devices.sql`，以保留原有本地同步设备的配对。Windows 桌面客户端可[自动迁移默认服务的同步配置和进度](docs/14-Windows桌面客户端.md#从旧版自动迁移)。扩展上传队列、MCP 配置和旧版 Web 备份不在迁移范围内。切换后请重新登录 Web，更新只读令牌和 MCP 配置，详见[切换说明](docs/08-部署与发布.md#chatarchive-切换说明)。
 
 ## 核心能力
 
@@ -31,6 +33,14 @@ pnpm dev:web
 
 生产环境使用 `deploy/docker-compose.yml`。部署和升级请先阅读 [08-部署与发布](docs/08-部署与发布.md) 与 [09-运行维护](docs/09-运行维护.md)。
 
+**Windows x64 桌面客户端仅连接默认服务。** 使用自定义服务器的用户请选用 [Windows 独立同步代理](docs/11-Windows本地同步代理.md)。[桌面客户端](docs/14-Windows桌面客户端.md) 优先直连 `https://chatarchive.gyee.tech:18447`，不可用时自动尝试中转 `https://chatarchiverelay.gyeetech.cn`。界面不显示服务器地址，也不提供修改入口。
+
+双击 Windows x64 桌面安装程序（`-setup.exe`），按[中文安装向导](docs/images/desktop-installer.png)操作后，从开始菜单搜索「知言归藏 ChatArchive」打开主窗口。主窗口需要 Microsoft Edge WebView2 Runtime。关闭窗口后 Rust 客户端继续在后台运行，默认随用户登录启动。桌面包自带 Node.js 24 同步引擎。
+
+首次配对时，在「设备配对」中选择「获取配对码」，只需输入本地同步代理配对码。「同步概览」的同步详情显示最近一次心跳使用的线路。[最近同步](docs/images/desktop-recent.png)显示本机最近 20 个同步成功的会话名称、来源和时间。
+
+使用默认目录且没有新版配置时，客户端可自动停用当前用户的标准旧版同步任务，迁移默认服务的配置和进度，保留任务注册和原文件。来自自定义服务器的新旧配置保持原样，桌面客户端不会把其中的令牌发给默认服务。请勿同时运行多个同步代理。
+
 ## 工作区
 
 | 路径 | 说明 |
@@ -38,6 +48,7 @@ pnpm dev:web
 | apps/server | API、Worker、迁移与运行监控 |
 | apps/web | React 管理后台 |
 | apps/extension | Chrome 采集插件 |
+| apps/desktop | Windows x64 桌面客户端（Rust 托盘、WebView2 主窗口、配置迁移与后台同步管理） |
 | apps/local-sync | Windows/macOS 本地同步代理（含 MCP Bridge 与 Wiki 导出） |
 | packages/contracts | 共享 Zod 协议 |
 | deploy | Docker Compose、镜像与群晖环境样例 |
@@ -60,4 +71,4 @@ pnpm release:qualify
 
 Chrome 扩展现支持 `https://www.doubao.com/chat/<会话ID>`（以及 `doubao.com`），按页面消息ID采集可见正文、思考和代码，并沿用现有长会话扫描与完整性标记。安装或升级后须授予豆包站点权限；站点首页没有会话ID时不会被当作同一个会话归档。网页适配已覆盖新版消息气泡及旧版 `send_message` / `receive_message` DOM 的测试样本；登录态长会话仍需真实页面验收。
 
-本地代理新增 Grok Build CLI / Desktop：采集官方 `~/.grok/sessions/**/updates.jsonl`，来源显示为 **Grok Build**，与网页 Grok 分开筛选。启动器自动发现本机 `.grok`，自定义目录用 `AI_ARCHIVE_GROK_BUILD_ROOT`；底层配置使用 `grokBuildRoots`。升级后重启代理生效。配置、数据边界和格式依据见 [Windows 同步说明](docs/11-Windows本地同步代理.md) 与 [macOS 同步说明](docs/12-macOS本地同步代理.md)。
+本地代理新增 Grok Build CLI / Desktop：采集官方 `~/.grok/sessions/**/updates.jsonl`，来源显示为 **Grok Build**，与网页 Grok 分开筛选。启动器自动发现本机 `.grok`，自定义目录用 `CHATARCHIVE_GROK_BUILD_ROOT`；底层配置使用 `grokBuildRoots`。升级后重启代理生效。配置、数据边界和格式依据见 [Windows 同步说明](docs/11-Windows本地同步代理.md) 与 [macOS 同步说明](docs/12-macOS本地同步代理.md)。

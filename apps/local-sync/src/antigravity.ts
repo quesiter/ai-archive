@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { WorkingDirectorySchema, type CaptureMessage, type CaptureSnapshotV1, type MessageSegment } from "@ai-archive/contracts";
+import { WorkingDirectorySchema, type CaptureMessage, type CaptureSnapshotV1, type MessageSegment } from "@chatarchive/contracts";
 import { Proto } from "./antigravity-protobuf.js";
 
 export const ANTIGRAVITY_ADAPTER_VERSION = "antigravity-sqlite-v1";

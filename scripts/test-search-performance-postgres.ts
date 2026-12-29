@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 const target = new URL(process.env.DATABASE_URL ?? "");
-assert.match(target.pathname, /^\/archive_performance_test_[0-9]+$/, "Only a disposable performance test database may be used");
+assert.match(target.pathname, /^\/chatarchive_performance_test_[0-9]+$/, "Only a disposable performance test database may be used");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(target.hostname), "Performance tests require an isolated local database");
 const conversationCount = Number(process.env.PERFORMANCE_CONVERSATIONS ?? 10_000);
 const repetitions = Number(process.env.PERFORMANCE_REPETITIONS ?? 30);
@@ -97,7 +97,7 @@ async function run() {
     const results = [];
     for (const [caseIndex, item] of cases.entries()) {
       const request = () => app!.inject({ method: "GET", url: item.path,
-        headers: { cookie: `archive_session=${token}` }, remoteAddress: `127.0.1.${caseIndex + 1}` });
+        headers: { cookie: `chatarchive_session=${token}` }, remoteAddress: `127.0.1.${caseIndex + 1}` });
       traces = [];
       capturing = true;
       const first = await request();

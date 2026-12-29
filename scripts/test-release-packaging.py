@@ -33,8 +33,8 @@ class PackagingFixture:
         isolated_env = patch.dict(os.environ)
         isolated_env.start()
         self.addCleanup(isolated_env.stop)
-        os.environ.pop("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
-        self.temp = tempfile.TemporaryDirectory(prefix="ai-archive-package-test-")
+        os.environ.pop("CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
+        self.temp = tempfile.TemporaryDirectory(prefix="chatarchive-package-test-")
         self.root = Path(self.temp.name).resolve()
         self.addCleanup(self.temp.cleanup)
         for module in (nas, macos):
@@ -58,7 +58,7 @@ class PackagingFixture:
             self.write("apps/extension/.output/chrome-mv3/" + name, content)
         self.write("apps/local-sync/dist/index.cjs", b"current sync")
         self.windows_files = {
-            "openclaw-sync.cjs": b"current sync",
+            "local-sync.cjs": b"current sync",
             "sync-local-windows.bat": b"@echo off\r\n",
             "README.md": b"current Windows guide\n",
         }
@@ -69,14 +69,14 @@ class PackagingFixture:
             self.write("scripts/" + name, source)
             self.windows_files[name] = b"\xef\xbb\xbf" + source
         self.write("scripts/sync-local-windows-portable.bat", self.windows_files["sync-local-windows.bat"])
-        self.write("scripts/AI-Archive-Sync.command", b"#!/bin/sh\r\necho current launcher\r\n")
+        self.write("scripts/ChatArchive-Sync.command", b"#!/bin/sh\r\necho current launcher\r\n")
         self.write("docs/11-Windows本地同步代理.md", self.windows_files["README.md"])
         self.write("docs/12-macOS本地同步代理.md", b"current macOS guide\n")
-        self.chrome_name = "release/ai-archiveextension-V1.2.3-chrome.zip"
-        self.windows_name = "release/ai-conversation-archive-windows-sync-V1.4.5.zip"
-        self.macos_name = "release/ai-conversation-archive-macos-sync-V1.4.5.tar.gz"
+        self.chrome_name = "release/chatarchive-extension-V1.2.3-chrome.zip"
+        self.windows_name = "release/chatarchive-windows-sync-V1.4.5.zip"
+        self.macos_name = "release/chatarchive-macos-sync-V1.4.5.tar.gz"
         self.write_zip(self.chrome_name, self.chrome_files)
-        self.write_zip(self.windows_name, {"ai-conversation-archive-windows-sync/" + name: content
+        self.write_zip(self.windows_name, {"chatarchive-windows-sync/" + name: content
                                           for name, content in self.windows_files.items()})
         macos.build_archive("V1.4.5", self.root / self.macos_name)
         self.bundles = {name: (self.root / name).read_bytes()
@@ -124,9 +124,10 @@ class PackagingFixture:
 
 class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
     def test_embeds_component_versions_and_excludes_old_bundles_and_temporary_files(self):
-        self.write("release/ai-archiveextension-V1.0.0-chrome.zip", b"stale")
+        self.write("release/chatarchive-extension-V1.0.0-chrome.zip", b"stale")
         self.write("release/.tmp-windows-sync-interrupted.zip", b"partial")
         self.write(".tmp-diagnostic.sql", b"private diagnostic")
+        self.write("AGENTS.md", b"local workspace instructions")
         self.write(".claude/settings.local.json", b"private local settings")
         self.write("deploy/.env.production", b"private runtime secret")
         self.write("deploy/.env.synology.example", b"safe sample")
@@ -134,9 +135,10 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
         with tarfile.open(self.output) as archive:
             names = {entry.name.removeprefix("./") for entry in archive.getmembers()}
         self.assertTrue(nas.embedded_release_files() <= names)
-        self.assertNotIn("release/ai-archiveextension-V1.0.0-chrome.zip", names)
+        self.assertNotIn("release/chatarchive-extension-V1.0.0-chrome.zip", names)
         self.assertNotIn("release/.tmp-windows-sync-interrupted.zip", names)
         self.assertNotIn(".tmp-diagnostic.sql", names)
+        self.assertNotIn("AGENTS.md", names)
         self.assertNotIn(".claude/settings.local.json", names)
         self.assertNotIn("deploy/.env.production", names)
         self.assertIn("deploy/.env.synology.example", names)
@@ -163,7 +165,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
             nas.build(self.output)
 
     def test_stale_sync_binary_or_each_launcher_and_guide_is_rejected(self):
-        sources = ["apps/local-sync/dist/index.cjs", "scripts/AI-Archive-Sync.command",
+        sources = ["apps/local-sync/dist/index.cjs", "scripts/ChatArchive-Sync.command",
                    "docs/11-Windows本地同步代理.md", "docs/12-macOS本地同步代理.md",
                    "scripts/sync-local-windows-portable.bat"]
         sources += ["scripts/" + name for name in self.windows_files if name.endswith(".ps1")]
@@ -180,7 +182,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
 
     def test_nested_zip_traversal_links_and_duplicates_are_rejected(self):
         for filename, existing in [(self.chrome_name, "background.js"),
-                                   (self.windows_name, "ai-conversation-archive-windows-sync/openclaw-sync.cjs")]:
+                                   (self.windows_name, "chatarchive-windows-sync/local-sync.cjs")]:
             for name, link in [("../outside", False), ("C:/outside", False), ("..\\outside", False),
                                ("linked-file", True), (existing, False), (existing.upper(), False)]:
                 with self.subTest(bundle=filename, member=name, link=link):
@@ -190,7 +192,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
 
     def test_nested_tar_traversal_links_and_duplicates_are_rejected(self):
         for name, link in [("../outside", False), ("C:/outside", False), ("..\\outside", False),
-                           ("linked-file", True), ("macos-sync-V1.4.5/openclaw-sync.cjs", False)]:
+                           ("linked-file", True), ("chatarchive-macos-sync-V1.4.5/local-sync.cjs", False)]:
             with self.subTest(member=name, link=link):
                 data = self.append_tar_member(self.bundles[self.macos_name], name, link=link)
                 with self.assertRaisesRegex(ValueError, "Unsafe|links|Duplicate"):
@@ -223,7 +225,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
             nas.build(self.output)
 
     def test_macos_verifier_rejects_changed_launcher_or_guide(self):
-        for source in ("scripts/AI-Archive-Sync.command", "docs/12-macOS本地同步代理.md"):
+        for source in ("scripts/ChatArchive-Sync.command", "docs/12-macOS本地同步代理.md"):
             with self.subTest(source=source):
                 path = self.root / source
                 original = path.read_bytes()
@@ -254,7 +256,7 @@ class ReleasePackagingTests(PackagingFixture, unittest.TestCase):
         with patch.object(macos.shutil, "which", return_value="pnpm"), patch.object(macos.subprocess, "run") as run:
             macos.build_sync_agent()
         self.assertEqual([call.args[0][2] for call in run.call_args_list],
-                         ["@ai-archive/contracts", "@ai-archive/local-sync"])
+                         ["@chatarchive/contracts", "@chatarchive/local-sync"])
         self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
 
 
@@ -271,9 +273,9 @@ class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
         quoted = str(script).replace("'", "''")
         command = "function global:pnpm { $global:LASTEXITCODE = 0 }; & '" + quoted + "'"
         env = dict(os.environ)
-        env.pop("AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
+        env.pop("CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY", None)
         if public_key:
-            env["AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY"] = str(public_key)
+            env["CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY"] = str(public_key)
         return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command], env=env,
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
 
@@ -297,10 +299,10 @@ class WindowsPublicationTests(PackagingFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         data = (self.root / self.windows_name).read_bytes()
         nas.verify_component(self.windows_name, data)
-        with patch.dict(os.environ, {"AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY": str(key)}):
+        with patch.dict(os.environ, {"CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY": str(key)}):
             nas.verify_component(self.windows_name, data)
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            self.assertEqual(archive.read("ai-conversation-archive-windows-sync/windows-sync-update-public.pem"), key.read_bytes())
+            self.assertEqual(archive.read("chatarchive-windows-sync/windows-sync-update-public.pem"), key.read_bytes())
 
     def test_windows_compression_failure_does_not_replace_previous_release(self):
         self.write(self.windows_name, b"previous valid release")

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { MergeEvidence } from "../schema.js";
 
 /** A reviewed local source becomes the active transcript. Every superseded

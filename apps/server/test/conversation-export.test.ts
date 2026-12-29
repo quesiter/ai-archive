@@ -1,5 +1,5 @@
 import ExcelJS from "exceljs";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import type { SourceReview } from "../src/schema.js";
 import { sourceReviewBodyHash } from "../src/services/source-review.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";

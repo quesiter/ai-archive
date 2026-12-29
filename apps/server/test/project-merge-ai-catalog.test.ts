@@ -49,7 +49,7 @@ describe("compact AI project catalog", () => {
     const catalog = [
       project(1, { workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
       project(2, { workingDirectories: ["f:/ai_ide/remote_codex/"] }),
-      project(3, { workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+      project(3, { workingDirectories: ["F:\\AI_IDE\\ChatArchive"] }),
       project(4),
     ];
     const { user } = buildProjectMergeAiCatalog(catalog);
@@ -57,7 +57,7 @@ describe("compact AI project catalog", () => {
     expect(supplied[0].workingDirectoryIds).toEqual(supplied[1].workingDirectoryIds);
     expect(supplied[0].workingDirectoryIds).not.toEqual(supplied[2].workingDirectoryIds);
     expect(supplied[3].workingDirectoryIds).toBeUndefined();
-    expect(user).not.toMatch(/AI_IDE|ai_ide|Remote_codex|remote_codex|chrome_ai/);
+    expect(user).not.toMatch(/AI_IDE|Remote_codex|ChatArchive/i);
     const minimum = JSON.stringify({ projects: supplied.map((item: { id: string; name: string; workingDirectoryIds?: string[] }) => ({
       id: item.id, name: item.name, ...(item.workingDirectoryIds ? { workingDirectoryIds: item.workingDirectoryIds } : {}),
     })), keepSeparatePairs: [] });

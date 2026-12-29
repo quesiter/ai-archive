@@ -275,7 +275,7 @@ export type CapturePayloadV1 = z.infer<typeof CapturePayloadV1Schema>;
 
 export const DeviceKindSchema = z.enum([
   "chrome_extension",
-  "openclaw_sync",
+  "local_sync",
   "importer",
 ]);
 export type DeviceKind = z.infer<typeof DeviceKindSchema>;
@@ -313,7 +313,8 @@ export type ConversationOrganizationSuggestion = z.infer<
   typeof ConversationOrganizationSuggestionSchema
 >;
 
-export { archiveOrigins, archiveServerOrigin, fetchArchive } from "./archive-endpoints.js";
+export { archiveOrigins, availableChatArchiveOrigin, CHATARCHIVE_DIRECT_ORIGIN,
+  CHATARCHIVE_RELAY_ORIGIN, fetchArchive } from "./archive-endpoints.js";
 
 export function flattenMessageText(message: CaptureMessage): string {
   return message.segments

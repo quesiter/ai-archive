@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { AdapterRuntime } from "../lib/adapters/types";
 import type { CaptureReceipt } from "../lib/capture-result";
 import { sourceDeletionBlocker, deleteArchivedSource, observeMedia, unmatchedMedia } from "../lib/source-cleanup";

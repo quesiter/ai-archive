@@ -3,7 +3,7 @@ import type {
   MessageRole,
   MessageSegment,
   AdapterHeartbeat,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 
 export interface AdapterDefinition {
   provider: AdapterHeartbeat["provider"];

@@ -5,7 +5,7 @@ import { createInterface } from "node:readline";
 import { createGunzip, gunzipSync } from "node:zlib";
 import { join } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { db, closeDatabase } from "./db.js";
 import { conversations, conversationRevisions } from "./schema.js";
 import { contentIntegrityHash, snapshotHash, storedTokenUsage, normalizeCaptureMessagesForStorage, sanitizeCapturePayloadForStorage } from "./services/capture.js";

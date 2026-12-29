@@ -66,7 +66,7 @@ export function derivePayloadEncryptionKey(secret: string): Buffer {
     hkdfSync(
       "sha256",
       Buffer.from(secret, "utf8"),
-      Buffer.from("zhiyan-mcp-payload-v1", "utf8"),
+      Buffer.from("chatarchive-mcp-payload-v1", "utf8"),
       Buffer.from("aes-256-gcm", "utf8"),
       32,
     ),

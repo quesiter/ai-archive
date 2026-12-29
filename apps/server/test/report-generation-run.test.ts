@@ -42,7 +42,7 @@ vi.mock("../src/db.js", async () => {
       const material = await mocks.loadArchive();
       return material ? [{ conversationId: "conversation-1", revisionId: material.revision.id,
         title: material.revision.capturedTitle, capturedAt: material.revision.capturedAt, archiveUpdatedAt: material.revision.capturedAt,
-        provider: "chatgpt", projectId: "project-1", projectName: "AI archive", tags: ["Testing"],
+        provider: "chatgpt", projectId: "project-1", projectName: "ChatArchive", tags: ["Testing"],
         samples: material.messages.map((m: { role: string; ordinal: number; segments: { content: string }[] }) =>
           ({ role: m.role, ordinal: m.ordinal, content: m.segments[0]!.content })),
       }] : [];
@@ -54,7 +54,7 @@ vi.mock("../src/db.js", async () => {
         if (entry.table === tables.analysisRuns) return mocks.run && passesStaleGuard(entry.where) ? [structuredClone(mocks.run)] : [];
         if (entry.table === tables.captureRuns) return [{ conversationId: "conversation-1", capturedAt: new Date("2026-09-09T00:00:00Z") }];
         if (entry.table === tables.conversations) return [{ id: "conversation-1", title: "Weekly project work", provider: "chatgpt", externalSessionId: "session-1", archiveUpdatedAt: new Date("2026-09-09T00:00:00Z") }];
-        if (entry.table === tables.conversationProjects) return [{ projectId: "project-1", projectName: "AI archive" }];
+        if (entry.table === tables.conversationProjects) return [{ projectId: "project-1", projectName: "ChatArchive" }];
         if (entry.table === tables.conversationTags) return [{ name: "Testing" }];
         return [];
       };
@@ -168,7 +168,7 @@ beforeEach(() => {
   mocks.claimAvailable = true;
   mocks.create.mockReset().mockResolvedValue(completion(JSON.stringify(fullReport)));
   mocks.loadArchive.mockReset().mockResolvedValue({
-    revision: { id: "revision-1", capturedAt: new Date("2026-09-09T00:00:00Z"), capturedTitle: "AI archive", metadataCaptured: true },
+    revision: { id: "revision-1", capturedAt: new Date("2026-09-09T00:00:00Z"), capturedTitle: "ChatArchive", metadataCaptured: true },
     messages: [{ ordinal: 1, role: "user", createdAt: new Date("2026-09-09T00:00:00Z"), segments: [{ type: "text", content: "Implemented report validation and response diagnostics." }] }],
   });
   mocks.enqueueReportEmail.mockReset().mockResolvedValue("email-job");

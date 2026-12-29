@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { basename, dirname } from "node:path";
-import type { CaptureMessage, CaptureSnapshotV1, MessageSegment } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1, MessageSegment } from "@chatarchive/contracts";
 
 export const GROK_BUILD_ADAPTER_VERSION = "grok-build-acp-v1";
 

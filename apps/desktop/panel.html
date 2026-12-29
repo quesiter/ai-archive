@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>知言归藏 ChatArchive</title>
+  <style>/*STYLE*/</style>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <symbol id="overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></symbol>
+      <symbol id="link" viewBox="0 0 24 24"><path d="m9.5 14.5 5-5M7 12l-2 2a4 4 0 0 0 5.65 5.65L14 16.3M10 7.7l3.35-3.35A4 4 0 0 1 19 10l-2 2"/></symbol>
+      <symbol id="gear" viewBox="0 0 24 24"><path d="m10 2-1 2.5-2 1.1-2.6-.4-2 3.6 1.7 2v2.4l-1.7 2 2 3.6 2.6-.4 2 1.1 1 2.5h4l1-2.5 2-1.1 2.6.4 2-3.6-1.7-2v-2.4l1.7-2-2-3.6-2.6.4-2-1.1L14 2z"/><circle cx="12" cy="12" r="3.5"/></symbol>
+      <symbol id="doc" viewBox="0 0 24 24"><path d="M5 4a1 1 0 0 1 1-1h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1zM14 3v5h5M9 12h6M9 16h5"/></symbol>
+      <symbol id="up" viewBox="0 0 24 24"><path d="M13 4h7v7m0-7L10 14m0-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+      <symbol id="pc" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+      <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4.5 4.5L19 7"/></symbol>
+      <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="history" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 1.3 7M3 5v5h5M12 7v5l3 2"/></symbol>
+      <symbol id="chat" viewBox="0 0 24 24"><path d="M6 4h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 3v-3a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+      <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="3.5" d="M8 6v12M16 6v12"/></symbol>
+      <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4v16l12-8z"/></symbol>
+      <symbol id="sync" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14-4L4 9m0-5v5h5M4 13a8 8 0 0 0 14 4l2-2m0 5v-5h-5"/></symbol>
+      <symbol id="server-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.5M7 17h.5"/></symbol>
+      <symbol id="box" viewBox="0 0 24 24"><path d="M3 8h18V4H3zM5 8v12h14V8m-9 4h4"/></symbol>
+      <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v.5m0 4V17"/></symbol>
+      <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+      <symbol id="right" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 4v3"/></symbol>
+      <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12C7 2 17 2 22 12 17 22 7 22 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+      <symbol id="off" viewBox="0 0 24 24"><path d="M3 3l18 18M9 5q8-2 13 7-1 2-3 4M5 8q-2 2-3 4 5 9 14 6m-6-8a3 3 0 0 0 4 4"/></symbol>
+    </defs>
+  </svg>
+  <aside>
+    <div class="identity">
+      <svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+        <defs><linearGradient id="brand" x2=".7" y2="1"><stop stop-color="#4D9FFF"/><stop offset="1" stop-color="#0052d9"/></linearGradient></defs>
+        <rect x="1" y="1" width="34" height="34" rx="10" fill="url(#brand)"/>
+        <path d="M7 12q0-4 4-4h14q4 0 4 4v6q0 4-4 4h-6l-5 4v-4h-3q-4 0-4-4z" fill="white"/>
+        <path d="M9 26q0 2 3 2h12q3 0 3-2" fill="none" stroke="#8FE9FF" stroke-linecap="round" stroke-width="2"/>
+        <path stroke="#1764E5" stroke-width="2.6" stroke-linecap="round" d="M13 15h.1M18 15h.1M23 15h.1"/>
+      </svg>
+      <div class="wordmark">知言归藏<span lang="en">ChatArchive</span></div>
+    </div>
+    <nav aria-label="主导航">
+      <button data-page="home" aria-current="page"><svg class="i"><use href="#overview"/></svg>同步概览</button>
+      <button data-page="recent"><svg class="i"><use href="#history"/></svg>最近同步</button>
+      <button data-page="pair"><svg class="i"><use href="#link"/></svg>设备配对</button>
+      <button data-page="settings"><svg class="i"><use href="#gear"/></svg>偏好设置</button>
+    </nav>
+    <div class="bottom">
+      <button data-action="logs"><svg class="i"><use href="#doc"/></svg>运行日志<svg class="i ext"><use href="#up"/></svg></button>
+      <div class="system"><svg class="i"><use href="#pc"/></svg>Windows <span id="version"></span></div>
+    </div>
+  </aside>
+  <main>
+    <header>
+      <h1 id="heading" tabindex="-1">同步概览</h1>
+      <button class="text" data-action="web">管理控制台<svg class="i"><use href="#up"/></svg></button>
+    </header>
+    <section id="home" class="page" aria-labelledby="heading">
+      <div class="hero">
+        <!--ART-->
+        <div class="hero-copy">
+          <div class="state" role="status"><span class="bubble"><svg class="i"><use id="state-icon" href="#sync"/></svg></span><h2 id="state">正在读取同步状态</h2></div>
+          <div id="summary"></div>
+          <button id="main-action" class="primary" disabled><svg class="i"><use id="action-icon" href="#pause"/></svg><span>请稍候</span></button>
+        </div>
+      </div>
+      <article class="paper details">
+        <div class="row"><h3>同步详情</h3><button class="text" data-page="recent">最近同步<svg class="i"><use href="#right"/></svg></button></div>
+        <dl class="metrics">
+          <div><dt>跟踪文件</dt><dd id="tracked">—</dd></div>
+          <div><dt>跳过文件</dt><dd id="skipped">—</dd></div>
+          <div><dt>上次同步成功</dt><dd id="last">—</dd></div>
+        </dl>
+        <dl class="meta">
+          <div><dt><svg class="i"><use href="#server-icon"/></svg>连接线路</dt><dd class="network"><span id="route">自动选择</span><span class="hint">直连优先，异常时自动切换中转</span></dd></div>
+          <div><dt><svg class="i"><use href="#box"/></svg>同步来源</dt><dd id="sources"></dd></div>
+        </dl>
+      </article>
+      <div id="notice" role="status" hidden><svg class="i"><use href="#info"/></svg><span></span><button class="square" aria-label="关闭提示" id="dismiss"><svg class="i"><use href="#close"/></svg></button></div>
+    </section>
+    <section id="recent" class="page" hidden aria-labelledby="heading">
+      <article class="paper history">
+        <div class="row"><h3>本机会话<span id="recent-count" hidden></span></h3><span class="hint">按同步时间排序，最多显示 20 条</span></div>
+        <ol id="recent-list" aria-label="最近同步成功的会话" hidden></ol>
+        <template id="recent-row">
+          <li>
+            <span class="chat-icon" aria-hidden="true"><svg class="i"><use href="#chat"/></svg></span>
+            <div><bdi></bdi><span class="source"></span></div>
+            <time></time>
+          </li>
+        </template>
+        <div id="recent-empty">
+          <span class="chat-icon" aria-hidden="true"><svg class="i"><use href="#chat"/></svg></span>
+          <strong>暂无同步记录</strong>
+          <p>本机成功同步的会话会显示在这里。</p>
+          <button class="primary" data-page="pair" hidden>配对本机</button>
+        </div>
+      </article>
+    </section>
+    <section id="pair" class="page" hidden aria-labelledby="heading">
+      <article class="paper pairing">
+        <div class="row"><h3 id="pair-title">授权本机同步</h3><span id="bound"></span></div>
+        <p id="pair-note">配对后，知言归藏会自动在直连和中转之间选择可用线路。</p>
+        <form aria-labelledby="pair-title" novalidate method="post">
+          <div>
+            <div class="row"><label for="code">配对码 <span>*</span></label><button class="text" type="button" id="get-code">获取配对码<svg class="i"><use href="#up"/></svg></button></div>
+            <div class="field"><svg class="i"><use href="#lock"/></svg><input id="code" name="code" type="password" placeholder="请输入设备页生成的配对码" minlength="6" maxlength="32" required pattern="[A-Za-z0-9]{6,32}" spellcheck="false" autocomplete="one-time-code" aria-describedby="code-error code-help"><button class="square" id="reveal" type="button" aria-label="显示配对码" aria-pressed="false"><svg class="i"><use href="#eye"/></svg></button></div>
+            <small class="error" id="code-error" aria-live="polite"></small>
+          </div>
+          <button type="submit" class="primary" id="submit">配对本机</button>
+        </form>
+        <div class="guide" id="code-help"><svg class="i"><use href="#info"/></svg><div><strong>如何获取配对码？</strong><p>在管理控制台的「设备」页选择「本地同步代理」，生成配对码后粘贴到这里。配对成功后，本机会自动开始同步。</p></div></div>
+      </article>
+    </section>
+    <section id="settings" class="page" hidden aria-labelledby="heading">
+      <article class="paper preferences">
+        <h3>客户端</h3>
+        <div class="setting"><div><strong id="login-label">登录时自动启动</strong><p>登录 Windows 后在系统托盘运行。关闭窗口后，客户端会继续在后台运行。</p></div><button id="startup" role="switch" aria-checked="false" aria-labelledby="login-label" data-action="startup"></button></div>
+        <div class="setting"><div><strong>连接方式</strong><p>优先使用直连，直连不可用时自动切换至中转。恢复后优先直连。</p></div><span class="mode">自动切换</span></div>
+        <div class="setting"><div><strong>设备授权</strong><p id="auth-info"></p></div><button class="secondary" data-page="pair" id="settings-pair">配对本机</button></div>
+      </article>
+      <article class="paper preferences">
+        <h3>关于知言归藏</h3>
+        <div class="setting"><div><strong>知言归藏 ChatArchive <span id="build"></span></strong><p id="migration-info">Windows 桌面客户端</p></div></div>
+      </article>
+    </section>
+  </main>
+  <script>/*SCRIPT*/</script>
+</body>
+</html>

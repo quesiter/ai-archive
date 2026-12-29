@@ -35,6 +35,7 @@ describe("streaming backup reader", () => {
   it("detects gzip by magic bytes across single-byte chunks and preserves multibyte rows", async () => {
     const result = await parse(gzipSync(lines(records)), "upload", 1);
     expect(result.meta).toEqual(header);
+    expect(result.meta.format).toBe("chatarchive.backup.v2");
     expect(result.rows).toEqual(records.slice(1, -1));
   });
 

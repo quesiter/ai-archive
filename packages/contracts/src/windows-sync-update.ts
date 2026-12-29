@@ -12,7 +12,7 @@ export const WindowsSyncUpdate = z.object({
 });
 
 export function windowsSyncSignedMetadata(version: string, sha256: string): string {
-  return `zhiyan-windows-sync-v1\n${version}\n${sha256}\n`;
+  return `chatarchive-windows-sync-v1\n${version}\n${sha256}\n`;
 }
 
 export function newerWindowsSyncVersion(candidate: string, current: string): boolean {

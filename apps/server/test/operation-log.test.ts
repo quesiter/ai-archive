@@ -7,7 +7,7 @@ import {
 
 describe("operation log redaction", () => {
   it("removes archive credentials from both log fields and unstructured text", () => {
-    const credentials = "archive_ro_private_1234567890 archive_session=private_1234567890 X-Archive-Signature: private_1234567890";
+    const credentials = "chatarchive_ro_private_1234567890 chatarchive_session=private_1234567890 X-ChatArchive-Signature: private_1234567890";
     expect(redactLogText(credentials)).not.toContain("private_");
     expect(normalizeLogMetadata({ pairingCode: "123456", nested: { signature: "abc" } }))
       .toEqual({ pairingCode: "[REDACTED]", nested: { signature: "[REDACTED]" } });
@@ -44,7 +44,7 @@ describe("operation log redaction", () => {
 
   it("redacts connection URLs, private keys, SSH commands, and quoted passwords", () => {
     const result = redactLogText([
-      "postgresql://archive:super-secret@db.example/archive",
+      "postgresql://chatarchive:super-secret@db.example/chatarchive",
       "https://admin:browser-secret@example.com/private",
       "ssh deploy@example.com -p 2222",
       'password="a secret with spaces"',

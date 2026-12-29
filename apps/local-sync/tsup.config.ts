@@ -11,5 +11,5 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   outExtension: () => ({ js: ".cjs" }),
-  noExternal: ["@ai-archive/contracts", "chokidar", "fast-glob", "mdast-util-from-markdown", "zod"]
+  noExternal: ["@chatarchive/contracts", "chokidar", "fast-glob", "mdast-util-from-markdown", "zod"]
 });

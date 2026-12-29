@@ -87,7 +87,7 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   app.addHook("onRequest", async (request, reply) => {
-    reply.header("X-AI-Archive-Version", APP_VERSION);
+    reply.header("X-ChatArchive-Version", APP_VERSION);
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("Referrer-Policy", "same-origin");
     reply.header("X-Frame-Options", "DENY");
@@ -160,20 +160,20 @@ export async function buildApp(): Promise<FastifyInstance> {
     const unavailable = () => {
       reply.code(503).type("application/json; charset=utf-8");
       reply.removeHeader("content-length");
-      reply.removeHeader("x-archive-enc");
+      reply.removeHeader("x-chatarchive-enc");
       return JSON.stringify({ error: "只读响应保护暂不可用，请稍后重试。" });
     };
     if (!contentType.includes("application/json") || typeof payload !== "string") return unavailable();
     try {
       const parsed = JSON.parse(payload) as unknown;
       const redacted = await redactReadOnlyResponseForCloud(parsed, ro.projectContextLinks);
-      const acceptEnc = request.headers["x-archive-accept-enc"];
+      const acceptEnc = request.headers["x-chatarchive-accept-enc"];
       const wantsEncryption =
         ro.encryptionEnabled ||
         (typeof acceptEnc === "string" && acceptEnc.toLowerCase() === "aes-256-gcm-v1");
       if (wantsEncryption) {
         if (!ro.signingSecret) return unavailable();
-        reply.header("X-Archive-Enc", "aes-256-gcm-v1");
+        reply.header("X-ChatArchive-Enc", "aes-256-gcm-v1");
         return JSON.stringify(encryptPayloadJson(ro.signingSecret, redacted));
       }
       return JSON.stringify(redacted);
@@ -195,7 +195,7 @@ export async function buildApp(): Promise<FastifyInstance> {
         keyId: ro.keyId,
         tokenName: ro.tokenName,
         statusCode: reply.statusCode,
-        encrypted: Boolean(reply.getHeader("x-archive-enc")),
+        encrypted: Boolean(reply.getHeader("x-chatarchive-enc")),
       },
     }).catch(() => {
       /* non-fatal */

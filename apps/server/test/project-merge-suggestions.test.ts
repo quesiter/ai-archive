@@ -183,7 +183,7 @@ describe("project merge discovery service", () => {
   });
 
   it("rejects different known directories from both fresh AI caches and new model output", async () => {
-    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\ChatArchive"];
     mocks.catalog[1]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
     mocks.catalog[1]!.name = mocks.catalog[0]!.name;
     saveCache();
@@ -197,7 +197,7 @@ describe("project merge discovery service", () => {
 
   it("invalidates semantic evidence when directory metadata arrives after analysis", async () => {
     saveCache();
-    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\ChatArchive"];
     mocks.catalog[1]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
     const result = await listProjectMergeSuggestions(page);
     expect(result.ai).toMatchObject({ cached: false, stale: true });
@@ -206,7 +206,7 @@ describe("project merge discovery service", () => {
 
   it("does not bridge incompatible directories through a project without directory metadata", () => {
     addThird();
-    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\chrome_ai"];
+    mocks.catalog[0]!.workingDirectories = ["F:\\AI_IDE\\ChatArchive"];
     mocks.catalog[2]!.workingDirectories = ["F:\\AI_IDE\\Remote_codex"];
     const group = { ...aiPair(), projectIds: [leftId, rightId, thirdId],
       evidence: [...aiPair().evidence, { projectId: thirdId, quote: mocks.catalog[2]!.description }] };

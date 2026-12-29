@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
-import { ATTACHMENT_PART_BYTES, ATTACHMENT_PROBE_BYTES, isVideoAttachment, MAX_INLINE_ATTACHMENT_BYTES } from "@ai-archive/contracts";
+import { ATTACHMENT_PART_BYTES, ATTACHMENT_PROBE_BYTES, isVideoAttachment, MAX_INLINE_ATTACHMENT_BYTES } from "@chatarchive/contracts";
 import type { TransactionSql } from "postgres";
 import { sqlClient as sql } from "../db.js";
 

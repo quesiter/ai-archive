@@ -12,7 +12,7 @@ import {
   type CaptureSnapshotV1,
   type CaptureTriggerReason,
   type TokenUsage,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { db } from "../db.js";
 import { syncConversationCodeRefs } from "./code-refs.js";
 import { heavyCapture, runCaptureWorker } from "./capture-worker-client.js";

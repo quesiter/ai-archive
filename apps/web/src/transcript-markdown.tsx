@@ -1,6 +1,6 @@
 import { Children, Fragment, isValidElement, memo, useMemo, useState, type ReactNode } from "react";
 import type { Components } from "react-markdown";
-import { codexFileLink, codexOutputFiles } from "@ai-archive/contracts";
+import { codexFileLink, codexOutputFiles } from "@chatarchive/contracts";
 import type { Attachment } from "./conversation-attachments.js";
 import { MarkdownContent } from "./markdown-content.js";
 import { safeExternalHref } from "./shared-ui.js";

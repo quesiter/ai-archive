@@ -1,6 +1,6 @@
-import { browserFileDigest, uploadBrowserParts } from "@ai-archive/contracts/browser-file";
+import { browserFileDigest, uploadBrowserParts } from "@chatarchive/contracts/browser-file";
 import type { NativeConversation } from "./native-conversation";
-import { ATTACHMENT_PROBE_BYTES, isVideoAttachment, MAX_INLINE_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES as maxSize, type CaptureSnapshotV1 } from "@ai-archive/contracts";
+import { ATTACHMENT_PROBE_BYTES, isVideoAttachment, MAX_INLINE_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES as maxSize, type CaptureSnapshotV1 } from "@chatarchive/contracts";
 
 export function retryDelay(response: Response): number {
   const raw = response.headers.get("Retry-After");

@@ -1,4 +1,4 @@
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { planOriginals, retryDelay } from "./originals";
 
 export interface NativeConversation {

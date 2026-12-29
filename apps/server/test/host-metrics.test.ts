@@ -17,22 +17,22 @@ describe("host metrics", () => {
 
   it("locates the configured project parent in cgroup v1 and v2 memberships", () => {
     expect(parseCgroupMembership([
-      "8:cpuacct:/system.slice/docker/ai-conversation-archive/container-id",
-      "5:memory:/system.slice/docker/ai-conversation-archive/container-id",
-    ].join("\n"), "ai-conversation-archive")).toEqual({
+      "8:cpuacct:/system.slice/docker/chatarchive/container-id",
+      "5:memory:/system.slice/docker/chatarchive/container-id",
+    ].join("\n"), "chatarchive")).toEqual({
       version: 1,
-      cpuPath: "/system.slice/docker/ai-conversation-archive",
-      memoryPath: "/system.slice/docker/ai-conversation-archive",
+      cpuPath: "/system.slice/docker/chatarchive",
+      memoryPath: "/system.slice/docker/chatarchive",
     });
     expect(parseCgroupMembership(
-      "0::/docker/ai-conversation-archive/container-id\n",
-      "ai-conversation-archive",
+      "0::/docker/chatarchive/container-id\n",
+      "chatarchive",
     )).toEqual({
       version: 2,
-      cpuPath: "/docker/ai-conversation-archive",
-      memoryPath: "/docker/ai-conversation-archive",
+      cpuPath: "/docker/chatarchive",
+      memoryPath: "/docker/chatarchive",
     });
-    expect(() => parseCgroupMembership("0::/docker/container-id\n", "ai-conversation-archive"))
+    expect(() => parseCgroupMembership("0::/docker/container-id\n", "chatarchive"))
       .toThrow(/expected cgroup parent/);
   });
 

@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { ConversationArchiveSummary, ConversationOtherCaptureContent, conversationArchiveHref, conversationMessageAnchor, withoutLegacyRevision, type ConversationArchiveReview } from "./conversation-archive.js";
 
 function reviewedConversation() {

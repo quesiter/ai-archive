@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app.js";
+import { APP_VERSION } from "../src/version.js";
 import { redactReadOnlyResponseForCloud } from "../src/services/access-tokens.js";
 
 vi.mock("../src/services/operation-log.js", () => ({ writeOperationLog: async () => {} }));
@@ -30,14 +31,15 @@ describe("read-only response protection", () => {
     const response = await app.inject({ url: "/protected/" + mode });
     expect(response.statusCode).toBe(503);
     expect(response.body).not.toContain("private content");
-    expect(response.headers["x-archive-enc"]).toBeUndefined();
+    expect(response.headers["x-chatarchive-enc"]).toBeUndefined();
   });
 
   it("only emits protected content on success", async () => {
     expect((await app.inject({ url: "/protected/masked" })).json()).toEqual({ text: "[masked]" });
     const encrypted = await app.inject({ url: "/protected/encrypted" });
     expect(encrypted.statusCode).toBe(200);
-    expect(encrypted.headers["x-archive-enc"]).toBe("aes-256-gcm-v1");
+    expect(encrypted.headers["x-chatarchive-version"]).toBe(APP_VERSION);
+    expect(encrypted.headers["x-chatarchive-enc"]).toBe("aes-256-gcm-v1");
     expect(encrypted.body).not.toContain("[masked]");
   });
 });

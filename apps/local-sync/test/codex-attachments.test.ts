@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { codexFileLink } from "@ai-archive/contracts";
+import { codexFileLink } from "@chatarchive/contracts";
 import { createAttachmentUploader, linkedFiles, readCodexFile, sixMonthsAgo } from "../src/codex-attachments.js";
 
 const roots: string[] = [];

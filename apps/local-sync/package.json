@@ -1,11 +1,10 @@
 {
-  "name": "@ai-archive/local-sync",
-  "version": "2.8.9",
+  "name": "@chatarchive/local-sync",
+  "version": "2.9.0",
   "private": true,
   "type": "module",
   "bin": {
-    "ai-archive-sync": "./dist/index.cjs",
-    "ai-archive-openclaw-sync": "./dist/index.cjs"
+    "chatarchive-sync": "./dist/index.cjs"
   },
   "scripts": {
     "dev": "tsx src/index.ts run",
@@ -16,7 +15,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@ai-archive/contracts": "workspace:*",
+    "@chatarchive/contracts": "workspace:*",
     "chokidar": "^4.0.3",
     "fast-glob": "^3.3.3",
     "mdast-util-from-markdown": "^2.0.3",

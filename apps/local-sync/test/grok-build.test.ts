@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CaptureSnapshotV1Schema } from "@ai-archive/contracts";
+import { CaptureSnapshotV1Schema } from "@chatarchive/contracts";
 import { EmptyGrokBuildTranscriptError, parseGrokBuildUpdates } from "../src/grok-build.js";
 
 const path = "/home/test/.grok/sessions/%2Fwork/session-1/updates.jsonl";

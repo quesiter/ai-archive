@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { mergeConversationMessages } from "../src/services/conversation-merge.js";
 
 const message = (id: string, content = id): CaptureMessage => ({ ordinal: 0, externalMessageId: id, role: "user", segments: [{ type: "text", content }] });

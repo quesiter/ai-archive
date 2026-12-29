@@ -96,7 +96,7 @@ export function getBoss(): Promise<PgBoss> {
         boss = new PgBoss({
           connectionString: config.DATABASE_URL,
           schema: "pgboss",
-          application_name: "ai-conversation-archive",
+          application_name: "chatarchive",
         });
         boss.on("error", (error) => {
           console.warn("Queue client error:", safeStoredError(error));

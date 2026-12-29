@@ -3,7 +3,7 @@ import { codexFileName } from "./codex-files.js";
 
 export const CODEX_REVIEW_LIMIT = 10 * 1024 * 1024;
 export const CODEX_REVIEW_PATH = "/api/v1/devices/codex-file-review";
-export const reviewSignatureInput = (body: string) => "zhiyan-archive/codex-file-review/v1\n" + body;
+export const reviewSignatureInput = (body: string) => "chatarchive/codex-file-review/v1\n" + body;
 export const SignedReview = z.object({ body: z.string().max(CODEX_REVIEW_LIMIT), signature: z.string().length(88) }).strict();
 export const ReviewPlan = z.object({
   deviceId: z.uuid(), expires: z.number().int().positive(),

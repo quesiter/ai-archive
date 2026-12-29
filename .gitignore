@@ -1,6 +1,7 @@
 node_modules/
 .pnpm-store/
 dist/
+apps/desktop/target/
 .output/
 .wxt/
 .env
@@ -22,10 +23,14 @@ imports/failed/*
 apps/local-sync/.sync-state.json
 release/*
 !release/
-!release/ai-archiveextension-*-chrome.zip
-!release/ai-conversation-archive-nas-*-clean-install.tar.gz
-!release/ai-conversation-archive-windows-sync-*.zip
-!release/ai-conversation-archive-macos-sync-*.tar.gz
+!release/chatarchive-extension-*-chrome.zip
+!release/chatarchive-desktop-*-windows-x64.zip
+!release/chatarchive-desktop-*-windows-x64.zip.sha256
+!release/chatarchive-desktop-*-windows-x64-setup.exe
+!release/chatarchive-desktop-*-windows-x64-setup.exe.sha256
+!release/chatarchive-nas-*-clean-install.tar.gz
+!release/chatarchive-windows-sync-*.zip
+!release/chatarchive-macos-sync-*.tar.gz
 !release/SHA256SUMS-*.txt
 !release/release-qualification-*.json
 

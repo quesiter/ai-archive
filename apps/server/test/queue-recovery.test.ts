@@ -55,7 +55,7 @@ describe("queue connection recovery", () => {
     const { getBoss, stopBoss } = await import("../src/services/queue.js");
     await getBoss();
 
-    expect(() => mocks.instances[0]!.emit("error", new Error("failed postgres://user:private-password@db/archive"))).not.toThrow();
+    expect(() => mocks.instances[0]!.emit("error", new Error("failed postgres://user:private-password@db/chatarchive"))).not.toThrow();
     expect(warn).toHaveBeenCalledWith("Queue client error:", "failed [DATABASE_URL]");
     await stopBoss();
   });

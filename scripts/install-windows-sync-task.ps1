@@ -1,5 +1,5 @@
 ﻿param(
-  [string]$TaskName = "AI Archive Local Sync",
+  [string]$TaskName = "ChatArchive Local Sync",
   [string]$RunnerPath = "",
   [string]$AgentPath = ""
 )
@@ -11,15 +11,15 @@ if ([string]::IsNullOrWhiteSpace($RunnerPath)) {
 }
 $RunnerPath = (Resolve-Path -LiteralPath $RunnerPath).Path
 if (-not $AgentPath) {
-  $AgentPath = Join-Path (Split-Path -Parent $RunnerPath) "openclaw-sync.cjs"
+  $AgentPath = Join-Path (Split-Path -Parent $RunnerPath) "local-sync.cjs"
   if (-not (Test-Path -LiteralPath $AgentPath)) { $AgentPath = Join-Path $PSScriptRoot "..\apps\local-sync\dist\index.cjs" }
 }
 $AgentPath = (Resolve-Path -LiteralPath $AgentPath).Path
 
-$configPath = if ([string]::IsNullOrWhiteSpace($env:AI_ARCHIVE_SYNC_CONFIG)) {
-  Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json"
+$configPath = if ([string]::IsNullOrWhiteSpace($env:CHATARCHIVE_SYNC_CONFIG)) {
+  Join-Path $env:USERPROFILE ".config\chatarchive\local-sync.json"
 } else {
-  $env:AI_ARCHIVE_SYNC_CONFIG
+  $env:CHATARCHIVE_SYNC_CONFIG
 }
 
 if (-not (Test-Path -LiteralPath $configPath)) {
@@ -52,7 +52,7 @@ try {
     -Trigger $trigger `
     -Settings $settings `
     -Principal $principal `
-    -Description "Zhiyan Guicang local conversation sync after user logon." `
+    -Description "ChatArchive local conversation sync after user logon." `
     -Force | Out-Null
 
   # Re-registering updates the next action but leaves the previous instance alive.
@@ -90,6 +90,6 @@ try {
   throw
 }
 
-$logDir = Join-Path $env:LOCALAPPDATA "AIArchive\Sync\Logs"
+$logDir = Join-Path $env:LOCALAPPDATA "ChatArchive\Sync\Logs"
 Write-Host "Installed and started scheduled task: $TaskName"
 Write-Host "Logs: $logDir"

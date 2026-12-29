@@ -84,7 +84,7 @@ const bootstrap = await expectOk(
     method: "POST",
     headers: { "content-type": "application/json", origin: base },
     body: JSON.stringify({
-      username: "archive-admin",
+      username: "chatarchive-admin",
       password: "correct horse battery staple",
     }),
   }),
@@ -93,14 +93,14 @@ const loginResponse = await fetch(`${base}/api/v1/auth/login`, {
   method: "POST",
   headers: { "content-type": "application/json", origin: base },
   body: JSON.stringify({
-    username: "archive-admin",
+    username: "chatarchive-admin",
     password: "correct horse battery staple",
     totpCode: currentTotp(bootstrap.secret),
   }),
 });
 await expectOk(loginResponse);
 const cookie = (loginResponse.headers.get("set-cookie") ?? "").match(
-  /archive_session=[^;]+/,
+  /chatarchive_session=[^;]+/,
 )?.[0];
 if (!cookie) throw new Error("Login cookie missing");
 const webHeaders = { "content-type": "application/json", cookie, origin: base };
@@ -282,7 +282,7 @@ const project = await expectOk(
   await fetch(`${base}/api/v1/projects`, {
     method: "POST",
     headers: webHeaders,
-    body: JSON.stringify({ name: "Archive E2E", description: "Project lock test" }),
+    body: JSON.stringify({ name: "ChatArchive E2E", description: "Project lock test" }),
   }),
 );
 await expectOk(
@@ -381,7 +381,7 @@ const mergeTargetProject = await expectOk(
   await fetch(`${base}/api/v1/projects`, {
     method: "POST",
     headers: webHeaders,
-    body: JSON.stringify({ name: "Archive E2E Merged", description: "Merge target" }),
+    body: JSON.stringify({ name: "ChatArchive E2E Merged", description: "Merge target" }),
   }),
 );
 const projectMerge = await expectOk(
@@ -626,7 +626,7 @@ const summary = {
     contextResponse.headers.get("content-disposition")?.includes("PROJECT-CONTEXT.md") &&
     contextMarkdown.includes("## 原始来源"),
   projectExported:
-    projectExportResponse.status === 200 && projectExportMarkdown.includes("Archive E2E"),
+    projectExportResponse.status === 200 && projectExportMarkdown.includes("ChatArchive E2E"),
   projectMerged: detailAfterProjectMerge.projectAssignment?.projectId === mergeTargetProject.id,
   projectArchived: archivedProject.archived === true,
   archivedProjectVisible:
@@ -704,7 +704,7 @@ if (
   !contextResponse.headers.get("content-disposition")?.includes("PROJECT-CONTEXT.md") ||
   !contextMarkdown.includes("## 原始来源") ||
   projectExportResponse.status !== 200 ||
-  !projectExportMarkdown.includes("Archive E2E") ||
+  !projectExportMarkdown.includes("ChatArchive E2E") ||
   detailAfterProjectMerge.projectAssignment?.projectId !== mergeTargetProject.id ||
   archivedProject.archived !== true ||
   projectsWhileArchived.find((item) => item.id === mergeTargetProject.id)

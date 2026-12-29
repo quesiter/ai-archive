@@ -3,8 +3,8 @@ import { useDialogs } from "../dialogs.js";
 import type { ImportJob } from "../api-types.js";
 import { FormEvent, useState } from "react";
 import { useTaskListReload, useTaskRefresh } from "../task-tray.js";
-import { providerLabels } from "@ai-archive/contracts/presentation";
-import type { Provider } from "@ai-archive/contracts";
+import { providerLabels } from "@chatarchive/contracts/presentation";
+import type { Provider } from "@chatarchive/contracts";
 import { api, jsonBody } from "../api.js";
 import { PageEnvelope, useLoad, Loading, Pagination, PageHeader, isActiveStatus, statusLabel, statusClass, stageLabel, formatTaskTime, compactErrorMessage } from "../shared-ui.js";
 

@@ -46,7 +46,7 @@ describe("report response diagnostic storage preparation", () => {
     const content = [
       "本周完成发布。",
       "密钥 sk-diagnosticDemo12345678901234567890",
-      "postgresql://archive:DatabaseDemoSecret@db.example.com/archive",
+      "postgresql://chatarchive:DatabaseDemoSecret@db.example.com/chatarchive",
       "https://demo:BrowserDemoSecret@example.com/private",
       "password=PasswordDemoSecret",
       "192.0.2.50:2288\ndemo/HostDemoSecret123",
@@ -70,7 +70,7 @@ describe("report response diagnostic storage preparation", () => {
 
   it("applies log redaction after the cloud redactor returns", async () => {
     vi.mocked(redactForCloud).mockResolvedValueOnce({
-      text: "云端脱敏后的内容\nBearer LogLayerDemoSecret123\npostgresql://user:LogDatabaseSecret@db/archive",
+      text: "云端脱敏后的内容\nBearer LogLayerDemoSecret123\npostgresql://user:LogDatabaseSecret@db/chatarchive",
       replacements: 1,
     });
     const saved = await prepareReportDiagnostic(diagnostic("原始响应"));
@@ -103,7 +103,7 @@ describe("report response diagnostic storage preparation", () => {
       model: "report-model password=ModelMetadataSecret",
       responseId: "completion api_key=ResponseMetadataSecret",
       requestId: "request token=RequestMetadataSecret",
-      error: "postgresql://user:ErrorDatabaseSecret@db/archive; Bearer ErrorBearerSecret12345",
+      error: "postgresql://user:ErrorDatabaseSecret@db/chatarchive; Bearer ErrorBearerSecret12345",
       status: "request_failed",
     }));
     for (const secret of ["ModelMetadataSecret", "ResponseMetadataSecret", "RequestMetadataSecret", "ErrorDatabaseSecret", "ErrorBearerSecret12345"]) {

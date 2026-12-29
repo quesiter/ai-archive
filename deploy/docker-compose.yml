@@ -1,20 +1,20 @@
-name: ai-conversation-archive
+name: chatarchive
 
 services:
   host-monitor:
-    image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
+    image: ${CHATARCHIVE_IMAGE:-chatarchive:latest}
     build:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
     cgroup: host
-    cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+    cgroup_parent: ${CHATARCHIVE_CGROUP_PARENT:-chatarchive}
     command: ["node", "dist/host-monitor.js"]
     environment:
       HOST_MONITOR_PORT: 9091
       HOST_PROC_ROOT: /host/proc
       HOST_CGROUP_ROOT: /host/cgroup
-      HOST_PROJECT_CGROUP: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+      HOST_PROJECT_CGROUP: ${CHATARCHIVE_CGROUP_PARENT:-chatarchive}
       HOST_SAMPLE_INTERVAL_MS: ${HOST_SAMPLE_INTERVAL_MS:-10000}
       HOST_HISTORY_LIMIT: ${HOST_HISTORY_LIMIT:-27}
       TZ: ${TZ:-Asia/Shanghai}
@@ -40,7 +40,7 @@ services:
   postgres:
     image: ${POSTGRES_IMAGE:-pgvector/pgvector:pg17}
     restart: unless-stopped
-    cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+    cgroup_parent: ${CHATARCHIVE_CGROUP_PARENT:-chatarchive}
     command:
       - postgres
       - -c
@@ -52,16 +52,16 @@ services:
       - -c
       - autovacuum_vacuum_scale_factor=0.05
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-archive}
-      POSTGRES_USER: ${POSTGRES_USER:-archive}
+      POSTGRES_DB: ${POSTGRES_DB:-chatarchive}
+      POSTGRES_USER: ${POSTGRES_USER:-chatarchive}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
-      - ${ARCHIVE_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
+      - ${CHATARCHIVE_DATA_DIR:-./data}/postgres:/var/lib/postgresql/data
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-15432}:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-archive} -d ${POSTGRES_DB:-archive}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-chatarchive} -d ${POSTGRES_DB:-chatarchive}"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -80,13 +80,13 @@ services:
       - SETUID
 
   migrate:
-    image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
+    image: ${CHATARCHIVE_IMAGE:-chatarchive:latest}
     command: ["node", "dist/migrate.js"]
     restart: "no"
     environment:
       NODE_ENV: production
-      DATABASE_URL: postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}
-      ARCHIVE_RUNTIME_DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-}
+      DATABASE_URL: postgres://${POSTGRES_USER:-chatarchive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chatarchive}
+      CHATARCHIVE_RUNTIME_DATABASE_URL: ${CHATARCHIVE_RUNTIME_DATABASE_URL:-}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
       TZ: ${TZ:-Asia/Shanghai}
@@ -102,17 +102,17 @@ services:
       - ALL
 
   app:
-    image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
+    image: ${CHATARCHIVE_IMAGE:-chatarchive:latest}
     build:
       context: ..
       dockerfile: Dockerfile
     restart: unless-stopped
-    cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+    cgroup_parent: ${CHATARCHIVE_CGROUP_PARENT:-chatarchive}
     command: ["node", "dist/index.js"]
     environment:
       NODE_ENV: production
       PORT: 8080
-      DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}}
+      DATABASE_URL: ${CHATARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-chatarchive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chatarchive}}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
       APP_ALTERNATE_ORIGINS: ${APP_ALTERNATE_ORIGINS:-}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
@@ -132,17 +132,17 @@ services:
       COMPONENT_RELEASE_DIR: /app/release
       WINDOWS_SYNC_UPDATE_DIR: /data/windows-sync-updates
       HOST_MONITOR_URL: http://host-monitor:9091
-      ARCHIVE_STORAGE_BUDGET_GB: ${ARCHIVE_STORAGE_BUDGET_GB:-}
+      CHATARCHIVE_STORAGE_BUDGET_GB: ${CHATARCHIVE_STORAGE_BUDGET_GB:-}
       TZ: ${TZ:-Asia/Shanghai}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       WEB_DIST: /app/apps/web/dist
     volumes:
-      - ${ARCHIVE_DATA_DIR:-./data}/imports:/data/imports
-      - ${ARCHIVE_DATA_DIR:-./data}/restores:/data/restores
-      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups:ro
-      - ${ARCHIVE_DATA_DIR:-./data}/windows-sync-updates:/data/windows-sync-updates:ro
+      - ${CHATARCHIVE_DATA_DIR:-./data}/imports:/data/imports
+      - ${CHATARCHIVE_DATA_DIR:-./data}/restores:/data/restores
+      - ${CHATARCHIVE_DATA_DIR:-./data}/backups:/data/backups:ro
+      - ${CHATARCHIVE_DATA_DIR:-./data}/windows-sync-updates:/data/windows-sync-updates:ro
     ports:
-      - "127.0.0.1:${ARCHIVE_PORT:-18080}:8080"
+      - "127.0.0.1:${CHATARCHIVE_PORT:-18080}:8080"
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -161,13 +161,13 @@ services:
       - ALL
 
   worker:
-    image: ${ARCHIVE_IMAGE:-ai-conversation-archive:latest}
+    image: ${CHATARCHIVE_IMAGE:-chatarchive:latest}
     restart: unless-stopped
-    cgroup_parent: ${ARCHIVE_CGROUP_PARENT:-ai-conversation-archive}
+    cgroup_parent: ${CHATARCHIVE_CGROUP_PARENT:-chatarchive}
     command: ["node", "dist/worker.js"]
     environment:
       NODE_ENV: production
-      DATABASE_URL: ${ARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-archive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-archive}}
+      DATABASE_URL: ${CHATARCHIVE_RUNTIME_DATABASE_URL:-postgres://${POSTGRES_USER:-chatarchive}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-chatarchive}}
       APP_ORIGIN: ${APP_ORIGIN:?Set APP_ORIGIN}
       APP_MASTER_KEY: ${APP_MASTER_KEY:?Set APP_MASTER_KEY}
       IMPORT_INBOX: /data/imports/inbox
@@ -182,9 +182,9 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     volumes:
-      - ${ARCHIVE_DATA_DIR:-./data}/imports:/data/imports
-      - ${ARCHIVE_DATA_DIR:-./data}/restores:/data/restores
-      - ${ARCHIVE_DATA_DIR:-./data}/backups:/data/backups
+      - ${CHATARCHIVE_DATA_DIR:-./data}/imports:/data/imports
+      - ${CHATARCHIVE_DATA_DIR:-./data}/restores:/data/restores
+      - ${CHATARCHIVE_DATA_DIR:-./data}/backups:/data/backups
     depends_on:
       app:
         condition: service_healthy

@@ -18,42 +18,42 @@ case "$1" in
   -v) echo v22.0.0; exit 0 ;;
 esac
 shift
-printf 'node' >> "$ARCHIVE_TEST_EVENTS"
-for arg do printf '\t%s' "$arg" >> "$ARCHIVE_TEST_EVENTS"; done
-printf '\n' >> "$ARCHIVE_TEST_EVENTS"
-printf '%s' "$AI_ARCHIVE_SYNC_CONFIG" > "$ARCHIVE_TEST_CONFIG_ENV"
+printf 'node' >> "$CHATARCHIVE_TEST_EVENTS"
+for arg do printf '\t%s' "$arg" >> "$CHATARCHIVE_TEST_EVENTS"; done
+printf '\n' >> "$CHATARCHIVE_TEST_EVENTS"
+printf '%s' "$CHATARCHIVE_SYNC_CONFIG" > "$CHATARCHIVE_TEST_CONFIG_ENV"
 case "$1" in
   pair)
-    if [ "${ARCHIVE_TEST_PAIR_STATUS:-0}" -ne 0 ]; then
+    if [ "${CHATARCHIVE_TEST_PAIR_STATUS:-0}" -ne 0 ]; then
       echo 'Pairing code expired' >&2
-      exit "$ARCHIVE_TEST_PAIR_STATUS"
+      exit "$CHATARCHIVE_TEST_PAIR_STATUS"
     fi
-    mkdir -p "$(dirname "$AI_ARCHIVE_SYNC_CONFIG")"
-    printf '{"paired":true}\n' > "$AI_ARCHIVE_SYNC_CONFIG"
+    mkdir -p "$(dirname "$CHATARCHIVE_SYNC_CONFIG")"
+    printf '{"paired":true}\n' > "$CHATARCHIVE_SYNC_CONFIG"
     ;;
   ensure-claude-root)
-    exit "${ARCHIVE_TEST_PREPARE_STATUS:-0}"
+    exit "${CHATARCHIVE_TEST_PREPARE_STATUS:-0}"
     ;;
   run|rebuild)
-    if [ "${ARCHIVE_TEST_SYNC_STATUS:-0}" -ne 0 ]; then
+    if [ "${CHATARCHIVE_TEST_SYNC_STATUS:-0}" -ne 0 ]; then
       echo 'AuthenticationRevoked: AUTH_REVOKED: device authorization is invalid' >&2
-      exit "$ARCHIVE_TEST_SYNC_STATUS"
+      exit "$CHATARCHIVE_TEST_SYNC_STATUS"
     fi
     ;;
 esac
 '''
 LAUNCHCTL_STUB = r'''#!/bin/sh
-printf 'launchctl' >> "$ARCHIVE_TEST_EVENTS"
-for arg do printf '\t%s' "$arg" >> "$ARCHIVE_TEST_EVENTS"; done
-printf '\n' >> "$ARCHIVE_TEST_EVENTS"
+printf 'launchctl' >> "$CHATARCHIVE_TEST_EVENTS"
+for arg do printf '\t%s' "$arg" >> "$CHATARCHIVE_TEST_EVENTS"; done
+printf '\n' >> "$CHATARCHIVE_TEST_EVENTS"
 case "$1" in
-  print) exit "${ARCHIVE_TEST_JOB_ABSENT:-1}" ;;
-  bootout) exit "${ARCHIVE_TEST_BOOTOUT_STATUS:-0}" ;;
-  bootstrap) exit "${ARCHIVE_TEST_BOOTSTRAP_STATUS:-0}" ;;
+  print) exit "${CHATARCHIVE_TEST_JOB_ABSENT:-1}" ;;
+  bootout) exit "${CHATARCHIVE_TEST_BOOTOUT_STATUS:-0}" ;;
+  bootstrap) exit "${CHATARCHIVE_TEST_BOOTSTRAP_STATUS:-0}" ;;
 esac
 '''
 PLISTBUDDY_STUB = r'''#!/bin/sh
-exec "$ARCHIVE_TEST_PYTHON" "$ARCHIVE_TEST_PLISTBUDDY_HELPER" "$@"
+exec "$CHATARCHIVE_TEST_PYTHON" "$CHATARCHIVE_TEST_PLISTBUDDY_HELPER" "$@"
 '''
 PLISTBUDDY_HELPER = r'''
 from pathlib import Path
@@ -87,11 +87,11 @@ OLD_SAFETY_ARGS = [
 @unittest.skipUnless(BASH, "Bash or Git Bash required")
 class MacOSLauncherTests(unittest.TestCase):
     def run_case(self, command, *, existing=True, loaded=False, input_text="CODE1234\n\n", server=None, pair_status=0, sync_status=0, bootout_status=0, bootstrap_status=0, installed_args=None, installed_bytes=None, safety_env=None):
-        with tempfile.TemporaryDirectory(prefix="archive-macos-launcher-") as folder:
+        with tempfile.TemporaryDirectory(prefix="chatarchive-macos-launcher-") as folder:
             work = Path(folder)
-            launcher = work / "AI-Archive-Sync.command"
-            shutil.copyfile(ROOT / "scripts/AI-Archive-Sync.command", launcher)
-            (work / "openclaw-sync.cjs").touch()
+            launcher = work / "ChatArchive-Sync.command"
+            shutil.copyfile(ROOT / "scripts/ChatArchive-Sync.command", launcher)
+            (work / "local-sync.cjs").touch()
             bin_dir = work / "bin"
             bin_dir.mkdir()
             for name, script in (("node", NODE_STUB), ("launchctl", LAUNCHCTL_STUB), ("PlistBuddy", PLISTBUDDY_STUB)):
@@ -100,11 +100,11 @@ class MacOSLauncherTests(unittest.TestCase):
                 target.chmod(0o755)
             plist_helper = work / "plistbuddy.py"
             plist_helper.write_text(PLISTBUDDY_HELPER, encoding="utf-8")
-            plist_path = work / "Library/LaunchAgents/com.ai-archive.openclaw-sync.plist"
+            plist_path = work / "Library/LaunchAgents/com.chatarchive.local-sync.plist"
             if installed_args is not None:
                 installed_bytes = plistlib.dumps({
-                    "Label": "com.ai-archive.openclaw-sync",
-                    "ProgramArguments": ["/old/node", "/old/openclaw-sync.cjs", "run", *installed_args],
+                    "Label": "com.chatarchive.local-sync",
+                    "ProgramArguments": ["/old/node", "/old/local-sync.cjs", "run", *installed_args],
                     "KeepAlive": True,
                 })
             if installed_bytes is not None:
@@ -115,24 +115,24 @@ class MacOSLauncherTests(unittest.TestCase):
             original = b'{"serverUrl":"https://custom.invalid","codexRoots":["/custom"],"scanSeconds":45}'
             if existing:
                 config.write_bytes(original)
-            env = {key: value for key, value in os.environ.items() if not key.startswith("AI_ARCHIVE_")}
+            env = {key: value for key, value in os.environ.items() if not key.startswith("CHATARCHIVE_")}
             env.update(
                 HOME=work.as_posix(),
                 PATH=bin_dir.as_posix() + (";" if os.name == "nt" else ":") + os.environ["PATH"],
-                AI_ARCHIVE_SYNC_CONFIG=config.as_posix(),
-                ARCHIVE_TEST_EVENTS=(work / "events.txt").as_posix(),
-                ARCHIVE_TEST_CONFIG_ENV=(work / "config-env.txt").as_posix(),
-                ARCHIVE_TEST_JOB_ABSENT="0" if loaded else "1",
-                ARCHIVE_TEST_PAIR_STATUS=str(pair_status),
-                ARCHIVE_TEST_SYNC_STATUS=str(sync_status),
-                ARCHIVE_TEST_BOOTOUT_STATUS=str(bootout_status),
-                ARCHIVE_TEST_BOOTSTRAP_STATUS=str(bootstrap_status),
-                ARCHIVE_TEST_PYTHON=Path(sys.executable).as_posix(),
-                ARCHIVE_TEST_PLISTBUDDY_HELPER=plist_helper.as_posix(),
+                CHATARCHIVE_SYNC_CONFIG=config.as_posix(),
+                CHATARCHIVE_TEST_EVENTS=(work / "events.txt").as_posix(),
+                CHATARCHIVE_TEST_CONFIG_ENV=(work / "config-env.txt").as_posix(),
+                CHATARCHIVE_TEST_JOB_ABSENT="0" if loaded else "1",
+                CHATARCHIVE_TEST_PAIR_STATUS=str(pair_status),
+                CHATARCHIVE_TEST_SYNC_STATUS=str(sync_status),
+                CHATARCHIVE_TEST_BOOTOUT_STATUS=str(bootout_status),
+                CHATARCHIVE_TEST_BOOTSTRAP_STATUS=str(bootstrap_status),
+                CHATARCHIVE_TEST_PYTHON=Path(sys.executable).as_posix(),
+                CHATARCHIVE_TEST_PLISTBUDDY_HELPER=plist_helper.as_posix(),
             )
             env.update(safety_env or {})
             if server is not None:
-                env["AI_ARCHIVE_SERVER"] = server
+                env["CHATARCHIVE_SERVER"] = server
             # Keep LF input on Windows too; native text-mode pipes add CR to
             # read values in the POSIX shell and do not model a macOS terminal.
             result = subprocess.run([BASH, launcher.as_posix(), command], env=env, input=input_text.encode("utf-8"), capture_output=True, timeout=15)
@@ -160,8 +160,8 @@ class MacOSLauncherTests(unittest.TestCase):
         self.assertEqual(self.node_events(), [["node", "pair", "--code", "CODE1234", "--preserve-config"]])
         self.assertEqual(self.config_env, self.expected_config_path)
         self.assertIsNone(self.plist)
-        self.assertIn('AI-Archive-Sync.command" run', result.stdout)
-        self.assertIn('AI-Archive-Sync.command" install', result.stdout)
+        self.assertIn('ChatArchive-Sync.command" run', result.stdout)
+        self.assertIn('ChatArchive-Sync.command" install', result.stdout)
 
     def test_repair_server_changes_only_with_explicit_override(self):
         result = self.run_case("re-pair", server="https://replacement.invalid")
@@ -176,7 +176,7 @@ class MacOSLauncherTests(unittest.TestCase):
         self.assertEqual(actions, [("launchctl", "print"), ("launchctl", "bootout"), ("node", "pair"), ("node", "ensure-claude-root"), ("launchctl", "bootout"), ("launchctl", "bootstrap"), ("launchctl", "enable")])
         self.assertIn("--auth-revoked-exit-success", self.plist["ProgramArguments"])
         self.assertEqual(self.plist["KeepAlive"], {"SuccessfulExit": False})
-        self.assertEqual(self.plist["EnvironmentVariables"]["AI_ARCHIVE_SYNC_CONFIG"], self.expected_config_path)
+        self.assertEqual(self.plist["EnvironmentVariables"]["CHATARCHIVE_SYNC_CONFIG"], self.expected_config_path)
 
     def test_failed_repair_keeps_config_and_job_stopped(self):
         result = self.run_case("pair", loaded=True, pair_status=1)
@@ -196,9 +196,9 @@ class MacOSLauncherTests(unittest.TestCase):
 
     def test_repair_honors_explicit_safety_overrides(self):
         result = self.run_case("pair", loaded=True, installed_args=OLD_SAFETY_ARGS, safety_env={
-            "AI_ARCHIVE_SAFE_RECENT_DAYS": "7", "AI_ARCHIVE_SAFE_MAX_FILES": "20",
-            "AI_ARCHIVE_SAFE_MAX_FILE_MB": "5", "AI_ARCHIVE_SAFE_MAX_MESSAGES": "1000",
-            "AI_ARCHIVE_SYNC_DELAY_MS": "2500",
+            "CHATARCHIVE_SAFE_RECENT_DAYS": "7", "CHATARCHIVE_SAFE_MAX_FILES": "20",
+            "CHATARCHIVE_SAFE_MAX_FILE_MB": "5", "CHATARCHIVE_SAFE_MAX_MESSAGES": "1000",
+            "CHATARCHIVE_SYNC_DELAY_MS": "2500",
         })
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.plist["ProgramArguments"][4:], [
@@ -207,7 +207,7 @@ class MacOSLauncherTests(unittest.TestCase):
         ])
 
     def test_repair_preserves_limits_without_overrides_individually(self):
-        result = self.run_case("pair", loaded=True, installed_args=OLD_SAFETY_ARGS, safety_env={"AI_ARCHIVE_SAFE_MAX_FILES": "25"})
+        result = self.run_case("pair", loaded=True, installed_args=OLD_SAFETY_ARGS, safety_env={"CHATARCHIVE_SAFE_MAX_FILES": "25"})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         expected = OLD_SAFETY_ARGS.copy()
         expected[3] = "25"
@@ -240,7 +240,7 @@ class MacOSLauncherTests(unittest.TestCase):
         for command in ("install", "run", "rebuild", "menu"):
             with self.subTest(command=command):
                 result = self.run_case(command, loaded=True, installed_args=OLD_SAFETY_ARGS,
-                                       input_text="1\n\n", safety_env={"ARCHIVE_TEST_PREPARE_STATUS": "1"})
+                                       input_text="1\n\n", safety_env={"CHATARCHIVE_TEST_PREPARE_STATUS": "1"})
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(self.events, [["node", "ensure-claude-root"]])
                 self.assertEqual(self.plist_bytes, self.original_plist_bytes)
@@ -282,7 +282,7 @@ class MacOSLauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
         self.assertEqual([event[1] for event in self.node_events()], ["ensure-claude-root", "run"])
         self.assertIn("AUTH_REVOKED", result.stderr)
-        self.assertIn('AI-Archive-Sync.command" pair', result.stdout)
+        self.assertIn('ChatArchive-Sync.command" pair', result.stdout)
         self.assertIn("option 5", result.stdout)
         self.assertIn("Press Enter to close", result.stdout)
 

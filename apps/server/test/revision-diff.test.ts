@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { diffRevisionMessages } from "../src/services/revision-diff.js";
 
 function message(ordinal: number, content: string, externalMessageId?: string): CaptureMessage {

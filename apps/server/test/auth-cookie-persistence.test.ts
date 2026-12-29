@@ -21,8 +21,9 @@ describe("persistent authentication cookie", () => {
     app.get("/me", async (request, reply) => requireWebUser(request, reply));
     try {
       for (const url of ["/login", "/me"]) {
-        const response = await app.inject({ url, headers: { cookie: "archive_session=test-token" } });
+        const response = await app.inject({ url, headers: { cookie: "chatarchive_session=test-token" } });
         expect(response.statusCode).toBe(200);
+        expect(response.headers["set-cookie"]).toContain("chatarchive_session=test-token");
         expect(response.headers["set-cookie"]).toContain("Max-Age=7776000");
         expect(response.headers["set-cookie"]).toContain("HttpOnly");
         expect(response.headers["set-cookie"]).toContain("SameSite=Lax");
@@ -49,7 +50,7 @@ describe("read-only archive tokens", () => {
       app.get(url, async (request,reply) => requireWebUser(request,reply));
     }
     app.post("/api/v1/search/rebuild", async (request,reply) => requireWebUser(request,reply));
-    const headers = { authorization:"Bearer archive_ro_sample", cookie:"archive_session=valid" };
+    const headers = { authorization:"Bearer chatarchive_ro_sample", cookie:"chatarchive_session=valid" };
     try {
       expect((await app.inject({url:"/api/v1/conversations",headers})).json()).toEqual({id:"owner",username:"reader",displayName:null,role:"member"});
       for (const url of ["/api/v1/tasks","/api/v1/access-tokens"]) {

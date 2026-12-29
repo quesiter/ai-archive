@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 import { buildArchiveReadModel } from "../src/services/archive-read-models.js";
 import { sourceReviewBodyHash } from "../src/services/source-review.js";
 

@@ -1,4 +1,4 @@
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 
 /** Repair exact mixed-ID copies corroborated by adjacency or parallel ordered runs.
  * Anonymous repeats and distinct stable IDs are never globally deduplicated. */

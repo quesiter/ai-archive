@@ -94,7 +94,7 @@ describe("segment and virtual-list behavior", () => {
       <div ${unit("user")}><div data-chatgpt-selection-message-id="new-user-id"><div data-markdown-text-style="user-message">Question</div></div></div>
       <div ${unit("assistant")} data-chatgpt-search-message-ids="new-answer-id new-answer-id"><div><div class="group flex min-w-0 flex-col" data-chatgpt-selection-conversation-id="session" data-chatgpt-selection-message-id="new-answer-id"><div data-selected-text-overlay-target="_r_kj_" data-markdown-text-style="assistant-message" class="MarkdownRoot-rZKhxa"><p class="Paragraph-kKnbIo" data-markdown-han-text="true">Answer</p><ol><li>First step</li></ol></div><button>Copy</button></div></div></div>
       <div data-composer-body><div role="textbox" class="ProseMirror"><p data-empty-paragraph="true" data-placeholder="询问 ChatGPT">Draft</p><div data-chatgpt-selection-message-id="draft">Unsaved draft</div></div></div>
-      <div id="ai-archive-floating-indicator"><div data-chatgpt-selection-message-id="status">Sync status</div></div>
+      <div id="chatarchive-floating-indicator"><div data-chatgpt-selection-message-id="status">Sync status</div></div>
     </main>`;
     const runtime = createAdapterRuntime(adapterDefinitions[0]!);
     expect(document.querySelectorAll('[data-message-author-role], [data-message-id], [data-testid^="conversation-turn-"], .markdown')).toHaveLength(0);
@@ -162,7 +162,7 @@ describe("segment and virtual-list behavior", () => {
       <article ${attribute}="conversation-turn-8"><h5 class="sr-only">你说：</h5><div>Follow-up question</div></article>
       <article ${attribute}="conversation-turn-9"><h6 class="sr-only">ChatGPT 说：</h6><div class="markdown"><p>New answer</p></div></article>
       <article ${attribute}="conversation-turn-10" data-turn="tool"><p>Internal tool</p></article>
-      <div id="ai-archive-floating-indicator"><article ${attribute}="conversation-turn-11"><h6 class="sr-only">ChatGPT said:</h6>Sync status</article></div>
+      <div id="chatarchive-floating-indicator"><article ${attribute}="conversation-turn-11"><h6 class="sr-only">ChatGPT said:</h6>Sync status</article></div>
     </main>`;
     const messages = createAdapterRuntime(adapterDefinitions[0]!).extractVisibleMessages();
     expect(messages.map((message) => message.role)).toEqual(["assistant", "user", "assistant"]);
@@ -625,14 +625,14 @@ describe("segment and virtual-list behavior", () => {
       <main data-conversation-id="chatgpt-light-session">
         <article data-message-author-role="user" data-message-id="u1">Question</article>
         <article data-message-author-role="assistant" data-message-id="a1">Answer</article>
-        <div id="ai-archive-floating-indicator">
+        <div id="chatarchive-floating-indicator">
           <article data-message-author-role="assistant" data-message-id="noise">Syncing</article>
         </div>
       </main>`;
     const definition = adapterDefinitions.find((item) => item.provider === "chatgpt")!;
     const runtime = createAdapterRuntime(definition);
     const first = await lightweightConversationFingerprint(runtime);
-    document.querySelector("#ai-archive-floating-indicator")!.textContent = "Complete";
+    document.querySelector("#chatarchive-floating-indicator")!.textContent = "Complete";
     const second = await lightweightConversationFingerprint(runtime);
 
     expect(first?.messageCount).toBe(2);

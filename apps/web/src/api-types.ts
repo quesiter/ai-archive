@@ -1,4 +1,4 @@
-import type { CaptureMode, CaptureTriggerReason, MessageRole, SegmentType, Provider } from "@ai-archive/contracts";
+import type { CaptureMode, CaptureTriggerReason, MessageRole, SegmentType, Provider } from "@chatarchive/contracts";
 import type { ConversationArchiveReviewSummary } from "./conversation-archive.js";
 import type { ChildConversation, RelatedConversation } from "./conversation-lineage.js";
 
@@ -99,7 +99,7 @@ export interface Device {
 }
 export interface DeviceComponent {
   id: string; name: string; platform: string; description: string; available: boolean;
-  version?: string | null; sizeBytes?: number | null; archiveType?: string; downloadUrl?: string | null;
+  version?: string | null; sizeBytes?: number | null; archiveType?: string; downloadUrl?: string | null; sha256?: string;
 }
 export interface AdapterHealth {
   provider: Provider; adapterVersion: string; selectorZeroHits?: number; lastFailureCode?: string | null; outboxCount?: number; lastHeartbeatAt?: string | null;

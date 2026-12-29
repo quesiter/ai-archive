@@ -11,8 +11,8 @@ import tempfile
 
 
 PERIODS = {"daily": 7, "weekly": 4, "monthly": 12, "pre-upgrade": None}
-DUMP = re.compile(r"archive_\d{4}-\d{2}-\d{2}_\d{6}\.dump")
-DAILY_DUMP = re.compile(r"archive_\d{4}-\d{2}-\d{2}_\d{6}(?:-facts)?\.dump")
+DUMP = re.compile(r"chatarchive_\d{4}-\d{2}-\d{2}_\d{6}\.dump")
+DAILY_DUMP = re.compile(r"chatarchive_\d{4}-\d{2}-\d{2}_\d{6}(?:-facts)?\.dump")
 RELEASE_DUMP = re.compile(r"\d{8}-[a-zA-Z0-9_-]{1,80}\.dump")
 
 

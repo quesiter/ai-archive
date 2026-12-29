@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { CaptureSnapshotV1Schema } from "@ai-archive/contracts";
+import { CaptureSnapshotV1Schema } from "@chatarchive/contracts";
 import { adapterDefinitions } from "../lib/adapters/definitions";
 import { createAdapterRuntime } from "../lib/adapters/runtime";
 import { mergeVisible, scanConversation } from "../lib/scanner";

@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { gunzipSync } from "node:zlib";
-import { CapturePayloadV1Schema, type CapturePayloadV1 } from "@ai-archive/contracts";
+import { CapturePayloadV1Schema, type CapturePayloadV1 } from "@chatarchive/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { captureMessageFingerprint, parseCodexJsonl } from "../src/parser.js";
 import { captureIdempotencyKey } from "../src/sync-runtime.js";
@@ -27,7 +27,7 @@ afterEach(async () => {
 });
 
 async function fixture(input: { child?: boolean; legacyHash?: boolean; trustedBase?: boolean; history?: boolean; receipt?: "old" | "partial" } = {}) {
-  const directory = await mkdtemp(join(tmpdir(), "ai-archive-lineage-test-"));
+  const directory = await mkdtemp(join(tmpdir(), "chatarchive-lineage-test-"));
   temporaryDirectories.push(directory);
   const root = join(directory, "codex");
   const path = join(root, "sessions", "child.jsonl").replace(/\\/g, "/");
@@ -61,7 +61,7 @@ async function fixture(input: { child?: boolean; legacyHash?: boolean; trustedBa
   const snapshot = parseCodexJsonl({ path, content });
   const metadata = await stat(path);
   const hash = createHash("sha256").update(content).digest("hex");
-  const statePath = join(directory, "openclaw-sync-state.json");
+  const statePath = join(directory, "local-sync-state.json");
   await writeFile(statePath, JSON.stringify({
     files: {
       [path]: input.legacyHash ? hash : {
@@ -130,7 +130,7 @@ async function fixture(input: { child?: boolean; legacyHash?: boolean; trustedBa
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Missing test server port");
-  const configPath = join(directory, "openclaw-sync.json");
+  const configPath = join(directory, "local-sync.json");
   await writeFile(configPath, JSON.stringify({
     serverUrl: `http://127.0.0.1:${address.port}`,
     deviceId: "22222222-2222-4222-8222-222222222222",
@@ -150,7 +150,7 @@ async function fixture(input: { child?: boolean; legacyHash?: boolean; trustedBa
         "--import", loader, cliPath, "rebuild", "--recent-days", days, "--max-files", "0", "--delay-ms", "0",
       ], {
         cwd: directory,
-        env: { ...process.env, AI_ARCHIVE_SYNC_CONFIG: configPath, AI_ARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
+        env: { ...process.env, CHATARCHIVE_SYNC_CONFIG: configPath, CHATARCHIVE_ANTIGRAVITY_ROOT: "", HOME: directory, USERPROFILE: directory, PATH: directory },
         timeout: 20_000,
       });
       expect(result.stderr).not.toContain("sync failed");

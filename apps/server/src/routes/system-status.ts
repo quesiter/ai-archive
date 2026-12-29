@@ -106,8 +106,8 @@ export async function systemStatusRoutes(app: FastifyInstance): Promise<void> {
       archiveStorageStatus(),
     ]);
     const storageUsedBytes = database.sizeBytes + storage.allFiles.bytes;
-    const storageBudgetBytes = config.ARCHIVE_STORAGE_BUDGET_GB
-      ? Math.round(config.ARCHIVE_STORAGE_BUDGET_GB * 1024 ** 3)
+    const storageBudgetBytes = config.CHATARCHIVE_STORAGE_BUDGET_GB
+      ? Math.round(config.CHATARCHIVE_STORAGE_BUDGET_GB * 1024 ** 3)
       : null;
     const storagePercent = storageBudgetBytes
       ? Math.min(100, Math.round((storageUsedBytes / storageBudgetBytes) * 1_000) / 10)

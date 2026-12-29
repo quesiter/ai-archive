@@ -1,4 +1,4 @@
-import type { CaptureMessage, MessageSegment } from "@ai-archive/contracts";
+import type { CaptureMessage, MessageSegment } from "@chatarchive/contracts";
 
 const MAPBOX_ATTRIBUTION = "https://www.mapbox.com/";
 const MAP_GESTURE_LABELS = ["Use two fingers to move the map", "长按 Ctrl 以缩放"] as const;

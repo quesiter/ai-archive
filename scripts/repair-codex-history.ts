@@ -5,7 +5,7 @@ import { scanCodexHistoryLineage, uploadCodexHistoryLineage } from "../apps/loca
 
 async function main() {
   const args = process.argv.slice(2);
-  const configPath = process.env.AI_ARCHIVE_SYNC_CONFIG || join(homedir(), ".config", "ai-archive", "openclaw-sync.json");
+  const configPath = process.env.CHATARCHIVE_SYNC_CONFIG || join(homedir(), ".config", "chatarchive", "local-sync.json");
   let config: Record<string, unknown>;
   try {
     config = JSON.parse((await readFile(configPath, "utf8")).replace(/^\uFEFF/, "")) as Record<string, unknown>;
@@ -14,11 +14,11 @@ async function main() {
   }
   if (!config || typeof config !== "object") throw new Error("Existing pairing configuration is invalid.");
   if (typeof config.serverUrl !== "string" || typeof config.deviceToken !== "string" || config.deviceToken.length < 20) {
-    throw new Error("Existing pairing configuration is invalid. Pair this computer in the archive device page first.");
+    throw new Error("Existing pairing configuration is invalid. Pair this computer on the ChatArchive Devices page first.");
   }
   const url = new URL(config.serverUrl);
   if (url.protocol !== "https:" && !(url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) {
-    throw new Error("The archive server must use HTTPS.");
+    throw new Error("The ChatArchive server must use HTTPS.");
   }
   if (!Array.isArray(config.codexRoots) || !config.codexRoots.length || config.codexRoots.some((root) => typeof root !== "string" || !root.trim())) {
     throw new Error("No Codex history directories are configured for this computer.");

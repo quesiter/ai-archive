@@ -10,12 +10,15 @@ let changed: (value: Record<string, unknown>, area: string) => void;
 let fetchMock: ReturnType<typeof vi.fn>;
 let create: ReturnType<typeof vi.fn>;
 beforeEach(() => {
-  auth = { deviceToken: "test-device-token", serverUrl: "https://archive.example" };
+  auth = { deviceToken: "test-device-token", serverUrl: "https://chatarchive.example.com" };
   fetchMock=vi.fn(async () => new Response("{}", { status: 200 })); create=vi.fn();
   vi.stubGlobal("fetch",fetchMock);
-  vi.stubGlobal("__ARCHIVE_SERVER_ORIGIN__", "https://archive.example");
+  vi.stubGlobal("__CHATARCHIVE_SERVER_ORIGIN__", "https://chatarchive.example.com");
   vi.stubGlobal("browser", {
-    runtime: { getManifest: () => ({ version: "2.4.88" }), getPlatformInfo: async () => ({ os: "win" }) },
+    runtime: {
+      getManifest: () => ({ version: "2.4.88", optional_host_permissions: ["https://chatarchive.example.com/*"] }),
+      getPlatformInfo: async () => ({ os: "win" }),
+    },
     permissions: { contains: vi.fn(async () => true) },
     storage: { local: { get: async () => auth }, onChanged: { addListener: (fn: typeof changed) => { changed=fn; } } },
     alarms: { get: vi.fn(async () => undefined), create, onAlarm: { addListener: (fn: typeof alarm) => { alarm=fn; } } },
@@ -27,7 +30,7 @@ it("reports the actual manifest version without inferring it from a site adapter
   startDeviceHeartbeat();await yieldIO();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url,options]=fetchMock.mock.calls[0]!;
-  expect(url).toBe("https://archive.example/api/v1/devices/heartbeat");
+  expect(url).toBe("https://chatarchive.example.com/api/v1/devices/heartbeat");
   const body = JSON.parse(options.body);
   expect(body).toMatchObject({ clientVersion: "V2.4.88", os: "Chrome/win", trackedFiles: 0, skippedFiles: 0, outboxCount: 7 });
   expect(body.adapters).toEqual(adapterDefinitions.map(({ provider, version }) => ({
@@ -41,8 +44,15 @@ it("does not send a token before pairing or across a configured-server change", 
   auth={deviceToken:"test-device-token",serverUrl:"https://old.example"};
   startDeviceHeartbeat();await yieldIO();expect(fetchMock).not.toHaveBeenCalled();
   auth={};changed({deviceToken:{}},"local");await yieldIO();expect(fetchMock).not.toHaveBeenCalled();
-  auth={deviceToken:"new-token",serverUrl:"https://archive.example"};
+  auth={deviceToken:"new-token",serverUrl:"https://chatarchive.example.com"};
   changed({deviceToken:{}},"local");await yieldIO();expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("never infers an upload server from optional host permissions", async () => {
+  vi.stubGlobal("__CHATARCHIVE_SERVER_ORIGIN__", undefined);
+  startDeviceHeartbeat();
+  await yieldIO();
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it("preserves an existing wake-up alarm and coalesces concurrent reports", async () => {

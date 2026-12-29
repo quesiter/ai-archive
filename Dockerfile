@@ -20,10 +20,10 @@ COPY docs docs
 COPY apps/server apps/server
 COPY apps/web apps/web
 COPY release release
-RUN pnpm --filter @ai-archive/contracts build \
-  && pnpm --filter @ai-archive/web build \
-  && pnpm --filter @ai-archive/server build \
-  && pnpm --filter @ai-archive/server deploy --prod --legacy /prod/server
+RUN pnpm --filter @chatarchive/contracts build \
+  && pnpm --filter @chatarchive/web build \
+  && pnpm --filter @chatarchive/server build \
+  && pnpm --filter @chatarchive/server deploy --prod --legacy /prod/server
 
 FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production

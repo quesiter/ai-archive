@@ -1,12 +1,13 @@
-import { providerLabels } from "@ai-archive/contracts/presentation";
+import { providerLabels } from "@chatarchive/contracts/presentation";
 import { captureOrigins } from "../../lib/adapters/definitions";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { CleanupAction } from "../../lib/CleanupAction";
-import { isSourceCleanupBuild, sourceCleanupName, supportsSourceCleanup } from "../../lib/edition";
-import type {
-  CaptureUiState,
-  ExtensionMessage,
-  ExtensionSettings,
+import { extensionName, isSourceCleanupBuild, sourceCleanupName, supportsSourceCleanup } from "../../lib/edition";
+import {
+  READ_ONLY_TOKEN_PREFIX,
+  type CaptureUiState,
+  type ExtensionMessage,
+  type ExtensionSettings,
 } from "../../lib/messages";
 import { activeTabState, PAGE_RECONNECT_MESSAGE, type CurrentTabState } from "../../lib/current-tab";
 import {
@@ -88,6 +89,10 @@ export default function App() {
     event.preventDefault();
     if (savingToken || tokenDraft === undefined) return;
     const readOnlyToken = tokenDraft.trim();
+    if (readOnlyToken && !readOnlyToken.startsWith(READ_ONLY_TOKEN_PREFIX)) {
+      setMessage(`请输入以 ${READ_ONLY_TOKEN_PREFIX} 开头的只读召回密钥。`);
+      return;
+    }
     setSavingToken(true);
     try {
       if (readOnlyToken) await browser.storage.local.set({ readOnlyToken });
@@ -240,7 +245,7 @@ export default function App() {
 
   return (
     <main>
-      <header><img className="logo" src="/icon/128.png" width="39" height="39" alt="" /><div><h1>{isSourceCleanupBuild ? sourceCleanupName : "知言归藏"}</h1><small>V{browser.runtime.getManifest().version}</small></div></header>
+      <header><img className="logo" src="/icon/128.png" width="39" height="39" alt="" /><div><h1>{isSourceCleanupBuild ? sourceCleanupName : extensionName}</h1><small>V{browser.runtime.getManifest().version}</small></div></header>
       {loadError && <p className="message" role="alert">{loadError}<button type="button" className="link" onClick={() => void reload()}>重新读取</button></p>}
       <div role="status">{message && <p className="message">{message}</p>}</div>
       {!ready ? (!loadError && <p>正在读取扩展状态…</p>) : !settings.deviceToken ? (
@@ -287,7 +292,7 @@ export default function App() {
             <form className="token-form" onSubmit={event => void saveReadOnlyToken(event)}>
               <input
                 type="password"
-                placeholder="archive_ro_..."
+                placeholder={`${READ_ONLY_TOKEN_PREFIX}...`}
                 aria-labelledby="token-label"
                 value={tokenInput}
                 disabled={savingToken}

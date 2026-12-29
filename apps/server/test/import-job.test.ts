@@ -59,7 +59,7 @@ let previousImportInbox: string | undefined;
 
 beforeEach(async () => {
   vi.resetModules();
-  inbox = await mkdtemp(join(tmpdir(), "ai-archive-import-inbox-"));
+  inbox = await mkdtemp(join(tmpdir(), "chatarchive-import-inbox-"));
   previousImportInbox = process.env.IMPORT_INBOX;
   process.env.IMPORT_INBOX = inbox;
   mocks.recoverResults = [];

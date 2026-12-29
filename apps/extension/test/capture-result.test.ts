@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { fullCaptureResult } from "../lib/capture-result";
 
 const snapshot = {

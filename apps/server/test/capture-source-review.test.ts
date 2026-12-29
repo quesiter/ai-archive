@@ -1,5 +1,5 @@
 import { legacyContentIntegrityHash } from "../src/services/capture-hashes.js";
-import type { CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { captureRuns, conversationRevisions, conversations, messages, type MergeEvidence, type SourceReview } from "../src/schema.js";
 import { consolidateConversationRevisions, contentIntegrityHash, ingestCapture } from "../src/services/capture.js";

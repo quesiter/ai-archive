@@ -1,4 +1,4 @@
-import type { CaptureDeltaV1, CaptureMessage, CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureDeltaV1, CaptureMessage, CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/db.js", () => ({ db: {} }));
@@ -91,10 +91,10 @@ describe("incremental capture validation", () => {
 
   it("keeps a metadata-only source directory outside the stored message and revision identity", async () => {
     const { mergedSnapshotFromDelta, revisionIdentityHash, snapshotHash, captureRequestHash } = await import("../src/services/capture.js");
-    const update = delta({ workingDirectory: "F:\\AI_IDE\\chrome_ai", appendedMessages: [] });
+    const update = delta({ workingDirectory: "F:\\AI_IDE\\ChatArchive", appendedMessages: [] });
     const snapshot = mergedSnapshotFromDelta({ delta: update, baseRevision: baseRevision as never, baseMessages });
     const { workingDirectory, ...withoutDirectory } = snapshot;
-    expect(workingDirectory).toBe("F:\\AI_IDE\\chrome_ai");
+    expect(workingDirectory).toBe("F:\\AI_IDE\\ChatArchive");
     expect(snapshot.messages).toEqual(baseMessages);
     expect(snapshotHash(snapshot)).toBe(snapshotHash(withoutDirectory));
     expect(revisionIdentityHash(snapshot)).toBe(revisionIdentityHash(withoutDirectory));
@@ -103,11 +103,11 @@ describe("incremental capture validation", () => {
 
   it("drops source-directory identity when storage redaction changes its text", async () => {
     const { sanitizeCapturePayloadForStorage } = await import("../src/services/capture.js");
-    const redacted = sanitizeCapturePayloadForStorage(delta({ workingDirectory: "/private/chrome_ai" }), [
-      { pattern: /chrome_ai/g, replacement: "[REDACTED]" },
+    const redacted = sanitizeCapturePayloadForStorage(delta({ workingDirectory: "/private/ChatArchive" }), [
+      { pattern: /ChatArchive/g, replacement: "[REDACTED]" },
     ]);
     expect(redacted.workingDirectory).toBeUndefined();
-    expect(sanitizeCapturePayloadForStorage(delta({ workingDirectory: "/repo/chrome_ai" })).workingDirectory).toBe("/repo/chrome_ai");
+    expect(sanitizeCapturePayloadForStorage(delta({ workingDirectory: "/repo/ChatArchive" })).workingDirectory).toBe("/repo/ChatArchive");
   });
 
   it("keeps current idempotency strict but bypasses unverifiable legacy hashes", async () => {

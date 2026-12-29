@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { repairAnonymousDuplicates } from "../src/services/anonymous-duplicate-repair.js";
-import type { CaptureMessage } from "@ai-archive/contracts";
+import type { CaptureMessage } from "@chatarchive/contracts";
 const message = (ordinal: number, id?: string, text = "Question"): CaptureMessage => ({ ordinal, role: "user", ...(id ? { externalMessageId: id } : {}), segments: [{ type: "text", content: text }] });
 describe("confirmed anonymous duplicate correction", () => {
   it.each([false, true])("keeps the identified observation in either order (%s)", (reverse) => {

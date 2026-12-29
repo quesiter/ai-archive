@@ -8,7 +8,7 @@ import {
   PairingClaimSchema,
   WINDOWS_SYNC_UPDATE_PATH,
   WindowsSyncVersion,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { z } from "zod";
 import { db } from "../db.js";
 import { errorMessage, requireDevice, requireWebUser } from "../http.js";
@@ -21,6 +21,7 @@ import { writeOperationLog } from "../services/operation-log.js";
 import { readCodexReview, readWindowsSyncUpdate } from "../services/windows-sync-update.js";
 import {
   discoverDeviceComponents,
+  openDesktopInstaller,
   publicDeviceComponent,
   resolveDeviceComponent,
 } from "../services/device-components.js";
@@ -124,7 +125,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       skippedFiles: input.skippedFiles,
       lastSeenAt: new Date(),
     }).where(eq(devices.id, device.id));
-    if (device.kind === "openclaw_sync" && input.codexReview) {
+    if (device.kind === "local_sync" && input.codexReview) {
       const { processed, total, verified, skipped } = input.codexReview;
       await writeOperationLog({
         scope: "capture", entityType: "device", entityId: device.id, status: processed < total ? "partial" : "complete",
@@ -132,7 +133,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
         metadata: input.codexReview,
       });
     }
-    if (device.kind === "openclaw_sync" && input.codexFiles) {
+    if (device.kind === "local_sync" && input.codexFiles) {
       const { checked, verified, skipped, pending } = input.codexFiles;
       if (verified || skipped || pending || checked > 1) await writeOperationLog({
         scope: "capture", entityType: "device", entityId: device.id, status: pending ? "partial" : "complete",
@@ -147,7 +148,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
     reply.header("Cache-Control", "private, no-store");
     const device = await requireDevice(request, reply);
     if (!device) return;
-    if (device.kind !== "openclaw_sync" || !device.userId) return reply.code(403).send();
+    if (device.kind !== "local_sync" || !device.userId) return reply.code(403).send();
     const review = await readCodexReview(device.id);
     if (!review) return reply.code(204).send();
     return reply.type("application/json").send(review);
@@ -157,7 +158,7 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
     reply.header("Cache-Control", "private, no-store");
     const device = await requireDevice(request, reply);
     if (!device) return;
-    if (device.kind !== "openclaw_sync") return reply.code(403).send({ error: "Local sync device required" });
+    if (device.kind !== "local_sync") return reply.code(403).send({ error: "Local sync device required" });
     const query = z.object({ current: WindowsSyncVersion }).safeParse(request.query);
     if (!query.success) return reply.code(400).send({ error: "Invalid sync version" });
     const update = await readWindowsSyncUpdate(query.data.current);
@@ -177,10 +178,16 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
       const user = await requireWebUser(request, reply);
       if (!user) return;
       const { componentId } = z
-        .object({ componentId: z.enum(["chrome", "windows", "macos"]) })
+        .object({ componentId: z.enum(["desktop", "chrome", "windows", "macos"]) })
         .parse(request.params);
       const component = await resolveDeviceComponent(componentId);
       if (!component?.absolutePath || !component.filename) {
+        return reply.code(404).send({ error: "Device component is not available" });
+      }
+      const installer = component.sha256
+        ? await openDesktopInstaller(component.absolutePath, component.sha256).catch(() => null)
+        : null;
+      if (component.id === "desktop" && !installer) {
         return reply.code(404).send({ error: "Device component is not available" });
       }
       await writeOperationLog({
@@ -193,23 +200,27 @@ export async function deviceRoutes(app: FastifyInstance): Promise<void> {
           filename: component.filename,
           version: component.version,
           sizeBytes: component.sizeBytes,
+          ...(component.sha256 ? { sha256: component.sha256 } : {}),
           userId: user.id,
         },
+      }).catch((error) => {
+        installer?.destroy();
+        throw error;
       });
       reply
-        .header(
-          "Content-Type",
-          component.archiveType === "zip"
-            ? "application/zip"
-            : "application/gzip",
-        )
+        .header("Content-Type", {
+          exe: "application/octet-stream",
+          zip: "application/zip",
+          "tar.gz": "application/gzip",
+        }[component.archiveType])
+        .header("X-Content-Type-Options", "nosniff")
         .header(
           "Content-Disposition",
           `attachment; filename*=UTF-8''${encodeURIComponent(component.filename)}`,
         )
         .header("Content-Length", String(component.sizeBytes ?? 0))
         .header("Cache-Control", "private, no-store");
-      return reply.send(createReadStream(component.absolutePath));
+      return reply.send(installer ?? createReadStream(component.absolutePath));
     },
   );
 

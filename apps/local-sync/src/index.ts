@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import { writeSyncStatus, statusPagePath } from "./sync-status.js";
+import { nativeTitle, recentConversations } from "./recent-conversations.js";
 import { supervisedWindowsUpdate, WINDOWS_SYNC_RESTART_CODE } from "./windows-sync-update.js";
 import {
   defaultMcpBridgeConfigPath,
   saveMcpBridgeConfig,
 } from "./mcp-client.js";
-import { ARCHIVE_REPLY_LANGUAGE, runMcpStdioServer } from "./mcp-server.js";
+import { CHATARCHIVE_REPLY_LANGUAGE, runMcpStdioServer } from "./mcp-server.js";
 import { exportWikiToDirectory } from "./wiki-export.js";
 import { connectLocalAiClients, runQueryCommand } from "./ai-connect.js";
 import { atomicJson, pruneMissingFiles, SyncStateStore } from "./sync-state.js";
@@ -16,7 +17,6 @@ import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { homedir, platform, release } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { existsSync } from "node:fs";
 import { gzip } from "node:zlib";
 import fg from "fast-glob";
 import { readTranscript } from "./transcript-reader.js";
@@ -31,12 +31,13 @@ import { z } from "zod";
 import { uploadAttachments } from "./attachments.js";
 import { ATTACHMENT_FORMAT_VERSION, createAttachmentUploader, sixMonthsAgo, type AttachmentProgress } from "./codex-attachments.js";
 import { createCodexReview, type ReviewCursor } from "./codex-file-review.js";
-import { archiveOrigins, archiveServerOrigin, fetchArchive } from "@ai-archive/contracts";
+import { archiveOrigins, availableChatArchiveOrigin, CHATARCHIVE_DIRECT_ORIGIN,
+  CHATARCHIVE_RELAY_ORIGIN, fetchArchive } from "@chatarchive/contracts";
 import type {
   CaptureDeltaV1,
   CapturePayloadV1,
   CaptureSnapshotV1,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import {
   captureMessageFingerprint,
   CLAUDE_CODE_ADAPTER_VERSION,
@@ -60,20 +61,9 @@ import {
 } from "./sync-runtime.js";
 
 const gzipAsync = promisify(gzip);
-const defaultConfigDir = join(homedir(), ".config", "ai-archive");
-const preferredConfigPath = join(defaultConfigDir, "local-sync.json");
-const legacyConfigPath = join(defaultConfigDir, "openclaw-sync.json");
 const configPath =
-  process.env.AI_ARCHIVE_SYNC_CONFIG ??
-  (!existsSync(preferredConfigPath) && existsSync(legacyConfigPath)
-    ? legacyConfigPath
-    : preferredConfigPath);
-const preferredStatePath = join(dirname(configPath), "local-sync-state.json");
-const legacyStatePath = join(dirname(configPath), "openclaw-sync-state.json");
-const statePath =
-  !existsSync(preferredStatePath) && existsSync(legacyStatePath)
-    ? legacyStatePath
-    : preferredStatePath;
+  process.env.CHATARCHIVE_SYNC_CONFIG ?? join(homedir(), ".config", "chatarchive", "local-sync.json");
+const statePath = join(dirname(configPath), "local-sync-state.json");
 const stateStore = new SyncStateStore<string | LocalFileState>(statePath);
 let lastSafetyFilterNotice = "";
 let lastOpenClawSourceNotice = "";
@@ -85,7 +75,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.8.9";
+const SYNC_AGENT_VERSION = "V2.9.0";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -109,7 +99,7 @@ const ConfigSchema = z.object({
         (url.protocol === "http:" &&
           ["localhost", "127.0.0.1", "::1"].includes(url.hostname))
       );
-    }, "Remote archive servers must use HTTPS"),
+    }, "Remote ChatArchive servers must use HTTPS"),
   deviceId: z.string().uuid(),
   deviceToken: z.string().min(20),
   openClawRoot: z.string().default(join(homedir(), ".openclaw")),
@@ -142,6 +132,8 @@ interface LocalFileState {
   fullFileHash?: string | undefined;
   sessionId?: string | undefined;
   title?: string | undefined;
+  nativeTitle?: string | undefined;
+  syncedDeviceId?: string | undefined;
   revisionId?: string | undefined;
   conversationId?: string | undefined;
   attachments?: AttachmentProgress | undefined;
@@ -160,6 +152,7 @@ interface LocalFileState {
 }
 
 interface SyncState {
+  legacyDesktopDeviceId?: string;
   codexReview?: ReviewCursor;
   files: Record<string, string | LocalFileState>;
   codexHistoryLineageVersion?: number;
@@ -188,7 +181,7 @@ async function presentRoots(paths: string[]) {
 }
 
 async function defaultClaudeCodeRoots(): Promise<string[]> {
-  const explicit = process.env.AI_ARCHIVE_CLAUDE_CODE_ROOT;
+  const explicit = process.env.CHATARCHIVE_CLAUDE_CODE_ROOT;
   if (explicit) return [resolve(explicit)];
   const configDir = process.env.CLAUDE_CONFIG_DIR;
   if (configDir) return [resolve(configDir, "projects")];
@@ -208,19 +201,24 @@ async function ensureClaudeCodeRoots(): Promise<void> {
 async function loadConfig(): Promise<SyncConfig> {
   const raw = parseJsonText(await readFile(configPath, "utf8")) as Record<string, unknown>;
   const config = ConfigSchema.parse(raw);
-  const claudeRoot = process.env.AI_ARCHIVE_CLAUDE_CODE_ROOT;
+  if (process.env.CHATARCHIVE_DESKTOP === "1") {
+    // Only the two endpoints of the managed service share device credentials.
+    if (!isDesktopOrigin(config.serverUrl)) throw new Error("Unsupported desktop sync profile");
+    config.serverUrl = CHATARCHIVE_DIRECT_ORIGIN;
+  }
+  const claudeRoot = process.env.CHATARCHIVE_CLAUDE_CODE_ROOT;
   if (claudeRoot && !config.claudeCodeRoots.includes(claudeRoot)) config.claudeCodeRoots.push(claudeRoot);
   // A Claude installation also contains prompt history and diagnostics. Its
   // transcript root is projects/. Explicit directories of exported files still work.
   config.claudeCodeRoots = [...new Set(config.claudeCodeRoots.map(root =>
     basename(resolve(root)) === ".claude" || resolve(root) === resolve(homedir(), ".config", "claude")
       ? resolve(root, "projects") : resolve(root)))];
-  const grokRoot = process.env.AI_ARCHIVE_GROK_BUILD_ROOT;
+  const grokRoot = process.env.CHATARCHIVE_GROK_BUILD_ROOT;
   if (grokRoot && !config.grokBuildRoots.includes(grokRoot)) config.grokBuildRoots.push(grokRoot);
   // Upgrade existing pairings without rewriting credentials or sync progress.
   // An explicit empty array opts out of default discovery.
   if (!("antigravityRoots" in raw)) config.antigravityRoots = await presentRoots([join(homedir(), ".gemini", "antigravity")]);
-  const antigravityRoot = process.env.AI_ARCHIVE_ANTIGRAVITY_ROOT;
+  const antigravityRoot = process.env.CHATARCHIVE_ANTIGRAVITY_ROOT;
   if (antigravityRoot && !config.antigravityRoots.includes(antigravityRoot)) config.antigravityRoots.push(antigravityRoot);
   return config;
 }
@@ -500,7 +498,7 @@ const CaptureReceiptSchema = z.object({
   archiveMessageCount: z.number().int().nonnegative().optional(),
   archiveCompleteness: z.enum(["complete", "partial"]).optional(),
 });
-type CaptureUploadResult = z.infer<typeof CaptureReceiptSchema>;
+type CaptureUploadResult = z.infer<typeof CaptureReceiptSchema> & { syncedDeviceId: string };
 type CaptureUploader = (payload: CapturePayloadV1) => Promise<CaptureUploadResult>;
 class InvalidCaptureReceipt extends Error {}
 
@@ -634,9 +632,9 @@ async function sendCaptureOnce(
   }
   const receipt = CaptureReceiptSchema.safeParse(body);
   if (!receipt.success || body.error) {
-    throw new InvalidCaptureReceipt(`Invalid capture receipt (HTTP ${response.status}). Check the archive server URL and reverse proxy. Sync progress was not advanced.`);
+    throw new InvalidCaptureReceipt(`Invalid capture receipt (HTTP ${response.status}). Check the ChatArchive server URL and reverse proxy. Sync progress was not advanced.`);
   }
-  return receipt.data;
+  return { ...receipt.data, syncedDeviceId: config.deviceId };
 }
 
 // The scan loop is serial. Pace actual requests across scans, including failed
@@ -702,7 +700,7 @@ async function sendHeartbeat(input: {
   codexFiles?: AttachmentSummary | undefined;
   codexReview?: ReviewCursor | undefined;
   lastError?: { at: string; code: string };
-}): Promise<void> {
+}): Promise<"relay" | "direct"> {
   const response = await fetchArchive(archiveOrigins(input.config.serverUrl), "/api/v1/devices/heartbeat", {
     method: "POST",
     headers: {
@@ -724,6 +722,7 @@ async function sendHeartbeat(input: {
   }, { replay: true, timeoutMs: 15_000 });
   if (response.status === 401) throw new AuthenticationRevoked();
   if (!response.ok) throw new Error(`Device heartbeat failed with status ${response.status}`);
+  return response.url.startsWith(CHATARCHIVE_RELAY_ORIGIN + "/") ? "relay" : "direct";
 }
 
 function stateFromSnapshot(input: {
@@ -731,6 +730,7 @@ function stateFromSnapshot(input: {
   metadata: Awaited<ReturnType<typeof lstat>>;
   snapshot: CaptureSnapshotV1;
   result: CaptureUploadResult;
+  indexedTitle?: unknown;
   fullFileHash?: string | undefined;
 }): LocalFileState {
   const lastMessage = input.snapshot.messages.at(-1);
@@ -744,6 +744,8 @@ function stateFromSnapshot(input: {
     fileIdentity: fileIdentity(input.metadata),
     ...(input.fullFileHash ? { fullFileHash: input.fullFileHash } : {}),
     sessionId: input.snapshot.sessionId,
+    syncedDeviceId: input.result.syncedDeviceId,
+    nativeTitle: nativeTitle(input.snapshot, input.source.titleBySessionId?.[input.snapshot.sessionId] ?? input.indexedTitle),
     ...(input.source.provider === "claude_code" && input.snapshot.title ? { title: input.snapshot.title } : {}),
     ...(input.snapshot.parentSessionId ? { parentSessionId: input.snapshot.parentSessionId } : {}),
     ...(input.snapshot.workingDirectory ? { workingDirectory: input.snapshot.workingDirectory } : {}),
@@ -783,6 +785,8 @@ function stateFromDelta(input: {
     lastLineHash: input.tailHash,
     fullFileHash: undefined,
     sessionId: input.delta.sessionId,
+    syncedDeviceId: input.result.syncedDeviceId,
+    nativeTitle: input.previous.syncedDeviceId === input.result.syncedDeviceId ? input.previous.nativeTitle : undefined,
     ...(input.delta.parentSessionId ? { parentSessionId: input.delta.parentSessionId } : {}),
     ...(input.delta.workingDirectory ? { workingDirectory: input.delta.workingDirectory } : {}),
     ...(input.source.provider === "codex" ? { codexLineageVersion: CODEX_LINEAGE_VERSION } : {}),
@@ -828,9 +832,10 @@ async function uploadAntigravity(
       previous.sourceStamp === info.stamp && !retrySkippedFile(previous, options)) return;
   const metadata = await lstat(source.path);
   let snapshot: CaptureSnapshotV1 | undefined;
+  let indexedTitle: string | undefined;
   let reason: string | undefined;
   try {
-    snapshot = await readAntigravityDatabase(source.path, new Date(info.modifiedAt));
+    snapshot = await readAntigravityDatabase(source.path, new Date(info.modifiedAt), title => { indexedTitle = title; });
     if (!options.includeLarge && options.maxMessages !== undefined && snapshot.messages.length > options.maxMessages) {
       reason = `message count ${snapshot.messages.length} exceeds safe max ${options.maxMessages}`;
     }
@@ -860,7 +865,7 @@ async function uploadAntigravity(
     return;
   }
   const result = await submit(snapshot);
-  state.files[source.path] = { ...stateFromSnapshot({ source, metadata, snapshot, result, fullFileHash: hash }), sourceStamp: info.stamp };
+  state.files[source.path] = { ...stateFromSnapshot({ source, metadata, snapshot, result, indexedTitle, fullFileHash: hash }), sourceStamp: info.stamp };
   await saveFileProgress(state, source.path);
   console.log(`synced antigravity:${snapshot.sessionId} (${uploadCountSummary(result)})`);
 }
@@ -1032,13 +1037,13 @@ async function upload(
     hasPreviousSync: typeof previous === "object",
   });
   let snapshot: CaptureSnapshotV1;
+  const summary = source.provider === "grok_build" ? await readGrokBuildSummary(source.path) : undefined;
   try {
     snapshot =
       source.provider === "codex"
         ? await parseCodexJsonlFile(source, capturedAt, metadata.size, codexDigest!)
         : source.provider === "grok_build"
-          ? parseGrokBuildUpdates({ path: source.path, content, capturedAt,
-              summary: await readGrokBuildSummary(source.path) })
+          ? parseGrokBuildUpdates({ path: source.path, content, capturedAt, summary })
         : source.provider === "claude_code"
           ? parseClaudeCodeJsonl({
               path: source.path,
@@ -1124,6 +1129,7 @@ async function upload(
     metadata,
     snapshot,
     result,
+    indexedTitle: (summary as { generated_title?: unknown } | null)?.generated_title,
     fullFileHash: hash,
   });
   await saveFileProgress(state, source.path);
@@ -1408,9 +1414,18 @@ function createCodexAttachmentScan(config: SyncConfig, options: SyncRunOptions) 
 async function run(args: string[]): Promise<void> {
   const config = await loadConfig();
   const state = await stateStore.load() as SyncState;
+  const desktop = process.env.CHATARCHIVE_DESKTOP === "1";
+  if (desktop && state.legacyDesktopDeviceId === undefined) {
+    // Pre-desktop checkpoints have receipts but no owner. Bind them once to
+    // the existing profile. A fresh pairing explicitly excludes those rows.
+    state.legacyDesktopDeviceId = config.deviceId;
+    await stateStore.save({ metadata: { legacyDesktopDeviceId: config.deviceId } });
+  }
   const options = parseSyncOptions(args);
   const submit = createCaptureUploader(config, options.delayMs);
   const scanAttachments = createCodexAttachmentScan(config, options);
+  // Signal the desktop only after configuration and persisted progress load.
+  if (desktop) process.stdout.write("R");
   await logVersionHandshake(config.serverUrl);
   console.log(formatLimitSummary(options));
   let stopping = false;
@@ -1497,8 +1512,21 @@ async function run(args: string[]): Promise<void> {
         }
       }
       await stateStore.compact(trackedFiles, all);
-      await sendHeartbeat({ config, state, trackedFiles, skippedFiles, codexFiles, codexReview, ...(lastError ? { lastError } : {}) }).catch(warnRecoverableError);
-      await writeSyncStatus(configPath, { trackedFiles, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: lastError?.code });
+      const route = await sendHeartbeat({ config, state, trackedFiles, skippedFiles, codexFiles, codexReview, ...(lastError ? { lastError } : {}) })
+        .catch(warnRecoverableError);
+      const connected = Boolean(route);
+      const report = { trackedFiles, skippedFiles, lastSync: latestSuccessfulSyncAt(state), lastError: lastError?.code };
+      if (desktop) {
+        const indexes = new Map(await Promise.all(config.codexRoots.map(async root =>
+          [resolve(root), await codexTitleIndex(root)] as const)));
+        await atomicJson(join(dirname(configPath), "desktop-status.json"), {
+          ...report, checkedAt: new Date().toISOString(), connected, route, pid: process.pid, deviceId: config.deviceId,
+          recentConversations: recentConversations(state.files, config.deviceId, state.legacyDesktopDeviceId, lookup, indexes),
+          sources: ["OpenClaw", config.codexRoots.length && "Codex",
+            config.claudeCodeRoots.length && "Claude Code", config.grokBuildRoots.length && "Grok Build",
+            config.antigravityRoots.length && "Antigravity"].filter(Boolean),
+        });
+      } else await writeSyncStatus(configPath, { ...report, connected });
       if (windowsUpdate) {
         // Persist the current scan before asking the launcher to switch binaries.
         await windowsUpdate.reportReady().catch(warnRecoverableError);
@@ -1551,7 +1579,7 @@ async function run(args: string[]): Promise<void> {
     if (fullScan || pending.size || pendingAntigravitySummaries.size) await scan();
     else {
       console.log("Initial and periodic scans skipped; only future filesystem changes will be watched.");
-      await writeSyncStatus(configPath, { trackedFiles: previousSourceCount, skippedFiles: Object.values(state.files).filter(file => typeof file === "object" && file.lastSkippedReason).length, lastSync: latestSuccessfulSyncAt(state) });
+      if (!desktop) await writeSyncStatus(configPath, { trackedFiles: previousSourceCount, skippedFiles: Object.values(state.files).filter(file => typeof file === "object" && file.lastSkippedReason).length, lastSync: latestSuccessfulSyncAt(state) });
       await windowsUpdate?.reportReady().catch(warnRecoverableError);
     }
   } catch (error) { await shutdown(); throw error; }
@@ -1560,7 +1588,7 @@ async function run(args: string[]): Promise<void> {
   if (!options.skipInitialScan) timer = setInterval(() => { fullScan = true; scanInBackground(); }, config.scanSeconds * 1_000);
   process.once("SIGINT", () => void shutdown().finally(() => process.exit(0)));
   process.once("SIGTERM", () => void shutdown().finally(() => process.exit(0)));
-  console.log(`Local sync status: ${statusPagePath(configPath)}`);
+  if (!desktop) console.log(`Local sync status: ${statusPagePath(configPath)}`);
   console.log(
     `Local sync watching ${[config.openClawRoot, ...config.codexRoots, ...config.claudeCodeRoots, ...config.grokBuildRoots, ...config.antigravityRoots].join(", ")}`,
   );
@@ -1612,18 +1640,23 @@ async function rebuild(args: string[]): Promise<void> {
   );
 }
 
+function isDesktopOrigin(value: string) {
+  const origin = value.trim().replace(/\/$/, "").toLowerCase();
+  return origin === CHATARCHIVE_DIRECT_ORIGIN || origin === CHATARCHIVE_RELAY_ORIGIN;
+}
+
 function normalizedServerUrl(value: string): string {
   const url = new URL(value);
   if (
     url.protocol !== "https:" &&
     !(url.protocol === "http:" && ["localhost", "127.0.0.1", "::1"].includes(url.hostname))
   ) {
-    throw new Error("Remote archive servers must use HTTPS");
+    throw new Error("Remote ChatArchive servers must use HTTPS");
   }
-  return archiveServerOrigin(url);
+  return url.origin;
 }
 
-async function logVersionHandshake(serverUrl: string): Promise<void> {
+async function logVersionHandshake(serverUrl: string): Promise<string | undefined> {
   console.log(`Local sync agent version: ${SYNC_AGENT_VERSION}`);
   try {
     const response = await fetchArchive(archiveOrigins(serverUrl), "/healthz", {
@@ -1634,11 +1667,13 @@ async function logVersionHandshake(serverUrl: string): Promise<void> {
     } | null;
     const version =
       payload && typeof payload.version === "string" ? payload.version : "unknown";
-    console.log(`Archive server version: ${version} (${response.status})`);
+    console.log(`ChatArchive server version: ${version} (${response.status})`);
+    return response.ok ? version : undefined;
   } catch (error) {
     console.warn(
-      `Archive server version check failed: ${error instanceof Error ? error.message : String(error)}`,
+      `ChatArchive server version check failed: ${error instanceof Error ? error.message : String(error)}`,
     );
+    return undefined;
   }
 }
 
@@ -1652,7 +1687,9 @@ async function pair(args: string[]): Promise<void> {
     args.flatMap((value, index) =>
       value === `--${name}` && args[index + 1] ? [args[index + 1]!] : [],
     );
-  const serverUrl = optionValue(args, "server") ?? previous?.serverUrl;
+  const desktop = process.env.CHATARCHIVE_DESKTOP === "1";
+  if (desktop && previous && !isDesktopOrigin(previous.serverUrl)) throw new Error("Unsupported desktop sync profile");
+  const serverUrl = desktop ? CHATARCHIVE_DIRECT_ORIGIN : optionValue(args, "server") ?? previous?.serverUrl;
   const code = optionValue(args, "code")?.trim();
   const openClawRoot = optionValue(args, "openclaw-root") ?? previous?.openClawRoot ?? join(homedir(), ".openclaw");
   const requestedCodexRoots = [
@@ -1677,18 +1714,21 @@ async function pair(args: string[]): Promise<void> {
     ...(args.includes("--with-antigravity") ? [join(homedir(), ".gemini", "antigravity")] : []),
   ];
   const antigravityRoots = requestedAntigravityRoots.length ? requestedAntigravityRoots : previous?.antigravityRoots ??
-    await presentRoots([process.env.AI_ARCHIVE_ANTIGRAVITY_ROOT ?? join(homedir(), ".gemini", "antigravity")]);
+    await presentRoots([process.env.CHATARCHIVE_ANTIGRAVITY_ROOT ?? join(homedir(), ".gemini", "antigravity")]);
   if (!serverUrl || !code) {
     throw new Error(
-      "Use a local sync agent pairing code from the Devices page. Usage: pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex]",
+      "Use a local sync agent pairing code from the Devices page. Usage: pair --server https://chatarchive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex]",
     );
   }
   const normalizedUrl = normalizedServerUrl(serverUrl);
-  await logVersionHandshake(normalizedUrl);
+  const version = await logVersionHandshake(normalizedUrl);
+  // The hosted 2.8 deployment issues codes for the former device kind.
+  // Choose before claiming so the single-use code is never posted twice.
+  const kind = desktop && /^V2\.8\.\d$/.test(version ?? "") ? "openclaw_sync" : "local_sync";
   const response = await fetchArchive(archiveOrigins(normalizedUrl), "/api/v1/devices/claim", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ code, kind: "openclaw_sync" }),
+    body: JSON.stringify({ code, kind }),
   }, { timeoutMs: 15_000 });
   const payload = (await response.json()) as {
     deviceId?: string;
@@ -1711,28 +1751,29 @@ async function pair(args: string[]): Promise<void> {
     scanSeconds: previous?.scanSeconds ?? 60,
   };
   ConfigSchema.parse(nextConfig);
+  if (desktop) await stateStore.save({ metadata: { legacyDesktopDeviceId: "" } });
   await atomicJson(configPath, nextConfig);
   console.log(`Paired device ${payload.deviceId}; config written to ${configPath}`);
 }
 
 function printUsage(): void {
-  console.log(`知言归藏本地同步 ${SYNC_AGENT_VERSION}
+  console.log(`知言归藏 ChatArchive 本地同步 ${SYNC_AGENT_VERSION}
 
 Usage:
-  ai-archive-sync pair --server https://archive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok] [--with-antigravity | --antigravity-root /path/to/.gemini/antigravity]
-  ai-archive-sync pair --preserve-config --code ABCD1234
-  ai-archive-sync ensure-claude-root
-  ai-archive-sync status
-  ai-archive-sync upload-attachments --manifest ./manifest.json [--dry-run]
-  ai-archive-sync run [--recent-days 14] [--skip-initial-scan]
-  ai-archive-sync rebuild [--recent-days 14] [--max-files 500]
-  ai-archive-sync rebuild --recent-days 0 --max-files 0
-  ai-archive-sync full-rebuild
-  ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]
-  ai-archive-sync query <search|projects|context|knowledge|code|conversation|reports> ...
-  ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]
-  ai-archive-sync mcp
-  ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]
+  chatarchive-sync pair --server https://chatarchive.example.com --code ABCD1234 [--openclaw-root /path/to/.openclaw] [--with-codex | --codex-root /path/to/.codex] [--with-grok-build | --grok-build-root /path/to/.grok] [--with-antigravity | --antigravity-root /path/to/.gemini/antigravity]
+  chatarchive-sync pair --preserve-config --code ABCD1234
+  chatarchive-sync ensure-claude-root
+  chatarchive-sync status
+  chatarchive-sync upload-attachments --manifest ./manifest.json [--dry-run]
+  chatarchive-sync run [--recent-days 14] [--skip-initial-scan]
+  chatarchive-sync rebuild [--recent-days 14] [--max-files 500]
+  chatarchive-sync rebuild --recent-days 0 --max-files 0
+  chatarchive-sync full-rebuild
+  chatarchive-sync connect --server https://chatarchive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]
+  chatarchive-sync query <search|projects|context|knowledge|code|conversation|reports> ...
+  chatarchive-sync mcp-init --server https://chatarchive.example.com --key-id ak_... --secret ... [--no-encrypt]
+  chatarchive-sync mcp
+  chatarchive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]
 `);
 }
 
@@ -1744,7 +1785,7 @@ async function initMcpBridge(args: string[]): Promise<void> {
   const encryptResponse = !args.includes("--no-encrypt");
   if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
     throw new Error(
-      "用法：ai-archive-sync mcp-init --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt]",
+      "用法：chatarchive-sync mcp-init --server https://chatarchive.example.com --key-id ak_... --secret ... [--no-encrypt]",
     );
   }
   const target = defaultMcpBridgeConfigPath();
@@ -1763,6 +1804,12 @@ async function initMcpBridge(args: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   const [, , command = "run", ...args] = process.argv;
+  if (command === "desktop-entry" && process.env.CHATARCHIVE_DESKTOP === "1") {
+    const origin = await availableChatArchiveOrigin();
+    if (origin) process.stdout.write(origin);
+    else process.exitCode = 1;
+    return;
+  }
   if (command === "help" || command === "--help" || command === "-h") {
     printUsage();
   } else if (command === "version" || command === "--version" || command === "-v") {
@@ -1794,7 +1841,7 @@ async function main(): Promise<void> {
     const dryRun = args.includes("--dry-run");
     if (!serverUrl || ((!keyId || !signingSecret) && !token)) {
       throw new Error(
-        "用法：ai-archive-sync connect --server https://archive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]",
+        "用法：chatarchive-sync connect --server https://chatarchive.example.com --key-id ak_... --secret ... [--no-encrypt] [--dry-run]",
       );
     }
     const result = await connectLocalAiClients({
@@ -1809,7 +1856,7 @@ async function main(): Promise<void> {
     for (const skill of result.skillsInstalled) console.log(`${dryRun ? "将安装技能" : "已安装技能"}：${skill}`);
     for (const client of result.mcpConfigured) console.log(`${dryRun ? "将配置 MCP" : "已配置 MCP"}：${client}`);
     for (const client of result.skipped) console.log(`已跳过：${client}`);
-    console.log(ARCHIVE_REPLY_LANGUAGE);
+    console.log(CHATARCHIVE_REPLY_LANGUAGE);
   } else if (command === "query") {
     const result = await runQueryCommand(args);
     console.log(JSON.stringify(result, null, 2));
@@ -1819,7 +1866,7 @@ async function main(): Promise<void> {
     const outDir = optionValue(args, "out");
     const projectId = optionValue(args, "project");
     if (!outDir?.trim() || outDir.startsWith("--") || (args.includes("--project") && !projectId) || projectId === "") {
-      throw new Error("Usage: ai-archive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]");
+      throw new Error("Usage: chatarchive-sync export-wiki --out /path/to/obsidian-vault [--project <projectId>]");
     }
     const summary = await exportWikiToDirectory({ outDir, projectId });
     console.log(`Exported ${summary.projectsExported} projects and ${summary.reportsExported} reports to ${summary.outDir}`);

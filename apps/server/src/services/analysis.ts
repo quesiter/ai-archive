@@ -13,7 +13,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
-import { stripInternalConversationMetadata } from "@ai-archive/contracts";
+import { stripInternalConversationMetadata } from "@chatarchive/contracts";
 import { config } from "../config.js";
 import { db } from "../db.js";
 import {

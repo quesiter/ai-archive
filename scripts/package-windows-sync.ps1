@@ -6,18 +6,18 @@ $syncPackage = Get-Content -LiteralPath (Join-Path $projectRoot "apps\local-sync
 $expectedVersion = "V$($syncPackage.version)"
 if (-not $Version) { $Version = $expectedVersion }
 if ($Version -ne $expectedVersion) { throw "Requested version $Version does not match sync source $expectedVersion" }
-$stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("ai-archive-windows-" + [guid]::NewGuid().ToString("N"))
-$stage = Join-Path $stageRoot "ai-conversation-archive-windows-sync"
-$archive = Join-Path $projectRoot "release\ai-conversation-archive-windows-sync-$Version.zip"
+$stageRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("chatarchive-windows-" + [guid]::NewGuid().ToString("N"))
+$stage = Join-Path $stageRoot "chatarchive-windows-sync"
+$archive = Join-Path $projectRoot "release\chatarchive-windows-sync-$Version.zip"
 $releaseRoot = Split-Path -Parent $archive
 $temporaryArchive = Join-Path $releaseRoot (".tmp-windows-sync-" + [guid]::NewGuid().ToString("N") + ".zip")
 
 try {
   Push-Location $projectRoot
   try {
-    pnpm --filter @ai-archive/contracts build
+    pnpm --filter @chatarchive/contracts build
     if ($LASTEXITCODE -ne 0) { throw "contracts build failed" }
-    pnpm --filter @ai-archive/local-sync build
+    pnpm --filter @chatarchive/local-sync build
     if ($LASTEXITCODE -ne 0) { throw "sync agent build failed" }
   } finally { Pop-Location }
 
@@ -27,7 +27,7 @@ try {
   if ($windowsGuides.Count -ne 1) { throw "Expected exactly one numbered Windows guide" }
   $windowsGuide = $windowsGuides[0]
   $files = @(
-    @{ Source = "apps\local-sync\dist\index.cjs"; Target = "openclaw-sync.cjs" },
+    @{ Source = "apps\local-sync\dist\index.cjs"; Target = "local-sync.cjs" },
     @{ Source = "scripts\sync-local-windows-portable.bat"; Target = "sync-local-windows.bat" },
     @{ Source = "scripts\sync-local-windows-core.ps1"; Target = "sync-local-windows-core.ps1" },
     @{ Source = "scripts\repair-windows-sync-pairing.ps1"; Target = "repair-windows-sync-pairing.ps1" },
@@ -53,12 +53,12 @@ try {
       Copy-Item -LiteralPath $source -Destination $target
     }
   }
-  if ($env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY) {
-    $publicKey = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY).Path))
+  if ($env:CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY) {
+    $publicKey = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $env:CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY).Path))
     if ($publicKey -cnotmatch '\A-----BEGIN PUBLIC KEY-----\r?\nMCowBQYDK2VwAyEA[A-Za-z0-9+/]{43}=\r?\n-----END PUBLIC KEY-----(?:\r?\n)?\z') {
       throw "Windows auto-update requires an Ed25519 public key in SPKI PEM format"
     }
-    Copy-Item -LiteralPath $env:AI_ARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY -Destination (Join-Path $stage "windows-sync-update-public.pem")
+    Copy-Item -LiteralPath $env:CHATARCHIVE_WINDOWS_UPDATE_PUBLIC_KEY -Destination (Join-Path $stage "windows-sync-update-public.pem")
   }
   Copy-Item -LiteralPath $windowsGuide.FullName -Destination (Join-Path $stage "README.md")
   New-Item -ItemType Directory -Path $releaseRoot -Force | Out-Null
@@ -121,7 +121,7 @@ try {
   $resolvedTemp = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
   $resolvedStage = [System.IO.Path]::GetFullPath($stageRoot)
   if (-not $resolvedStage.StartsWith($resolvedTemp, [System.StringComparison]::OrdinalIgnoreCase) -or
-      -not (Split-Path -Leaf $resolvedStage).StartsWith("ai-archive-windows-")) {
+      -not (Split-Path -Leaf $resolvedStage).StartsWith("chatarchive-windows-")) {
     throw "Refusing to clean unexpected staging path: $resolvedStage"
   }
   if (Test-Path -LiteralPath $resolvedStage) { Remove-Item -LiteralPath $resolvedStage -Recurse -Force }

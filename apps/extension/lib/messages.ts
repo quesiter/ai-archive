@@ -1,6 +1,8 @@
-import type { CapturePayloadV1, DeviceKind, Provider } from "@ai-archive/contracts";
+import type { CapturePayloadV1, DeviceKind, Provider } from "@chatarchive/contracts";
 import type { ContextCapsule } from "./handoff";
 import type { NativeConversationReadDiagnostic } from "./native-conversation";
+
+export const READ_ONLY_TOKEN_PREFIX = "chatarchive_ro_";
 
 export type ExtensionMessage =
   | { type: "enqueueCapture"; payload: CapturePayloadV1; batch?: { itemId: string; operationId: string } }

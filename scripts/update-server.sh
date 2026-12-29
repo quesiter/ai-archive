@@ -3,16 +3,16 @@ set -eu
 
 usage() {
   cat <<'EOF'
-鐭ヨ█褰掕棌 server update
+ChatArchive server update
 
 Usage:
   sh scripts/update-server.sh
-  sh scripts/update-server.sh /volume1/docker/ai-conversation-archive/ai-conversation-archive-nas-V2.4.0-clean-install.tar.gz
+  sh scripts/update-server.sh /volume1/docker/chatarchive/chatarchive-nas-V2.9.0-clean-install.tar.gz
 
 Environment:
-  APP_ROOT=/volume1/docker/ai-conversation-archive
-  SOURCE_DIR=/volume1/docker/ai-conversation-archive/source
-  BACKUP_ROOT=/volume1/backup/ai-conversation-archive
+  APP_ROOT=/volume1/docker/chatarchive
+  SOURCE_DIR=/volume1/docker/chatarchive/source
+  BACKUP_ROOT=/volume1/backup/chatarchive
   SKIP_BACKUP=1
   ALLOW_BACKUP_FAILURE=1
   HEALTH_URL=http://127.0.0.1:18080/healthz
@@ -34,14 +34,14 @@ if [ "$(basename "$SCRIPT_SOURCE_DIR")" = "source" ]; then
   DEFAULT_APP_ROOT=$(dirname "$SCRIPT_SOURCE_DIR")
   DEFAULT_SOURCE_DIR="$SCRIPT_SOURCE_DIR"
 else
-  DEFAULT_APP_ROOT="/volume1/docker/ai-conversation-archive"
+  DEFAULT_APP_ROOT="/volume1/docker/chatarchive"
   DEFAULT_SOURCE_DIR="$DEFAULT_APP_ROOT/source"
 fi
 
 APP_ROOT=${APP_ROOT:-"$DEFAULT_APP_ROOT"}
 SOURCE_DIR=${SOURCE_DIR:-"$DEFAULT_SOURCE_DIR"}
 PACKAGE=${1:-${PACKAGE:-}}
-BACKUP_ROOT=${BACKUP_ROOT:-"/volume1/backup/ai-conversation-archive"}
+BACKUP_ROOT=${BACKUP_ROOT:-"/volume1/backup/chatarchive"}
 SKIP_BACKUP=${SKIP_BACKUP:-0}
 ALLOW_BACKUP_FAILURE=${ALLOW_BACKUP_FAILURE:-0}
 HEALTH_RETRIES=${HEALTH_RETRIES:-3600}
@@ -151,7 +151,7 @@ build_app_image() {
 ensure_data_dirs() {
   env_file=$1
   fallback_root=$2
-  data_dir=$(env_value ARCHIVE_DATA_DIR "$env_file" || true)
+  data_dir=$(env_value CHATARCHIVE_DATA_DIR "$env_file" || true)
   [ -n "$data_dir" ] || data_dir="$fallback_root/data"
   if mkdir -p \
       "$data_dir/postgres" \
@@ -167,12 +167,12 @@ ensure_data_dirs() {
     return
   fi
 
-  helper_image=${DATA_DIR_HELPER_IMAGE:-ai-conversation-archive:latest}
+  helper_image=${DATA_DIR_HELPER_IMAGE:-chatarchive:latest}
   log "Direct data-directory maintenance is unavailable; using Docker image $helper_image."
   if docker_cli image inspect "$helper_image" >/dev/null 2>&1 \
     && docker_cli run --rm --user 0:0 --entrypoint sh \
-      -v "$data_dir:/archive-data" "$helper_image" -c \
-      'mkdir -p /archive-data/postgres /archive-data/imports/inbox /archive-data/imports/processed /archive-data/imports/failed /archive-data/restores /archive-data/backups && chown 1000:1000 /archive-data/backups && chmod 700 /archive-data/backups && chown -R 1000:1000 /archive-data/imports /archive-data/restores && chmod -R u+rwX,go-rwx /archive-data/imports /archive-data/restores'; then
+      -v "$data_dir:/chatarchive-data" "$helper_image" -c \
+      'mkdir -p /chatarchive-data/postgres /chatarchive-data/imports/inbox /chatarchive-data/imports/processed /chatarchive-data/imports/failed /chatarchive-data/restores /chatarchive-data/backups && chown 1000:1000 /chatarchive-data/backups && chmod 700 /chatarchive-data/backups && chown -R 1000:1000 /chatarchive-data/imports /chatarchive-data/restores && chmod -R u+rwX,go-rwx /chatarchive-data/imports /chatarchive-data/restores'; then
     log "Ensured data directories under $data_dir with Docker."
     return
   fi
@@ -196,8 +196,8 @@ run_backup() {
   fi
   postgres_user=$(env_value POSTGRES_USER "$env_file" || true)
   postgres_db=$(env_value POSTGRES_DB "$env_file" || true)
-  [ -n "$postgres_user" ] || postgres_user=archive
-  [ -n "$postgres_db" ] || postgres_db=archive
+  [ -n "$postgres_user" ] || postgres_user=chatarchive
+  [ -n "$postgres_db" ] || postgres_db=chatarchive
   log "Creating database backup before update..."
   if BACKUP_CLASS=pre-upgrade BACKUP_MODE=full POSTGRES_USER="$postgres_user" POSTGRES_DB="$postgres_db" \
     BACKUP_ROOT="$BACKUP_ROOT" ENV_FILE="$env_file" COMPOSE_FILE="$compose_file" \
@@ -215,9 +215,9 @@ run_backup() {
 wait_health() {
   env_file=$1
   expected_version=${2:-}
-  archive_port=$(env_value ARCHIVE_PORT "$env_file" || true)
-  [ -n "$archive_port" ] || archive_port=18080
-  health_url=${HEALTH_URL:-"http://127.0.0.1:${archive_port}/healthz"}
+  chatarchive_port=$(env_value CHATARCHIVE_PORT "$env_file" || true)
+  [ -n "$chatarchive_port" ] || chatarchive_port=18080
+  health_url=${HEALTH_URL:-"http://127.0.0.1:${chatarchive_port}/healthz"}
   if [ -n "$expected_version" ]; then
     log "Waiting for application health: $health_url (expected version $expected_version)"
   else

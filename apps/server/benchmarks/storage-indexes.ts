@@ -1,4 +1,4 @@
-// pnpm --filter @ai-archive/server exec tsx benchmarks/storage-indexes.ts
+// pnpm --filter @chatarchive/server exec tsx benchmarks/storage-indexes.ts
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TransactionSql } from "postgres";
-import type { RecaptureItem, RecaptureJob, RecaptureNext, RecaptureReport } from "@ai-archive/contracts";
+import type { RecaptureItem, RecaptureJob, RecaptureNext, RecaptureReport } from "@chatarchive/contracts";
 import { sqlClient } from "../db.js";
 
 const fail = (message: string, statusCode = 409): never => { throw Object.assign(new Error(message), { statusCode }); };

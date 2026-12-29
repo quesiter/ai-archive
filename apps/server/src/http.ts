@@ -5,6 +5,7 @@ import { parseBearerToken } from "./services/archive-credentials.js";
 import { authenticateDevice, authenticateWebSession, WEB_SESSION_MAX_AGE } from "./services/auth.js";
 import {
   authenticateReadOnlyAccessRequest,
+  extractBearerRoToken,
   type ReadOnlyAccessContext,
 } from "./services/access-tokens.js";
 
@@ -14,7 +15,7 @@ declare module "fastify" {
   }
 }
 
-export const SESSION_COOKIE = "archive_session";
+export const SESSION_COOKIE = "chatarchive_session";
 export function setWebSessionCookie(reply: FastifyReply, token: string, expiresAt: Date): void {
   reply.setCookie(SESSION_COOKIE, token, {
     path: "/", httpOnly: true, secure: config.cookieSecure,
@@ -111,15 +112,14 @@ export async function requireSameOrigin(
 
 function hasReadOnlyCredentials(request: FastifyRequest): boolean {
   if (
-    request.headers["x-archive-key-id"] ||
-    request.headers["x-archive-timestamp"] ||
-    request.headers["x-archive-nonce"] ||
-    request.headers["x-archive-signature"]
+    request.headers["x-chatarchive-key-id"] ||
+    request.headers["x-chatarchive-timestamp"] ||
+    request.headers["x-chatarchive-nonce"] ||
+    request.headers["x-chatarchive-signature"]
   ) {
     return true;
   }
-  const token = bearerToken(request);
-  return Boolean(token?.startsWith("archive_ro_"));
+  return Boolean(extractBearerRoToken(request));
 }
 
 function withinProjectScope(request: FastifyRequest, allowed: readonly string[]): boolean {

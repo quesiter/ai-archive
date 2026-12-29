@@ -1,4 +1,4 @@
-import { providerLabels } from "@ai-archive/contracts/presentation";
+import { providerLabels } from "@chatarchive/contracts/presentation";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { adapterForLocation } from "../lib/adapters/runtime";
 import { injectTextIntoChatInput } from "../lib/context-injector";
@@ -28,7 +28,7 @@ import type {
   CaptureDeltaV1,
   CapturePayloadV1,
   CaptureTriggerReason,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 
 
 
@@ -70,7 +70,7 @@ interface FloatingIndicator {
 }
 
 function stateStorageKey(provider: string, sessionId: string): string {
-  return `captureState:${provider}:${sessionId}`;
+  return `chatarchive:captureState:${provider}:${sessionId}`;
 }
 
 function lightSignature(fingerprint: LightweightConversationFingerprint): string {
@@ -114,9 +114,9 @@ function createFloatingIndicator(actions: {
   onRecallProjects: () => Promise<Array<{ id: string; name: string }>>;
   onInjectProjectContext: (projectId: string) => Promise<string>;
 }): FloatingIndicator {
-  document.getElementById("ai-archive-floating-indicator")?.remove();
+  document.getElementById("chatarchive-floating-indicator")?.remove();
   const host = document.createElement("div");
-  host.id = "ai-archive-floating-indicator";
+  host.id = "chatarchive-floating-indicator";
   const shadow = host.attachShadow({ mode: "closed" });
   shadow.innerHTML = `
     <style>
@@ -391,7 +391,7 @@ export default defineContentScript({
     let lastSelectorMatch: boolean | undefined;
     const nativeReader = createNativeConversationReader();
     let nativeRead: Promise<NativeConversation | null> | undefined;
-    const queueUrl = /^#zhiyan-queue=[a-f0-9-]{36}$/.test(location.hash) ? location.href : "";
+    const queueUrl = /^#chatarchive-queue=[a-f0-9-]{36}$/.test(location.hash) ? location.href : "";
     let queueStarted = false;
     let queueCancelled = false;
     let queueOutcome: Outcome | undefined;
@@ -403,17 +403,17 @@ export default defineContentScript({
       captureController?.abort();
       scrollController?.abort();
     }
-    let batchPage = /^#ai-archive-batch=[0-9a-f-]{36}$/i.test(location.hash);
+    let batchPage = /^#chatarchive-batch=[0-9a-f-]{36}$/i.test(location.hash);
     let batchOperation: { operationId: string; itemId: string; running: boolean; result?: BatchCaptureResult } | undefined;
     let batchAttention: BatchPageIssue | undefined;
-    const batchOwner = batchPage ? location.hash.slice("#ai-archive-batch=".length) : undefined;
+    const batchOwner = batchPage ? location.hash.slice("#chatarchive-batch=".length) : undefined;
     const originalBatchUrl = batchPage ? new URL(location.href) : undefined;
     function ownsOriginalBatchDocument(operationId = batchOwner) {
       if (!originalBatchUrl || !operationId || operationId !== batchOwner) return false;
       const current = new URL(location.href);
       return current.origin === originalBatchUrl.origin && current.pathname === originalBatchUrl.pathname &&
         current.search === originalBatchUrl.search &&
-        (current.hash === "" || current.hash === `#ai-archive-batch=${operationId}`);
+        (current.hash === "" || current.hash === `#chatarchive-batch=${operationId}`);
     }
     let batchPageIssue: BatchPageIssue | undefined;
     function currentBatchIssue() {
@@ -674,7 +674,7 @@ export default defineContentScript({
               ? mutation.target
               : mutation.target.parentElement;
           if (!target) return false;
-          if (target.closest("#ai-archive-floating-indicator")) return false;
+          if (target.closest("#chatarchive-floating-indicator")) return false;
           if (target.closest("input, textarea, [contenteditable='true'], [role='textbox']")) return false;
           if (!observedRoot?.contains(target)) return false;
           return true;
@@ -687,7 +687,7 @@ export default defineContentScript({
 
     const activityListener = (event: Event) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("#ai-archive-floating-indicator")) return;
+      if (target?.closest("#chatarchive-floating-indicator")) return;
       // ChatGPT restores composer focus while mounting history. Focus alone
       // does not mean the user has taken control of a manual scan.
       if (event.type === "focusin") return;
@@ -1414,7 +1414,7 @@ export default defineContentScript({
     };
 
     const queueConnect = (port: Parameters<Parameters<typeof browser.runtime.onConnect.addListener>[0]>[0]) => {
-      if (!queueUrl || window.top !== window || port.name !== "zhiyan-cleanup" ||
+      if (!queueUrl || window.top !== window || port.name !== "chatarchive-cleanup" ||
           port.sender?.id !== browser.runtime.id || port.sender.url?.split("#")[0] !== browser.runtime.getURL("/options.html")) return;
       let active = false;
       const cancel = () => {

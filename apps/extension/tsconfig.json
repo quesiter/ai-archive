@@ -10,7 +10,7 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@ai-archive/contracts": ["../../packages/contracts/src/index.ts"]
+      "@chatarchive/contracts": ["../../packages/contracts/src/index.ts"]
     }
   },
   "exclude": ["**/*_Conflict.*"]

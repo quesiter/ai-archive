@@ -18,7 +18,7 @@ describe("project merge candidate discovery", () => {
     const result = findProjectMergeCandidates([
       project(firstId, "2025 北京旅行", { workingDirectories: ["F:\\AI_IDE\\Remote_codex"], conversationCount: 2 }),
       project(secondId, "2026 上海旅行", { workingDirectories: ["f:/ai_ide/remote_codex/"], conversationCount: 10 }),
-      project("unrelated", "另一个工程", { workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+      project("unrelated", "另一个工程", { workingDirectories: ["F:\\AI_IDE\\ChatArchive"] }),
     ]);
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ targetProjectId: secondId, level: "high", score: 100, source: "local" });
@@ -30,11 +30,11 @@ describe("project merge candidate discovery", () => {
     const details = { name: "会话归档系统", description: "保存并检索来自网页和命令行的聊天历史", conversations: [{ id: "a", title: "优化聊天材料索引和正文采集完整性" }], tags: ["会话归档"] };
     expect(findProjectMergeCandidates([
       project(firstId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
-      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\chrome_ai"] }),
+      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\ChatArchive"] }),
     ])).toEqual([]);
     expect(findProjectMergeCandidates([
       project(firstId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }),
-      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\chrome_ai"] }),
+      project(secondId, details.name, { ...details, workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\ChatArchive"] }),
     ])).toEqual([]);
   });
 
@@ -190,10 +190,10 @@ describe("project merge candidate discovery", () => {
   });
 
   it("invalidates cached identity decisions when source directories change but ignores equivalent formatting", () => {
-    const a = project(firstId, "电子相框", { workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\chrome_ai"] });
+    const a = project(firstId, "电子相框", { workingDirectories: ["F:\\AI_IDE\\Remote_codex", "F:\\AI_IDE\\ChatArchive"] });
     const b = project(secondId, "电子相框系统");
     const fingerprint = projectCatalogFingerprint([a, b]);
-    expect(projectCatalogFingerprint([{ ...a, workingDirectories: ["f:/ai_ide/chrome_ai/", "f:/ai_ide/remote_codex", "f:/ai_ide/remote_codex/"] }, b])).toBe(fingerprint);
+    expect(projectCatalogFingerprint([{ ...a, workingDirectories: ["f:/ai_ide/chatarchive/", "f:/ai_ide/remote_codex", "f:/ai_ide/remote_codex/"] }, b])).toBe(fingerprint);
     expect(projectCatalogFingerprint([{ ...a, workingDirectories: ["F:\\AI_IDE\\Remote_codex"] }, b])).not.toBe(fingerprint);
     expect(projectCatalogFingerprint([{ ...a, workingDirectories: [] }, b])).not.toBe(fingerprint);
   });

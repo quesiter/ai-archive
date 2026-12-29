@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import type { CaptureSnapshotV1 } from "@ai-archive/contracts";
+import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import { InlineImages, archiveOriginals, originalFailure, planOriginals, type OriginalUpload } from "../lib/originals";
 import type { NativeConversation } from "../lib/native-conversation";
 

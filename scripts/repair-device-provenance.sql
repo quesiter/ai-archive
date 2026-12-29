@@ -10,7 +10,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
-SELECT pg_advisory_xact_lock(hashtextextended('archive-device-provenance-repair', 0));
+SELECT pg_advisory_xact_lock(hashtextextended('chatarchive-device-provenance-repair', 0));
 
 CREATE TEMP TABLE source_repair_plan ON COMMIT DROP AS
 WITH candidates AS (
@@ -39,7 +39,7 @@ JOIN LATERAL (
       (SELECT d.kind FROM devices d WHERE d.id::text = l.metadata->>'deviceId'),
       (SELECT paired.metadata->>'kind' FROM operation_logs paired
         WHERE paired.scope = 'device' AND paired.entity_type = 'device' AND paired.entity_id = l.metadata->>'deviceId'
-          AND paired.metadata->>'kind' IN ('chrome_extension','openclaw_sync')
+          AND paired.metadata->>'kind' IN ('chrome_extension','local_sync')
         ORDER BY paired.created_at, paired.id LIMIT 1)
     ) = 'chrome_extension'
   ORDER BY l.created_at DESC, l.id DESC LIMIT 1
@@ -59,7 +59,7 @@ JOIN LATERAL (
 JOIN LATERAL (
   SELECT l.metadata->>'kind' AS kind, l.created_at FROM operation_logs l
   WHERE l.scope = 'device' AND l.entity_type = 'device' AND l.entity_id = ids.device_id::text
-    AND l.metadata->>'kind' IN ('chrome_extension', 'openclaw_sync')
+    AND l.metadata->>'kind' IN ('chrome_extension', 'local_sync')
   ORDER BY l.created_at, l.id LIMIT 1
 ) paired ON true
 JOIN LATERAL (

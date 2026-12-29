@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { webProviders } from "@ai-archive/contracts/presentation";
-import { ProviderSchema } from "@ai-archive/contracts";
+import { webProviders } from "@chatarchive/contracts/presentation";
+import { ProviderSchema } from "@chatarchive/contracts";
 import { and, count, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import type { db } from "../db.js";
 import { conversations } from "../schema.js";

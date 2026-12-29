@@ -8,7 +8,7 @@ import { uploadAttachments } from "../src/attachments.js";
 afterEach(() => vi.unstubAllGlobals());
 
 it("limits imports to the explicit manifest and checks both local bytes and the server receipt", async () => {
-  const root = await mkdtemp(join(tmpdir(), "archive-files-"));
+  const root = await mkdtemp(join(tmpdir(), "chatarchive-files-"));
   const file = join(root, "manifest.json");
   const item = { id: randomUUID(), conversationId: randomUUID(), filename: "test.txt", path: "001-test.txt", bytes: 3,
     sha256: createHash("sha256").update("abc").digest("hex") };

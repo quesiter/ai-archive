@@ -35,12 +35,12 @@ describe("source working-directory identity", () => {
 
   it("requires equality of every known directory, without parent, basename or overlap matching", () => {
     const remote = "F:\\AI_IDE\\Remote_codex";
-    const chrome = "F:\\AI_IDE\\chrome_ai";
-    for (const different of [chrome, `${remote}\\subproject`, "G:\\AI_IDE\\Remote_codex", `${remote}_fork`]) {
+    const chatArchive = "F:\\AI_IDE\\ChatArchive";
+    for (const different of [chatArchive, `${remote}\\subproject`, "G:\\AI_IDE\\Remote_codex", `${remote}_fork`]) {
       expect(projectDirectoryIdentity({ workingDirectories: [remote] }, { workingDirectories: [different] })).toBe("different");
     }
-    expect(projectDirectoryIdentity({ workingDirectories: [remote] }, { workingDirectories: [remote, chrome] })).toBe("different");
-    expect(projectDirectoryIdentity({ workingDirectories: [remote, chrome] }, { workingDirectories: [chrome, remote] })).toBe("same");
-    expect(normalizedProjectDirectories({ workingDirectories: [remote, remote, "relative", chrome] })).toEqual(["f:/ai_ide/chrome_ai", "f:/ai_ide/remote_codex"]);
+    expect(projectDirectoryIdentity({ workingDirectories: [remote] }, { workingDirectories: [remote, chatArchive] })).toBe("different");
+    expect(projectDirectoryIdentity({ workingDirectories: [remote, chatArchive] }, { workingDirectories: [chatArchive, remote] })).toBe("same");
+    expect(normalizedProjectDirectories({ workingDirectories: [remote, remote, "relative", chatArchive] })).toEqual(["f:/ai_ide/chatarchive", "f:/ai_ide/remote_codex"]);
   });
 });

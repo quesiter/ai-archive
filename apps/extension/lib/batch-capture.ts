@@ -1,4 +1,4 @@
-import type { RecaptureNext, RecaptureReport, RecaptureTask } from "@ai-archive/contracts";
+import type { RecaptureNext, RecaptureReport, RecaptureTask } from "@chatarchive/contracts";
 
 export interface BatchCaptureResult { captureId?: string; outcome?: "failed" | "attention" | "skipped"; message?: string }
 export class BatchRecaptureHttpError extends Error {
@@ -36,7 +36,7 @@ export function batchTaskUrl(task: RecaptureTask) {
   // Both the origin and session path are independently checked in the runner.
   const safe = `https://chatgpt.com/c/${encodeURIComponent(task.sessionId)}`;
   if (!/^[a-zA-Z0-9_-]{8,128}$/.test(task.sessionId) || task.url !== safe) throw new Error("补采链接无效");
-  return `${safe}#ai-archive-batch=${task.leaseToken}`;
+  return `${safe}#chatarchive-batch=${task.leaseToken}`;
 }
 export function ownsBatchTab(url: string | undefined, task: RecaptureTask): boolean {
   return url === batchTaskUrl(task);

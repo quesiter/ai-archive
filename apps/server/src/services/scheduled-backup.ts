@@ -32,7 +32,7 @@ export async function runScheduledBackup(now = new Date()) {
   );
   if (Number(parts.hour) < hour) return;
   await mkdir(config.BACKUP_DIR, { recursive: true, mode: 0o700 });
-  const filename = `archive-${parts.year}-${parts.month}-${parts.day}.ndjson.gz`;
+  const filename = `chatarchive-${parts.year}-${parts.month}-${parts.day}.ndjson.gz`;
   const finalPath = join(config.BACKUP_DIR, filename);
   try {
     await access(finalPath);

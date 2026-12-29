@@ -6,7 +6,7 @@ import {
   WINDOWS_SYNC_UPDATE_FILE,
   WINDOWS_SYNC_UPDATE_LIMIT,
   WindowsSyncUpdate,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 import { config } from "../config.js";
 
 // Only an operator-signed, device-specific plan may be served. No client-supplied path.

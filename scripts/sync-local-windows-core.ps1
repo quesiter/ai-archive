@@ -21,7 +21,7 @@ function Invoke-Checked([string]$Program, [string[]]$Arguments) {
 
 function Show-Usage {
   Write-Host @"
-知言归藏 Windows 本地同步（启动器 V2.5.8）
+知言归藏 ChatArchive Windows 本地同步
 
   sync-local-windows.bat              安装或重启后台同步
   sync-local-windows.bat status      打开本地同步状态页
@@ -60,26 +60,26 @@ if ($BuildFromSource) {
     $pnpm = Get-Command pnpm -ErrorAction SilentlyContinue
     if (-not $pnpm) { throw "pnpm is required for a source build." }
     Invoke-Checked $pnpm.Source @("install")
-    Invoke-Checked $pnpm.Source @("--filter", "@ai-archive/contracts", "build")
-    Invoke-Checked $pnpm.Source @("--filter", "@ai-archive/local-sync", "build")
+    Invoke-Checked $pnpm.Source @("--filter", "@chatarchive/contracts", "build")
+    Invoke-Checked $pnpm.Source @("--filter", "@chatarchive/local-sync", "build")
   } finally { Pop-Location }
 }
 
 if (-not (Test-Path -LiteralPath $AgentPath)) { throw "Sync agent was not found: $AgentPath" }
 $AgentPath = (Resolve-Path -LiteralPath $AgentPath).Path
-$serverUrl = Get-EnvDefault "AI_ARCHIVE_SERVER" "https://chatarchive.gyee.tech:18447"
-$configPath = Get-EnvDefault "AI_ARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\ai-archive\openclaw-sync.json")
-$openClawRoot = Get-EnvDefault "AI_ARCHIVE_OPENCLAW_ROOT" (Join-Path $env:USERPROFILE ".openclaw")
-$codexRoot = Get-EnvDefault "AI_ARCHIVE_CODEX_ROOT" (Join-Path $env:USERPROFILE ".codex")
+$serverUrl = Get-EnvDefault "CHATARCHIVE_SERVER" "https://chatarchive.gyee.tech:18447"
+$configPath = Get-EnvDefault "CHATARCHIVE_SYNC_CONFIG" (Join-Path $env:USERPROFILE ".config\chatarchive\local-sync.json")
+$openClawRoot = Get-EnvDefault "CHATARCHIVE_OPENCLAW_ROOT" (Join-Path $env:USERPROFILE ".openclaw")
+$codexRoot = Get-EnvDefault "CHATARCHIVE_CODEX_ROOT" (Join-Path $env:USERPROFILE ".codex")
 $claudeHome = Get-EnvDefault "CLAUDE_CONFIG_DIR" (Join-Path $env:USERPROFILE ".claude")
-$claudeRoot = Get-EnvDefault "AI_ARCHIVE_CLAUDE_CODE_ROOT" (Join-Path $claudeHome "projects")
-$grokBuildRoot = Get-EnvDefault "AI_ARCHIVE_GROK_BUILD_ROOT" (Get-EnvDefault "GROK_HOME" (Join-Path $env:USERPROFILE ".grok"))
-if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $env:AI_ARCHIVE_GROK_BUILD_ROOT = $grokBuildRoot }
-$recentDays = Get-EnvDefault "AI_ARCHIVE_SAFE_RECENT_DAYS" "14"
-$maxFiles = Get-EnvDefault "AI_ARCHIVE_SAFE_MAX_FILES" "60"
-$maxFileMb = Get-EnvDefault "AI_ARCHIVE_SAFE_MAX_FILE_MB" "50"
-$maxMessages = Get-EnvDefault "AI_ARCHIVE_SAFE_MAX_MESSAGES" "12000"
-$delayMs = Get-EnvDefault "AI_ARCHIVE_SYNC_DELAY_MS" "750"
+$claudeRoot = Get-EnvDefault "CHATARCHIVE_CLAUDE_CODE_ROOT" (Join-Path $claudeHome "projects")
+$grokBuildRoot = Get-EnvDefault "CHATARCHIVE_GROK_BUILD_ROOT" (Get-EnvDefault "GROK_HOME" (Join-Path $env:USERPROFILE ".grok"))
+if (Test-Path -LiteralPath $grokBuildRoot -PathType Container) { $env:CHATARCHIVE_GROK_BUILD_ROOT = $grokBuildRoot }
+$recentDays = Get-EnvDefault "CHATARCHIVE_SAFE_RECENT_DAYS" "14"
+$maxFiles = Get-EnvDefault "CHATARCHIVE_SAFE_MAX_FILES" "60"
+$maxFileMb = Get-EnvDefault "CHATARCHIVE_SAFE_MAX_FILE_MB" "50"
+$maxMessages = Get-EnvDefault "CHATARCHIVE_SAFE_MAX_MESSAGES" "12000"
+$delayMs = Get-EnvDefault "CHATARCHIVE_SYNC_DELAY_MS" "750"
 $env:NODE_OPTIONS = "--max-old-space-size=4096 $($env:NODE_OPTIONS)".Trim()
 
 if ($commandName -eq "status") {

@@ -1,4 +1,4 @@
-import type { AdapterHeartbeat } from "@ai-archive/contracts";
+import type { AdapterHeartbeat } from "@chatarchive/contracts";
 import {
   bigint,
   boolean,
@@ -25,7 +25,7 @@ import type {
   MessageRole,
   Provider,
   SegmentType,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 
 export type SourceReviewBodyKind = "map_rendering" | "partial_rendering" | "attachment_preview" | "source_text";
 

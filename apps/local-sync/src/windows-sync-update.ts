@@ -9,7 +9,7 @@ import {
   WINDOWS_SYNC_UPDATE_PATH,
   WindowsSyncUpdate,
   windowsSyncSignedMetadata,
-} from "@ai-archive/contracts";
+} from "@chatarchive/contracts";
 
 export const WINDOWS_SYNC_RESTART_CODE = 42;
 
@@ -46,14 +46,14 @@ export async function readUpdateResponse(response: Response, limit = WINDOWS_SYN
 }
 
 export function supervisedWindowsUpdate(agent: string | undefined) {
-  if (process.platform !== "win32" || process.env.AI_ARCHIVE_WINDOWS_UPDATE_SUPERVISOR !== "1" ||
-      !agent || basename(agent) !== "openclaw-sync.cjs") return null;
+  if (process.platform !== "win32" || process.env.CHATARCHIVE_WINDOWS_UPDATE_SUPERVISOR !== "1" ||
+      !agent || basename(agent) !== "local-sync.cjs") return null;
   let nextCheck = 0;
   let readyReported = false;
   return {
     async reportReady() {
       if (readyReported) return;
-      if (process.env.AI_ARCHIVE_WINDOWS_UPDATE_TRIAL === "1") await writeFile(`${agent}.ready`, "ready\n");
+      if (process.env.CHATARCHIVE_WINDOWS_UPDATE_TRIAL === "1") await writeFile(`${agent}.ready`, "ready\n");
       readyReported = true;
     },
     async check(config: { serverUrl: string; deviceToken: string }, current: string): Promise<boolean> {

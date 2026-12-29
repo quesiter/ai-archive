@@ -2,7 +2,7 @@ import { parse } from "node-html-parser";
 import { describe, expect, it } from "vitest";
 import { renderReportEmailHtml } from "../src/services/report-email.js";
 
-const reportUrl = "https://archive.example.test/reports/report-1";
+const reportUrl = "https://chatarchive.example.com/reports/report-1";
 
 function render(bodyMarkdown: string, title = "周报（2026年10月5日—2026年10月11日）") {
   return renderReportEmailHtml({ title, bodyMarkdown, reportUrl });

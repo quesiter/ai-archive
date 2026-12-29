@@ -1,9 +1,9 @@
-import type { CaptureDeltaV1, CapturePayloadV1 } from "@ai-archive/contracts";
+import type { CaptureDeltaV1, CapturePayloadV1 } from "@chatarchive/contracts";
 
 export interface OutboxRecord {
   id: string;
   payload: CapturePayloadV1;
-  wireBody?: Blob;
+  wireBody: Blob;
   attempts: number;
   nextAttemptAt: number;
   createdAt: number;
@@ -30,7 +30,7 @@ export async function encodeUpload(payload: CapturePayloadV1): Promise<Blob> {
   return new Response(source.stream().pipeThrough(new CompressionStream("gzip"))).blob();
 }
 
-const DB_NAME = "ai-conversation-archive";
+const DB_NAME = "chatarchive";
 const STORE_NAME = "outbox";
 
 function isDeltaPayload(payload: CapturePayloadV1): payload is CaptureDeltaV1 {
@@ -45,13 +45,11 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 async function database(): Promise<IDBDatabase> {
-  const request = indexedDB.open(DB_NAME, 2);
+  const request = indexedDB.open(DB_NAME, 1);
   request.onupgradeneeded = () => {
-    const store = request.result.objectStoreNames.contains(STORE_NAME)
-      ? request.transaction!.objectStore(STORE_NAME)
-      : request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
-    if (!store.indexNames.contains("nextAttemptAt")) store.createIndex("nextAttemptAt", "nextAttemptAt");
-    if (!store.indexNames.contains("createdAt")) store.createIndex("createdAt", "createdAt");
+    const store = request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
+    store.createIndex("nextAttemptAt", "nextAttemptAt");
+    store.createIndex("createdAt", "createdAt");
   };
   return requestResult(request);
 }
@@ -80,14 +78,6 @@ async function updateRecord(id: string, change: Partial<OutboxRecord>): Promise<
     const record = await requestResult<OutboxRecord | undefined>(store.get(id));
     if (record) await requestResult(store.put({ ...record, ...change }));
   });
-}
-
-export async function uploadBody(record: OutboxRecord): Promise<Blob> {
-  if (record.wireBody) return record.wireBody;
-  // Records written by previous extension versions acquire a reusable body on first retry.
-  const wireBody = await encodeUpload(record.payload);
-  await updateRecord(record.id, { wireBody });
-  return wireBody;
 }
 
 export async function enqueue(payload: CapturePayloadV1, batch?: { itemId: string; operationId: string }): Promise<string> {

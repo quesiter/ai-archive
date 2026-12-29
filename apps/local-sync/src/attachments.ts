@@ -4,7 +4,7 @@ import type { Stats } from "node:fs";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { archiveOrigins, AttachmentNameSchema, ATTACHMENT_PART_BYTES, fetchArchive, isVideoAttachment,
-  MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, type CodexAttachmentSource } from "@ai-archive/contracts";
+  MAX_ATTACHMENT_BYTES, MAX_INLINE_ATTACHMENT_BYTES, type CodexAttachmentSource } from "@chatarchive/contracts";
 import { z } from "zod";
 import { AuthenticationRevoked } from "./sync-auth.js";
 
