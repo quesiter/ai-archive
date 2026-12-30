@@ -4,7 +4,7 @@ packages:
 
 overrides:
   'glob@>=9.0.0 <14.0.6': 14.0.6
-  'minimatch@>=9.0.0 <11.0.10': 11.0.10
+  'minimatch@>=9.0.0 <11.0.30': 11.0.30
   'archiver-utils>glob': 14.0.6
   'exceljs>unzipper': 0.12.5
   'ws@>=8.0.0 <8.23.0': 8.23.0

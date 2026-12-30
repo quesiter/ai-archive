@@ -123,8 +123,15 @@ test("desktop worker guards startup and stops its watcher on parent EOF", { time
   await copyFile(join(__dirname, "../local-sync/dist/index.cjs"), join(home, "local-sync.cjs"));
   // Simulate each response from the Windows task inventory without modifying it.
   await writeFile(join(home, "probe.cjs"), `
-    require("node:child_process").spawnSync = (file) => {
+    require("node:child_process").spawnSync = (file, args) => {
       if (!file.endsWith("powershell.exe")) throw new Error("unexpected child");
+      const pattern = new RegExp(args.at(-1).match(/CommandLine -match '([^']+)'/)[1], "i");
+      const assert = require("node:assert/strict");
+      assert.ok(pattern.test('node.exe "F:/Old Kit/openclaw-sync.cjs" run --recent-days 14'));
+      assert.ok(pattern.test('node.exe openclaw-sync/dist/index.cjs run'));
+      assert.ok(pattern.test('node.exe local-sync.cjs run'));
+      assert.ok(!pattern.test('node.exe "F:/ChatArchive/runtime/worker.cjs" run'));
+      assert.ok(!pattern.test('node.exe "F:/Old Kit/openclaw-sync.cjs" mcp'));
       return { status: Number(process.env.TEST_PROBE_EXIT) };
     };
   `);

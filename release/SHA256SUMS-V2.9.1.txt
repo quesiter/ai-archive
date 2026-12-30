@@ -1,0 +1,5 @@
+aeefc96091316a6cef9d3fa2b0685a99a1bcf889d3356a612b7c352d1689f50d  chatarchive-extension-V2.9.1-chrome.zip
+bd5fd265ef0d56c607a8d4efcfefff735c1dd02dd649240e1bd335df54fef1f1  chatarchive-windows-sync-V2.9.1.zip
+5006737c855851e462b9861b9e7d0ea4a6037ebf650e15557716cc328055314b  chatarchive-macos-sync-V2.9.1.tar.gz
+e2475389739e2cf9e52f253d8fe041ca0dfcf3cec45d13d47d6aca20c2c01b24  chatarchive-nas-V2.9.1-clean-install.tar.gz
+ed43ed607cbbe80459dd8d52ff72fcb347b62e50a30cdf691c1e081a350562bd  release-qualification-V2.9.1.json

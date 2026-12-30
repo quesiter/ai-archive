@@ -1,6 +1,6 @@
 {
   "name": "chatarchive",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "private": true,
   "packageManager": "pnpm@11.8.0",
   "engines": {
@@ -20,7 +20,7 @@
     "docs:check": "node scripts/check-docs.mjs",
     "release:check": "node scripts/check-release.mjs",
     "test:packaging": "python scripts/test-release-packaging.py",
-    "test:desktop": "cargo test --locked --manifest-path apps/desktop/Cargo.toml && pnpm --filter @chatarchive/local-sync build && node --test apps/desktop/worker.test.cjs",
+    "test:desktop": "cargo test --locked --manifest-path apps/desktop/Cargo.toml && powershell -NoProfile -NonInteractive -File apps/desktop/legacy-task.test.ps1 && pnpm --filter @chatarchive/local-sync build && node --test apps/desktop/worker.test.cjs",
     "test:launchers": "python scripts/test-windows-sync-launcher.py && python scripts/test-macos-sync-launcher.py",
     "benchmark:search": "pnpm --filter @chatarchive/server benchmark:search",
     "package:chrome": "pnpm --filter @chatarchive/extension zip && node scripts/package-chrome.mjs",

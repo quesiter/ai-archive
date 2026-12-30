@@ -39,16 +39,18 @@ describe("parseReleaseNotes", () => {
 
   it("keeps one group per day and retains all merged update topics", () => {
     expect(new Set(releaseNotes.map(note=>note.date)).size).toBe(releaseNotes.length);
-    expect(releaseNotes[0]).toMatchObject({date:"2026-12-29",version:"V2.9.0",title:"知言归藏英文名改为 ChatArchive"});
+    expect(releaseNotes[0]).toMatchObject({date:"2026-12-30",version:"V2.9.1",title:"Windows 桌面客户端自动迁移修复"});
+    expect(releaseNotes[0]!.body).toContain("计划任务");
+    expect(releaseNotes[1]).toMatchObject({date:"2026-12-29",version:"V2.9.0",title:"知言归藏英文名改为 ChatArchive"});
     for (const topic of ["chatarchive-sync", "CHATARCHIVE_", "V2.8.9", "0049", "重复主键", "V2.8.8", "相对链接", "银行卡号", "根会话", "V2.8.7", "最近确认日期", "用户原话", "当日暂缓", "明确终止", "0048"]) {
-      expect(releaseNotes[0]!.body).toContain(topic);
-    }
-    expect(releaseNotes[1]).toMatchObject({date:"2026-12-27",version:"V2.8.6",title:"自动分类、标签归属与报告修复"});
-    for (const topic of ["自动标签", "同名项目", "定时报告", "V2.8.5", "ZIP 导入", "当前账号", "TypeScript", "V2.8.4", "SHA-256", "512 MiB"]) {
       expect(releaseNotes[1]!.body).toContain(topic);
     }
-    expect(releaseNotes[2]).toMatchObject({date:"2026-12-26",version:"V2.8.3",title:"Codex 文件归档与近六个月补采"});
-    expect(releaseNotes[3]).toMatchObject({date:"2026-12-23",version:"V2.8.1",title:"附件采集、补传与服务器核验"});
+    expect(releaseNotes[2]).toMatchObject({date:"2026-12-27",version:"V2.8.6",title:"自动分类、标签归属与报告修复"});
+    for (const topic of ["自动标签", "同名项目", "定时报告", "V2.8.5", "ZIP 导入", "当前账号", "TypeScript", "V2.8.4", "SHA-256", "512 MiB"]) {
+      expect(releaseNotes[2]!.body).toContain(topic);
+    }
+    expect(releaseNotes[3]).toMatchObject({date:"2026-12-26",version:"V2.8.3",title:"Codex 文件归档与近六个月补采"});
+    expect(releaseNotes[4]).toMatchObject({date:"2026-12-23",version:"V2.8.1",title:"附件采集、补传与服务器核验"});
     const decemberEighth = releaseNotes.find(note => note.date === "2026-12-08");
     expect(decemberEighth).toMatchObject({date:"2026-12-08",version:"V2.7.1",title:"家庭多用户隔离与 MCP 接入体验"});
     for (const topic of ["只读密钥表单", "默认使用简体中文", "家庭多用户账户", "加密只读 API", "产品演进"]) expect(decemberEighth?.body).toContain(topic);

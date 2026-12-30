@@ -1,6 +1,6 @@
 # 知言归藏 ChatArchive Windows 本地同步代理
 
-> 更新日期：2026-12-29，发布包和同步内核 `V2.9.0`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
+> 更新日期：2026-12-30，发布包和同步内核 `V2.9.1`。Codex/Claude Code 支持真实来源工作目录采集及历史目录元数据补传。代理只读扫描本地 OpenClaw、Codex、Claude Code 会话并通过设备 Token 上传；不会读取模型密钥、Cookie 或 credential 文件。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -13,7 +13,7 @@
 从更名前的版本切换时，用原版启动器卸载旧计划任务，保留配置备份。ChatArchive 使用新的配置和进度目录，需要重新配对并核对自定义采集目录。下文的升级和重配说明适用于已使用 ChatArchive 的设备。
 
 1. 安装 Node.js 22 或 24 LTS，确认 `node` 在 `PATH` 中。
-2. 解压 `chatarchive-windows-sync-V2.9.0.zip` 到固定目录，例如 `%LOCALAPPDATA%\ChatArchive\Sync`。
+2. 解压 `chatarchive-windows-sync-V2.9.1.zip` 到固定目录，例如 `%LOCALAPPDATA%\ChatArchive\Sync`。
 3. 在 Web“设备”页创建“本地同步代理”配对码。
 4. 双击 `sync-local-windows.bat`，输入配对码。
 5. 默认先执行近期安全重建，再安装并启动当前用户的隐藏计划任务。
@@ -163,7 +163,7 @@ Remove-Item -LiteralPath "$env:USERPROFILE\.config\chatarchive\local-sync.json"
 - 网络/5xx：代理从5秒指数退避，最高15分钟、最多6次；429遵循`Retry-After`；其他验证类4xx不无限重试。
 - Web设备状态长期不更新：检查heartbeat请求；正常时会回传V2.4.2、Windows、最近扫描/成功同步/错误和跟踪/跳过文件数。
 
-发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/chatarchive-windows-sync-V2.9.0.zip`，并复用同一core脚本。
+发布包由仓库根目录 `pnpm package:windows-sync` 生成，默认输出 `release/chatarchive-windows-sync-V2.9.1.zip`，并复用同一core脚本。
 
 ## Grok Build CLI 与 Desktop 采集
 

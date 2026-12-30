@@ -34,6 +34,31 @@ fn task(operation: &str) -> i32 {
         .unwrap_or(13)
 }
 
+// Keep the PowerShell boundary free of paths, command lines and credentials.
+fn task_issue(code: i32) -> Option<&'static str> {
+    match code {
+        0 | 11 | 12 => None,
+        14 => Some("task-definition"),
+        15 => Some("task-conflict"),
+        16 => Some("restore"),
+        _ => Some("task-check"),
+    }
+}
+
+fn import_issue(outcome: migration::Outcome) -> &'static str {
+    use migration::Outcome;
+    match outcome {
+        Outcome::OtherServer => "other-server",
+        Outcome::InvalidProfile => "invalid-profile",
+        Outcome::InvalidState => "invalid-state",
+        Outcome::ExistingState => "existing-state",
+        Outcome::AmbiguousState => "ambiguous-state",
+        Outcome::None | Outcome::Conflict => "conflict",
+        Outcome::Failed => "failed",
+        Outcome::Migrated => "done",
+    }
+}
+
 impl Desktop {
     pub(super) fn import_legacy(&mut self) {
         if !migration::candidate(&self.paths.config) {
@@ -41,13 +66,13 @@ impl Desktop {
         }
         self.view().migration = "checking";
         self.status("正在检查旧版配置");
-        if !migration::eligible(&self.paths.config) {
-            self.block_import("unsupported");
+        if let Err(outcome) = migration::preflight(&self.paths.config) {
+            self.block_import(import_issue(outcome));
             return;
         }
         let previous = task("stop");
-        if !matches!(previous, 0 | 11 | 12) {
-            self.block_import("conflict");
+        if let Some(issue) = task_issue(previous) {
+            self.block_import(issue);
             return;
         }
         let result = migration::migrate(&self.paths.config);
@@ -65,8 +90,7 @@ impl Desktop {
                     "conflict"
                 }
             }
-            migration::Outcome::None | migration::Outcome::Conflict => "conflict",
-            migration::Outcome::Failed => "failed",
+            error => import_issue(error),
         };
         if previous != 0 {
             let command = if previous == 11 {
@@ -111,8 +135,15 @@ impl Desktop {
         self.view().migration = issue;
         self.revoked = true;
         self.status(match issue {
-            "unsupported" => "旧版配置或进度不适用，原任务未改动",
-            "conflict" => "发现同步任务或进度冲突，未接管",
+            "other-server" => "旧版配置指向其他服务，未迁移设备授权",
+            "invalid-profile" => "旧版配对信息或采集设置无效",
+            "invalid-state" => "无法读取或合并旧版同步进度",
+            "existing-state" => "新版目录已有同步进度，未覆盖",
+            "ambiguous-state" => "旧版目录有多套配置或进度，无法确认归属",
+            "task-definition" => "旧任务的账户、启动参数或配置路径不符合自动接管条件",
+            "task-conflict" => "检测到其他同步任务或无法确认归属的同步进程",
+            "task-check" => "无法检查或停用旧版同步任务",
+            "conflict" => "迁移路径或文件发生冲突，未覆盖现有文件",
             "restore" => "迁移失败，请检查旧版任务",
             _ => "配置迁移失败，已保留原文件",
         });

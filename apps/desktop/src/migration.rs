@@ -1,6 +1,6 @@
 //! One-time import of the previous Windows sync agent. Only the sync profile
 //! and its acknowledged cursors are eligible. Never import MCP credentials.
-use crate::config::parse_server;
+use crate::config::{self, parse_server};
 use serde_json::{json, Value};
 use std::os::windows::fs::MetadataExt;
 use std::{
@@ -24,12 +24,26 @@ const CHANGES: &str = "local-sync-state.json.changes";
 const OLD_CONFIG: &str = "openclaw-sync.json";
 const OLD_STATE: &str = "openclaw-sync-state.json";
 
+// V2.8.9 already routed exactly these retired entries to the managed service.
+// They are import identifiers only. Never use them for requests or navigation.
+const RETIRED_SERVERS: [&str; 4] = [
+    "https://ai-archive.cuizhaoyang.cn",
+    "https://chatarchiverelay.gyee.tech",
+    "https://chatarchiverelay.cuizhaoyang.com",
+    "https://cuizhaoyang.com/_archive-relay",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     None,
     Migrated,
     Failed,
     Conflict,
+    OtherServer,
+    InvalidProfile,
+    InvalidState,
+    ExistingState,
+    AmbiguousState,
 }
 
 type Result<T> = std::result::Result<T, Outcome>;
@@ -62,8 +76,9 @@ pub fn candidate(config: &Path) -> bool {
 
 /// Read-only preflight before suspending the old task. Never reuse this
 /// snapshot during the switch: the active agent may still acknowledge files.
-pub fn eligible(config: &Path) -> bool {
-    default_root(config).is_some_and(|root| inspect(&root).is_ok())
+pub fn preflight(config: &Path) -> Result<()> {
+    let root = default_root(config).ok_or(Outcome::None)?;
+    inspect(&root).map(|_| ())
 }
 
 static RECEIPT: Mutex<Option<Receipt>> = Mutex::new(None);
@@ -142,9 +157,28 @@ fn parse(raw: &str) -> Result<Value> {
     serde_json::from_str(raw.trim_start_matches('\u{feff}')).map_err(|_| Outcome::Failed)
 }
 
-fn validate_config(raw: &str) -> Result<()> {
-    parse_server(raw).ok_or(Outcome::Failed)?;
-    let config = parse(raw)?;
+fn prepare_config(raw: &str) -> Result<String> {
+    let mut profile = parse(raw).map_err(|_| Outcome::InvalidProfile)?;
+    let url = profile["serverUrl"]
+        .as_str()
+        .ok_or(Outcome::InvalidProfile)?
+        .trim();
+    let target = if RETIRED_SERVERS.contains(&url.strip_suffix('/').unwrap_or(url)) {
+        profile["serverUrl"] = Value::from(config::DIRECT);
+        serde_json::to_string(&profile).map_err(|_| Outcome::InvalidProfile)?
+    } else if config::origin(url).is_some() {
+        raw.to_owned()
+    } else {
+        return Err(Outcome::OtherServer);
+    };
+    // Validate the exact bytes the desktop worker will receive, including the
+    // original credentials. Keep the old profile untouched even on rollback.
+    parse_server(&target).ok_or(Outcome::InvalidProfile)?;
+    validate_preferences(&profile)?;
+    Ok(target)
+}
+
+fn validate_preferences(config: &Value) -> Result<()> {
     let path = |value: &Value| {
         value
             .as_str()
@@ -158,7 +192,7 @@ fn validate_config(raw: &str) -> Result<()> {
             .get("scanSeconds")
             .is_some_and(|v| !matches!(v.as_u64(), Some(15..=3600)))
     {
-        return Err(Outcome::Failed);
+        return Err(Outcome::InvalidProfile);
     }
     for key in [
         "codexRoots",
@@ -168,7 +202,7 @@ fn validate_config(raw: &str) -> Result<()> {
     ] {
         if let Some(value) = config.get(key) {
             if !value.as_array().is_some_and(|list| list.iter().all(path)) {
-                return Err(Outcome::Failed);
+                return Err(Outcome::InvalidProfile);
             }
         }
     }
@@ -189,11 +223,30 @@ fn journal(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
+// A V2.8.x launcher can use openclaw-sync.json but create local-sync-state.json
+// in the same old directory. Never borrow cursors from a second profile or
+// guess which stream is current if both have acknowledged files.
+fn load_state(source: &Path) -> Result<Option<Vec<u8>>> {
+    if present(&source.join(CONFIG), false)? {
+        return Err(Outcome::AmbiguousState);
+    }
+    let legacy = read_state(source, OLD_STATE)?;
+    if present(&source.join(STATE), false)? || !journal(&source.join(CHANGES))?.is_empty() {
+        if legacy.is_some() {
+            return Err(Outcome::AmbiguousState);
+        }
+        return read_state(source, STATE)?
+            .ok_or(Outcome::Conflict)
+            .map(Some);
+    }
+    Ok(legacy)
+}
+
 /// Match SyncStateStore.read, including a journal-only first sync, deletions,
 /// and metadata updates. Packing locks and unfinished writes are not cursors.
-fn load_state(source: &Path) -> Result<Option<Vec<u8>>> {
-    let path = source.join(OLD_STATE);
-    let dir = source.join(format!("{OLD_STATE}.changes"));
+fn read_state(source: &Path, filename: &str) -> Result<Option<Vec<u8>>> {
+    let path = source.join(filename);
+    let dir = source.join(format!("{filename}.changes"));
     let entries = journal(&dir)?;
     let mut state = if present(&path, false)? {
         parse(&read(&path)?)?
@@ -386,13 +439,16 @@ fn inspect(root: &Path) -> Result<Snapshot> {
         return Err(Outcome::None);
     }
     if present(&target.join(STATE), false)? || present(&target.join(CHANGES), true)? {
-        return Err(Outcome::Conflict);
+        return Err(Outcome::ExistingState);
     }
-    let raw = read(&source.join(OLD_CONFIG))?;
-    validate_config(&raw)?;
-    let state = load_state(&source)?;
-    if read(&source.join(OLD_CONFIG))? != raw {
-        return Err(Outcome::Failed);
+    let original = read(&source.join(OLD_CONFIG))?;
+    let raw = prepare_config(&original)?;
+    let state = load_state(&source).map_err(|error| match error {
+        Outcome::Failed => Outcome::InvalidState,
+        other => other,
+    })?;
+    if read(&source.join(OLD_CONFIG))? != original {
+        return Err(Outcome::Conflict);
     }
     Ok(Snapshot {
         target,
@@ -503,13 +559,109 @@ mod tests {
     fn custom_server_does_not_trigger_a_switch_or_retarget_credentials() {
         let f = Fixture::new();
         let path = f.old.join(OLD_CONFIG);
-        let raw = read(&path)
-            .unwrap()
-            .replace(DIRECT, "https://sync.example.org");
-        fs::write(&path, &raw).unwrap();
-        assert!(matches!(inspect(&f.root), Err(Outcome::Failed)));
-        assert!(matches!(import(&f.root), Err(Outcome::Failed)));
-        assert_eq!(read(&path).unwrap(), raw);
+        let template = read(&path).unwrap();
+        for url in [
+            "https://sync.example.org",
+            "http://ai-archive.cuizhaoyang.cn",
+            "https://ai-archive.cuizhaoyang.cn.example.org",
+            "https://ai-archive.cuizhaoyang.cn@other.example",
+            "https://ai-archive.cuizhaoyang.cn:8080",
+            "https://ai-archive.cuizhaoyang.cn/path",
+            "https://cuizhaoyang.com",
+            "https://cuizhaoyang.com/_archive-relay?x",
+            "https://cuizhaoyang.com/_archive-relay//",
+            "https://chatarchiverelay.gyee.tech/#other",
+        ] {
+            let raw = template.replace(DIRECT, url);
+            fs::write(&path, &raw).unwrap();
+            assert!(matches!(inspect(&f.root), Err(Outcome::OtherServer)));
+            assert!(matches!(import(&f.root), Err(Outcome::OtherServer)));
+            assert_eq!(read(&path).unwrap(), raw);
+            assert!(!f.new.exists());
+        }
+    }
+
+    #[test]
+    fn retired_endpoints_are_only_rewritten_in_the_migrated_copy() {
+        for server in RETIRED_SERVERS {
+            let f = Fixture::new();
+            let path = f.old.join(OLD_CONFIG);
+            let original = read(&path).unwrap().replace(DIRECT, server);
+            fs::write(&path, &original).unwrap();
+            assert!(parse_server(&original).is_none());
+            assert!(inspect(&f.root).is_ok());
+            assert!(!f.new.exists());
+            assert_eq!(read(&path).unwrap(), original);
+
+            // The legacy agent can acknowledge one last update before stopping.
+            fs::write(f.journal().join("1.json"), r#"{"files":{"x":"last"}}"#).unwrap();
+            let receipt = import(&f.root).unwrap();
+            let saved = read(&f.new.join(CONFIG)).unwrap();
+            let mut expected = parse(&original).unwrap();
+            expected["serverUrl"] = json!(DIRECT);
+            assert_eq!(parse(&saved).unwrap(), expected);
+            assert_eq!(parse_server(&saved).as_deref(), Some(DIRECT));
+            assert_eq!(
+                parse(&read(&f.new.join(STATE)).unwrap()).unwrap()["files"]["x"],
+                "last"
+            );
+            assert_eq!(read(&path).unwrap(), original);
+            receipt.undo().unwrap();
+            assert_eq!(read(&path).unwrap(), original);
+            assert!(!f.new.join(CONFIG).exists() && !f.new.join(STATE).exists());
+        }
+    }
+
+    #[test]
+    fn historical_default_still_requires_valid_credentials_and_preferences() {
+        let f = Fixture::new();
+        let mut profile = parse(&read(&f.old.join(OLD_CONFIG)).unwrap()).unwrap();
+        profile["serverUrl"] = json!("https://ai-archive.cuizhaoyang.cn/");
+        assert!(prepare_config(&profile.to_string()).is_ok());
+        for (key, bad) in [
+            ("deviceId", json!("invalid")),
+            ("deviceToken", json!("short")),
+            ("scanSeconds", json!(0)),
+            ("codexRoots", json!([false])),
+        ] {
+            let mut altered = profile.clone();
+            altered[key] = bad;
+            assert_eq!(
+                prepare_config(&altered.to_string()),
+                Err(Outcome::InvalidProfile)
+            );
+        }
+    }
+
+    #[test]
+    fn recognizes_v28_state_name_in_legacy_dir_without_mixing_profiles() {
+        let f = Fixture::new();
+        let dir = f.old.join(CHANGES);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("001.json"), r#"{"files":{"recent":"cursor"}}"#).unwrap();
+        assert!(inspect(&f.root).unwrap().state.is_some());
+        fs::write(f.old.join(STATE), r#"{"files":{"earlier":"ack"}}"#).unwrap();
+        let receipt = import(&f.root).unwrap();
+        assert_eq!(
+            parse(&read(&f.new.join(STATE)).unwrap()).unwrap(),
+            json!({"files":{"earlier":"ack","recent":"cursor"}})
+        );
+        receipt.undo().unwrap();
+        fs::write(f.old.join(OLD_STATE), r#"{"files":{}}"#).unwrap();
+        assert!(matches!(import(&f.root), Err(Outcome::AmbiguousState)));
+        fs::remove_file(f.old.join(OLD_STATE)).unwrap();
+        fs::write(f.old.join(CONFIG), "{}").unwrap();
+        assert!(matches!(import(&f.root), Err(Outcome::AmbiguousState)));
+        assert!(!f.new.join(CONFIG).exists());
+    }
+
+    #[test]
+    fn two_old_profiles_do_not_share_cursors_even_when_only_one_state_exists() {
+        let f = Fixture::new();
+        fs::write(f.old.join(CONFIG), "{}").unwrap();
+        assert!(matches!(inspect(&f.root), Err(Outcome::AmbiguousState)));
+        fs::write(f.old.join(OLD_STATE), r#"{"files":{"x":"cursor"}}"#).unwrap();
+        assert!(matches!(import(&f.root), Err(Outcome::AmbiguousState)));
         assert!(!f.new.exists());
     }
 
@@ -603,13 +755,13 @@ mod tests {
         let f = Fixture::new();
         let path = f.root.join("custom.json");
         assert!(!candidate(&path));
-        assert!(!eligible(&path));
+        assert_eq!(preflight(&path), Err(Outcome::None));
         assert_eq!(migrate(&path), Outcome::None);
         assert!(!rollback(&path));
         fs::create_dir(&f.new).unwrap();
         fs::write(f.new.join(STATE), "previous").unwrap();
-        assert!(matches!(inspect(&f.root), Err(Outcome::Conflict)));
-        assert!(matches!(import(&f.root), Err(Outcome::Conflict)));
+        assert!(matches!(inspect(&f.root), Err(Outcome::ExistingState)));
+        assert!(matches!(import(&f.root), Err(Outcome::ExistingState)));
         assert!(!f.new.join(CONFIG).exists());
         fs::write(f.new.join(CONFIG), "custom").unwrap();
         assert!(matches!(import(&f.root), Err(Outcome::None)));
@@ -622,18 +774,18 @@ mod tests {
         let f = Fixture::new();
         let dir = f.journal();
         fs::write(dir.join("1.json"), "{").unwrap();
-        assert!(matches!(inspect(&f.root), Err(Outcome::Failed)));
-        assert!(matches!(import(&f.root), Err(Outcome::Failed)));
+        assert!(matches!(inspect(&f.root), Err(Outcome::InvalidState)));
+        assert!(matches!(import(&f.root), Err(Outcome::InvalidState)));
         fs::write(dir.join("1.json"), r#"{"files":{}}"#).unwrap();
         fs::write(f.old.join(OLD_STATE), r#"{"files":{"x":null}}"#).unwrap();
-        assert!(matches!(import(&f.root), Err(Outcome::Failed)));
+        assert!(matches!(import(&f.root), Err(Outcome::InvalidState)));
         fs::remove_file(f.old.join(OLD_STATE)).unwrap();
         let mut malformed = parse(&read(&f.old.join(OLD_CONFIG)).unwrap()).unwrap();
         malformed["codexRoots"] = json!([false]);
         for raw in ["", "{}", &malformed.to_string()] {
             fs::write(f.old.join(OLD_CONFIG), raw).unwrap();
-            assert!(matches!(inspect(&f.root), Err(Outcome::Failed)));
-            assert!(matches!(import(&f.root), Err(Outcome::Failed)));
+            assert!(matches!(inspect(&f.root), Err(Outcome::InvalidProfile)));
+            assert!(matches!(import(&f.root), Err(Outcome::InvalidProfile)));
             assert!(!f.new.exists());
         }
     }

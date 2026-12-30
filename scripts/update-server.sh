@@ -7,7 +7,7 @@ ChatArchive server update
 
 Usage:
   sh scripts/update-server.sh
-  sh scripts/update-server.sh /volume1/docker/chatarchive/chatarchive-nas-V2.9.0-clean-install.tar.gz
+  sh scripts/update-server.sh /volume1/docker/chatarchive/chatarchive-nas-V2.9.1-clean-install.tar.gz
 
 Environment:
   APP_ROOT=/volume1/docker/chatarchive

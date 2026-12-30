@@ -6,8 +6,16 @@ const form = document.querySelector("form");
 const pages = ["home", "recent", "pair", "settings"];
 const notes = {
   done: "已迁移旧版配置和同步进度。原文件已保留。",
-  unsupported: "配置来自其他服务、文件异常或已有同步进度。原配置已保留，请先核对文件。",
-  conflict: "旧任务或进度文件存在冲突。请先核对同步代理，再重新启动客户端。",
+  unsupported: "本机配置不可用。请核对服务地址和设备配对信息。",
+  "other-server": "桌面客户端只能连接默认服务。请用独立同步代理继续连接原服务。",
+  "invalid-profile": "请核对旧版 openclaw-sync.json 中的设备配对信息和采集设置。请勿分享配置文件。",
+  "invalid-state": "请检查旧版进度文件和增量记录的读取权限及格式。请勿删除进度文件。",
+  "existing-state": "请先核对新版目录里的同步进度。为避免覆盖，客户端已保留两边的文件。",
+  "ambiguous-state": "请核对旧版代理实际使用的配置和进度。客户端已保留所有文件，未合并不同来源的进度。",
+  "task-definition": "请在任务计划程序中核对 AI Archive Local Sync 的运行账户、启动脚本和配置路径。",
+  "task-conflict": "请检查是否有其他独立同步代理正在运行。确认并退出重复的代理后，从托盘退出并重启客户端。",
+  "task-check": "请检查 Windows 任务计划程序和当前账户的访问权限，再从托盘退出并重启客户端。",
+  conflict: "请检查配置目录是否有链接或文件正在被其他程序修改，再从托盘退出并重启客户端。",
   failed: "自动迁移未完成，原文件已保留。请检查旧版配置和文件权限。",
   restore: "自动迁移未完成，旧任务未能恢复。请在任务计划程序中检查旧任务。",
 };
@@ -80,7 +88,7 @@ function render(next) {
   state = next;
   if (finished || state.pairing) submitting = false;
   const busy = state.migration === "checking" || state.pairing;
-  const issue = ["conflict","failed","restore","unsupported"].includes(state.migration);
+  const issue = Object.hasOwn(notes, state.migration) && state.migration !== "done";
   const stats = state.stats;
   const needs = state.needsPairing;
   const failed = state.status.startsWith("配对失败");

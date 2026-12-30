@@ -14,7 +14,7 @@ function checkStandaloneAgent() {
     "$service = New-Object -ComObject Schedule.Service",
     "$service.Connect()",
     "if ($service.GetFolder('\\').GetTasks(1) | Where-Object { $_.Name -like '*Archive Local Sync' -and $_.Enabled }) { exit 9 }",
-    "if (Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match '(?:[\\\\/][\\w-]+-sync\\.cjs|[\\\\/]local-sync[\\\\/]dist[\\\\/]index\\.cjs)\"?\\s+\"?run\\b' }) { exit 9 }",
+    "if (Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match '(?:^|[\\\\/\"\\s])(?:[\\w-]+-sync\\.cjs|(?:local|openclaw)-sync[\\\\/]dist[\\\\/]index\\.cjs)\"?\\s+\"?run\"?(?:\\s|$)' }) { exit 9 }",
     "exit 0",
   ].join("\n");
   const ps = path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
