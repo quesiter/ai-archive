@@ -1,5 +1,6 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { lstat, readFile, readdir, realpath } from "node:fs/promises";
+import { readCodexState } from "./codex-state.js";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -32,29 +33,16 @@ export function verifyReview(input: unknown, deviceId: string, pem: string, now 
 export async function localThreadDirectories(roots: string[]) {
   const paths = new Map<string, string>();
   const conflicts = new Set<string>();
-  const sqlite = await import("node:sqlite").catch(() => null);
-  if (!sqlite) return paths;
   for (const root of roots) {
-    try {
-      if (!isAbsolute(root) || /^[/\\]{2}/.test(root) || relative(root, await realpath(root))) continue;
-      const files = (await readdir(root)).filter(f => /^state_\d+\.sqlite$/.test(f))
-        .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
-      if (!files[0]) continue;
-      const path = join(root, files[0]);
-      const stat = await lstat(path);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) continue;
-      const db = new sqlite.DatabaseSync(path, { readOnly: true });
-      try {
-        db.exec("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON");
-        for (const { id, cwd } of db.prepare("SELECT id,cwd FROM threads").iterate()) {
-          if (typeof id !== "string" || typeof cwd !== "string") continue;
-          const base = cwd.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
-          if (!isAbsolute(base) || /^[/\\]{2}/.test(base)) continue;
-          if (paths.has(id) && relative(paths.get(id)!, base)) conflicts.add(id);
-          paths.set(id, resolve(base));
-        }
-      } finally { db.close(); }
-    } catch { /* Older Codex versions may lack this optional local index. */ }
+    await readCodexState(root, db => {
+      for (const { id, cwd } of db.prepare("SELECT id,cwd FROM threads").iterate()) {
+        if (typeof id !== "string" || typeof cwd !== "string") continue;
+        const base = cwd.replace(/^\\\\\?\\(?=[a-z]:\\)/i, "");
+        if (!isAbsolute(base) || /^[/\\]{2}/.test(base)) continue;
+        if (paths.has(id) && relative(paths.get(id)!, base)) conflicts.add(id);
+        paths.set(id, resolve(base));
+      }
+    });
   }
   for (const id of conflicts) paths.delete(id);
   return paths;

@@ -1,6 +1,6 @@
 # 知言归藏 ChatArchive macOS 本地同步代理
 
-> 同步日期：2026-12-30。当前代理版本 `V2.9.1`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。支持 Codex 文件、图片和来源工作目录采集，支持历史附件补采。
+> 同步日期：2026-12-30。当前代理版本 `V2.9.2`，支持 Intel 与 Apple Silicon，要求 Node.js 22 或 24 LTS。支持 Codex 文件、图片和来源工作目录采集，支持历史附件补采。
 
 | 文档属性 | 内容 |
 | --- | --- |
@@ -13,7 +13,7 @@
 从更名前的版本切换时，用原版启动器卸载旧 LaunchAgent，保留配置备份。ChatArchive 使用新的配置和进度目录，需要重新配对并核对自定义采集目录。下文的升级和重配说明适用于已使用 ChatArchive 的设备。
 
 1. 在 Web“设备”页生成“本地同步代理”配对码。
-2. 把 `chatarchive-macos-sync-V2.9.1.tar.gz` 复制到 Mac 并解压。
+2. 把 `chatarchive-macos-sync-V2.9.2.tar.gz` 复制到 Mac 并解压。
 3. 保持 `ChatArchive-Sync.command` 与 `local-sync.cjs` 在同一目录。
 4. 双击 `ChatArchive-Sync.command`，输入配对码。
 5. 配对成功后输入 `Y` 安装当前用户 LaunchAgent。
@@ -165,7 +165,7 @@ CHATARCHIVE_SYNC_DELAY_MS=750 \
 
 ```sh
 python scripts/package-macos-sync.py
-python scripts/package-macos-sync.py --verify release/chatarchive-macos-sync-V2.9.1.tar.gz
+python scripts/package-macos-sync.py --verify release/chatarchive-macos-sync-V2.9.2.tar.gz
 ```
 
 脚本校验目录结构、入口 shebang、LF 换行，并固定入口 0755、其他文件 0644。若双击只显示 `bad interpreter`，脚本未启动，也不会同步；重新用官方打包脚本生成或检查换行/执行权限。

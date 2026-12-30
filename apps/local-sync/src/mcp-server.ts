@@ -275,7 +275,7 @@ export async function handleMcpJsonRpcRequest(
           instructions: CHATARCHIVE_REPLY_LANGUAGE,
           serverInfo: {
             name: "chatarchive-mcp",
-            version: "2.9.1",
+            version: "2.9.2",
           },
         },
       };

@@ -75,7 +75,7 @@ const SAFE_MAX_MESSAGES = 12_000;
 const SAFE_DELAY_MS = 750;
 const BYTES_PER_MIB = 1024 * 1024;
 const MAX_DECOMPRESSED_TRANSCRIPT_BYTES = 200 * BYTES_PER_MIB;
-const SYNC_AGENT_VERSION = "V2.9.1";
+const SYNC_AGENT_VERSION = "V2.9.2";
 const MAX_UPLOAD_ATTEMPTS = 6;
 const CODEX_LINEAGE_VERSION = 1;
 const TRANSCRIPT_IGNORE_PATTERNS = [
@@ -1521,7 +1521,7 @@ async function run(args: string[]): Promise<void> {
           [resolve(root), await codexTitleIndex(root)] as const)));
         await atomicJson(join(dirname(configPath), "desktop-status.json"), {
           ...report, checkedAt: new Date().toISOString(), connected, route, pid: process.pid, deviceId: config.deviceId,
-          recentConversations: recentConversations(state.files, config.deviceId, state.legacyDesktopDeviceId, lookup, indexes),
+          recentConversations: await recentConversations(state.files, config.deviceId, state.legacyDesktopDeviceId, lookup, indexes),
           sources: ["OpenClaw", config.codexRoots.length && "Codex",
             config.claudeCodeRoots.length && "Claude Code", config.grokBuildRoots.length && "Grok Build",
             config.antigravityRoots.length && "Antigravity"].filter(Boolean),

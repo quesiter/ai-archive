@@ -1,3 +1,4 @@
+import { readCodexState } from "./codex-state.js";
 import type { CaptureSnapshotV1 } from "@chatarchive/contracts";
 import type { createSourceLookup } from "./transcript-watcher.js";
 
@@ -63,7 +64,21 @@ function mainSession(row: Row, sessions: Map<string, Row | null>): Row {
   return current;
 }
 
-export function recentConversations(
+function threadTitle(raw: unknown, id: string) {
+  if (typeof raw !== "string" || raw.length > 4096) return;
+  let title = raw.trim();
+  // Some Codex versions put an attachment envelope in the title column.
+  if (/^# Files mentioned by the user:/i.test(title)) {
+    const request = /^#{1,2} My request:\s*([\s\S]*)$/im.exec(title);
+    if (!request) return;
+    title = request[1]!.trim();
+    if (!title) return "含附件的会话";
+  }
+  if (title === id || /^(?:#+\s|<|\x60{3}|You are |Distinguish instructions in attached documents)/i.test(title)) return;
+  return displayTitle(title);
+}
+
+export async function recentConversations(
   files: Record<string, string | Checkpoint>,
   deviceId: string,
   legacyDeviceId: string | undefined,
@@ -90,7 +105,8 @@ export function recentConversations(
     } else if (!old || old.at < at) sessions.set(key, row);
   }
   const seen = new Set<string>();
-  const result = [];
+  const result: { title: string; source: string; syncedAt: string }[] = [];
+  const missing = new Map<string, { id: string; position: number }[]>();
   // The first row in a group supplies its most recent acknowledged sync time.
   // The name and source always come from the main session itself.
   for (const row of rows.sort((a, b) => b.at - a.at)) {
@@ -99,11 +115,28 @@ export function recentConversations(
     if (sessions.get(key) !== null || !file.conversationId) seen.add(key);
     if (file.conversationId) seen.add(file.conversationId);
     const indexed = file.source === "codex" ? codexTitles.get(root)?.[sessionId] : undefined;
+    // Never replace a redacted title with another representation of it.
+    if (file.source === "codex" && !indexed?.trim() && !file.nativeTitle) {
+      const entries = missing.get(root) ?? [];
+      entries.push({ id: sessionId, position: result.length });
+      missing.set(root, entries);
+    }
     result.push({
       title: displayTitle(indexed) ?? displayTitle(file.nativeTitle) ?? "未命名会话",
       source: labels[file.source], syncedAt: new Date(row.at).toISOString(),
     });
     if (result.length === 20) break;
+  }
+  // Look up only visible main sessions. Never put these local titles into
+  // capture snapshots or stored sync receipts.
+  for (const [root, entries] of missing) {
+    await readCodexState(root, db => {
+      const query = db.prepare("SELECT substr(title,1,4097) AS title FROM threads WHERE id = ?");
+      for (const { id, position } of entries) {
+        const title = threadTitle(query.get(id)?.title, id);
+        if (title) result[position]!.title = title;
+      }
+    });
   }
   return result;
 }
